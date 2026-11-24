@@ -120,6 +120,7 @@ use codex_model_provider_info::WireApi;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_model_provider_info::merge_configured_model_providers;
+use codex_models_manager::ExternalModels;
 use codex_models_manager::ModelsManagerConfig;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::MemoryVersion;
@@ -1205,6 +1206,9 @@ pub struct Config {
 
     pub load_external_models_json: bool,
     pub model_picker_visibility: HashMap<String, bool>,
+
+    /// External model metadata and trusted provider bindings for this configuration.
+    pub external_models: Arc<ExternalModels>,
 
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
     pub model_verbosity: Option<Verbosity>,
@@ -4648,13 +4652,17 @@ impl Config {
 
         let forced_login_method = cfg.forced_login_method;
 
+        let external_models = Arc::new(
+            ExternalModels::from_config(&cfg.external_models)
+                .map_err(|message| std::io::Error::new(ErrorKind::InvalidData, message))?,
+        );
         let model = model.or(cfg.model);
         let notices = cfg.notice.unwrap_or_default();
         let uses_native_runtime = model
             .as_deref()
             .is_some_and(|model| {
                 codex_protocol::openai_models::is_native_runtime_model(
-                    codex_models_manager::canonical_model(model).unwrap_or(model),
+                    external_models.canonical_model(model).unwrap_or(model),
                 )
             });
         let session_overrides_service_tier = config_layer_stack.layers_high_to_low().any(|layer| {
@@ -4811,6 +4819,21 @@ impl Config {
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
+        if let Some(model) = model_catalog
+            .as_ref()
+            .into_iter()
+            .flat_map(|catalog| &catalog.models)
+            .find(|model| {
+                external_models
+                    .canonical_model(&model.slug)
+                    .is_some_and(|canonical| external_models.is_configured(canonical))
+            })
+        {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!("External model alias {:?} collides with a model ID in model_catalog_json", model.slug),
+            ));
+        }
 
         let log_dir = cfg
             .log_dir
@@ -5228,6 +5251,7 @@ impl Config {
             model_catalog,
             load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
             model_picker_visibility: cfg.model_picker_visibility,
+            external_models,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),
             native_runtimes: cfg.native_runtimes,
             handoff: cfg.handoff,
