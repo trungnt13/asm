@@ -4492,6 +4492,20 @@ impl Config {
                 .or_insert_with(|| provider.clone());
         }
 
+        for model in cfg.external_models.keys() {
+            if external_models.has_metadata_overrides(model)
+                && let Some(provider) = external_models.provider_for_model(model)
+                && model_providers.get(provider).is_some_and(|info| info.model_catalog_url.is_some())
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "external_models.{model}: provider `{provider}` owns its model catalog; only `alias` and `model_provider` may be configured"
+                    ),
+                ));
+            }
+        }
+
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
