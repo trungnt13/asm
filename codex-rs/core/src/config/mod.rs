@@ -1207,7 +1207,7 @@ pub struct Config {
     pub load_external_models_json: bool,
     pub model_picker_visibility: HashMap<String, bool>,
 
-    /// External model metadata and trusted provider bindings for this configuration.
+    /// Trusted external model routes for this configuration.
     pub external_models: Arc<ExternalModels>,
 
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
@@ -4490,20 +4490,6 @@ impl Config {
             model_providers
                 .entry(id.to_owned())
                 .or_insert_with(|| provider.clone());
-        }
-
-        for model in cfg.external_models.keys() {
-            if external_models.has_metadata_overrides(model)
-                && let Some(provider) = external_models.provider_for_model(model)
-                && model_providers.get(provider).is_some_and(|info| info.model_catalog_url.is_some())
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "external_models.{model}: provider `{provider}` owns its model catalog; only `alias` and `model_provider` may be configured"
-                    ),
-                ));
-            }
         }
 
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
