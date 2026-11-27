@@ -186,18 +186,32 @@ impl ModelCatalog {
         let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
+        if let Some(entry) = catalog.iter().find(|entry| {
+            config
+                .external_models
+                .canonical_model(&entry.slug)
+                .is_some()
+        }) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Model selector `{}` is both a configured alias and a catalog model ID. Rename the alias in user config.",
+                    entry.slug
+                ),
+            ));
+        }
         let active_has_bindings =
-            codex_models_manager::provider_has_model_bindings(&config.model_provider_id);
+            route_config.external_models.provider_has_model_bindings(&config.model_provider_id);
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
         let bound_scope =
-            provider_scope.filter(|id| codex_models_manager::provider_has_model_bindings(id));
+            provider_scope.filter(|id| route_config.external_models.provider_has_model_bindings(id));
         catalog.retain(|entry| {
-            let model = codex_models_manager::canonical_model(&entry.slug).unwrap_or(&entry.slug);
+            let model = route_config.external_models.canonical_model(&entry.slug).unwrap_or(&entry.slug);
             if NativeRuntime::for_model(model).is_some() {
                 return bound_scope.is_none();
             }
-            let provider = if let Some(id) = codex_models_manager::provider_for_model(model) {
+            let provider = if let Some(id) = route_config.external_models.provider_for_model(model) {
                 if bound_scope.is_some_and(|scope| scope != id) {
                     return false;
                 }
