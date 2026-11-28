@@ -16,7 +16,6 @@ use codex_websocket_auth::WebsocketAuthArgs;
 use crate::config::load_exec_server_config;
 use crate::config::load_exec_server_remote_auth_provider;
 use crate::config::read_chatgpt_stdin_auth;
-use crate::exec_server_auth;
 use crate::exec_server_credential::ExecutorCredentialPipe;
 use crate::exec_server_telemetry;
 use crate::exec_server_telemetry::ParentLifetime;
@@ -87,13 +86,14 @@ pub struct ExecServerCommand {
     /// Transport used for the remote executor connection.
     #[arg(
         long = "remote-transport",
-        value_enum,
-        default_value_t = ExecServerRemoteTransport::Noise,
+        id = "remote_transport",
+        value_name = "REMOTE_TRANSPORT",
+        value_parser = ["noise"],
+        default_value = "noise",
         requires = "exec_server_remote",
-        requires_if("direct", "aws_sigv4"),
         global = true
     )]
-    remote_transport: ExecServerRemoteTransport,
+    _remote_transport: String,
 
     /// Environment id to attach to when registering remotely.
     #[arg(long = "environment-id", value_name = "ID", global = true)]
@@ -107,7 +107,6 @@ pub struct ExecServerCommand {
     #[arg(
         long = "use-agent-identity-auth",
         requires = "exec_server_remote",
-        conflicts_with = "aws_sigv4",
         global = true
     )]
     use_agent_identity_auth: bool,
@@ -116,7 +115,7 @@ pub struct ExecServerCommand {
     #[arg(
         long,
         requires = "exec_server_remote",
-        conflicts_with_all = ["use_agent_identity_auth", "executor_credential_stdin", "aws_sigv4"],
+        conflicts_with_all = ["use_agent_identity_auth", "executor_credential_stdin"],
         global = true
     )]
     registration_bearer_stdin: bool,
@@ -125,7 +124,7 @@ pub struct ExecServerCommand {
     #[arg(
         long = "executor-credential-stdin",
         requires = "exec_server_remote",
-        conflicts_with_all = ["use_agent_identity_auth", "aws_sigv4"],
+        conflicts_with = "use_agent_identity_auth",
         global = true
     )]
     executor_credential_stdin: bool,
@@ -134,45 +133,13 @@ pub struct ExecServerCommand {
     #[arg(
         long,
         requires = "exec_server_remote",
-        conflicts_with_all = ["use_agent_identity_auth", "aws_sigv4", "executor_credential_stdin", "registration_bearer_stdin"]
+        conflicts_with_all = ["use_agent_identity_auth", "executor_credential_stdin", "registration_bearer_stdin"]
     )]
     chatgpt_token_stdin: bool,
 
     /// ChatGPT account ID. Must match the token's account claim when present.
     #[arg(long, value_name = "ID", requires = "chatgpt_token_stdin")]
     chatgpt_account_id: Option<String>,
-
-    /// Sign Direct registration and WebSocket handshake requests with AWS SigV4.
-    #[arg(long = "aws-sigv4", requires = "exec_server_remote", global = true)]
-    aws_sigv4: bool,
-
-    /// AWS profile used for SigV4 authentication.
-    #[arg(
-        long = "aws-profile",
-        value_name = "PROFILE",
-        requires = "aws_sigv4",
-        global = true
-    )]
-    aws_profile: Option<String>,
-
-    /// AWS signing region. Uses the SDK region chain when omitted.
-    #[arg(
-        long = "aws-region",
-        value_name = "REGION",
-        requires = "aws_sigv4",
-        global = true
-    )]
-    aws_region: Option<String>,
-
-    /// AWS signing service.
-    #[arg(
-        long = "aws-service",
-        value_name = "SERVICE",
-        default_value = "execute-api",
-        requires = "aws_sigv4",
-        global = true
-    )]
-    aws_service: String,
 
     /// Exit when the parent-owned standard-input pipe closes.
     #[arg(
@@ -192,7 +159,7 @@ impl ExecServerCommand {
         root_config_overrides: &CliConfigOverrides,
     ) -> anyhow::Result<()> {
         let strict_config = self.strict_config;
-        self.validate_remote_transport()?;
+        self.validate_remote_options()?;
         let enable_cloud_config = self.should_load_cloud_config();
         let websocket_auth = self.websocket_auth.try_into_settings()?;
         if websocket_auth.config.is_some() && (self.remote.is_some() || self.command.is_some()) {
@@ -255,7 +222,6 @@ impl ExecServerCommand {
                 },
                 ParentLifetime::StdinPipe | ParentLifetime::Independent => config.await?,
             };
-            let direct_transport = self.remote_transport == ExecServerRemoteTransport::Direct;
             // Configured exporters may contain account-wide credentials or client keys.
             // The scoped executor must not initialize those exporters.
             let telemetry_config = (!self.executor_credential_stdin).then_some(&config);
@@ -276,16 +242,6 @@ impl ExecServerCommand {
                     "ChatGPT authentication is not permitted for this account"
                 );
                 codex_model_provider::auth_provider_from_auth(&auth)
-            } else if self.aws_sigv4 {
-                exec_server_auth::aws_sigv4_auth_provider(
-                    codex_aws_auth::AwsAuthConfig {
-                        profile: self.aws_profile,
-                        region: self.aws_region,
-                        service: self.aws_service,
-                    },
-                    config.http_client_factory(),
-                )
-                .await?
             } else if let Some(provider) = registration_auth {
                 provider
             } else {
@@ -305,8 +261,6 @@ impl ExecServerCommand {
                         .and_then(|s| s.parse().ok())
                         .ok_or_else(|| anyhow::anyhow!("remote --listen requires ws://IP:PORT"))?;
                     codex_exec_server::RemoteEnvironmentTransport::NoiseInbound(address)
-                } else if direct_transport {
-                    codex_exec_server::RemoteEnvironmentTransport::Direct
                 } else {
                     codex_exec_server::RemoteEnvironmentTransport::Noise
                 },
@@ -444,11 +398,10 @@ impl ExecServerCommand {
             && self.command.is_none()
             && !self.executor_credential_stdin
             && !self.registration_bearer_stdin
-            && !self.aws_sigv4
             && !self.use_agent_identity_auth
     }
 
-    fn validate_remote_transport(&self) -> anyhow::Result<()> {
+    fn validate_remote_options(&self) -> anyhow::Result<()> {
         // Clap checks global flag conflicts separately on either side of `forward`.
         if self.registration_bearer_stdin && self.executor_credential_stdin {
             anyhow::bail!(
@@ -462,40 +415,14 @@ impl ExecServerCommand {
         anyhow::ensure!(
             self.remote.is_none()
                 || self.listen.is_none()
-                || (self.remote_transport == ExecServerRemoteTransport::Noise
-                    && self.command.is_none()
+                || (self.command.is_none()
                     && self.listen.as_deref().is_some_and(|s| s
                         .strip_prefix("ws://")
                         .is_some_and(|v| v.parse::<std::net::SocketAddr>().is_ok()))),
-            "remote --listen requires ws://IP:PORT, Noise transport, and no forward"
+            "remote --listen requires ws://IP:PORT and no forward"
         );
-        match (self.remote_transport, self.aws_sigv4) {
-            (ExecServerRemoteTransport::Noise, true) => {
-                anyhow::bail!("--aws-sigv4 requires --remote-transport direct");
-            }
-            (ExecServerRemoteTransport::Direct, false) => {
-                anyhow::bail!("--remote-transport direct requires --aws-sigv4");
-            }
-            (ExecServerRemoteTransport::Noise, false)
-            | (ExecServerRemoteTransport::Direct, true) => {}
-        }
-        if self.remote_transport == ExecServerRemoteTransport::Direct
-            && matches!(
-                self.command.as_ref(),
-                Some(ExecServerSubcommand::Forward { .. })
-            )
-        {
-            anyhow::bail!("direct exec-server transport does not support forwarding");
-        }
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-enum ExecServerRemoteTransport {
-    #[default]
-    Noise,
-    Direct,
 }
 
 #[derive(Debug, clap::Subcommand)]

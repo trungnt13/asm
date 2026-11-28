@@ -39,11 +39,9 @@ fn exec_server_defaults_preserve_local_and_noise_modes() {
         ],
     ] {
         let command = exec_server_from_args(&args);
-        assert_eq!(command.remote_transport, ExecServerRemoteTransport::Noise);
-        assert!(!command.aws_sigv4);
         assert!(!command.executor_credential_stdin);
         command
-            .validate_remote_transport()
+            .validate_remote_options()
             .expect("valid existing mode");
     }
 }
@@ -61,57 +59,7 @@ fn remote_forwarder_skips_cloud_config() {
     ]);
     assert!(!command.should_load_cloud_config());
     command.chatgpt_token_stdin = true;
-    assert!(command.validate_remote_transport().is_err());
-}
-
-#[test]
-fn exec_server_parses_direct_aws_options() {
-    for (options, expected) in [
-        (vec![], (None, None, "execute-api")),
-        (
-            vec![
-                "--aws-profile",
-                "development",
-                "--aws-region",
-                "us-west-2",
-                "--aws-service",
-                "bedrock-mantle",
-            ],
-            (Some("development"), Some("us-west-2"), "bedrock-mantle"),
-        ),
-    ] {
-        let mut args = vec![
-            "--remote",
-            "https://registry.example.com",
-            "--environment-id",
-            "env-1",
-            "--remote-transport",
-            "direct",
-            "--aws-sigv4",
-        ];
-        args.extend(options);
-        let command = exec_server_from_args(&args);
-
-        assert_eq!(
-            command.remote.as_deref(),
-            Some("https://registry.example.com")
-        );
-        assert_eq!(command.environment_id.as_deref(), Some("env-1"));
-        assert_eq!(command.remote_transport, ExecServerRemoteTransport::Direct);
-        assert!(!command.should_load_cloud_config());
-        assert!(command.aws_sigv4);
-        assert_eq!(
-            (
-                command.aws_profile.as_deref(),
-                command.aws_region.as_deref(),
-                command.aws_service.as_str()
-            ),
-            expected,
-        );
-        command
-            .validate_remote_transport()
-            .expect("valid Direct mode");
-    }
+    assert!(command.validate_remote_options().is_err());
 }
 
 #[test]
@@ -130,7 +78,7 @@ fn exec_server_parses_executor_credential_options() {
         let command = exec_server_from_args(&options);
         assert!(command.executor_credential_stdin);
         command
-            .validate_remote_transport()
+            .validate_remote_options()
             .expect("valid scoped mode");
     }
 }
@@ -138,31 +86,6 @@ fn exec_server_parses_executor_credential_options() {
 #[test]
 fn exec_server_rejects_missing_or_conflicting_remote_options() {
     for (options, expected) in [
-        (
-            vec!["--remote-transport", "direct"],
-            ErrorKind::MissingRequiredArgument,
-        ),
-        (
-            vec!["--aws-profile", "development"],
-            ErrorKind::MissingRequiredArgument,
-        ),
-        (
-            vec!["--aws-region", "us-west-2"],
-            ErrorKind::MissingRequiredArgument,
-        ),
-        (
-            vec!["--aws-service", "execute-api"],
-            ErrorKind::MissingRequiredArgument,
-        ),
-        (
-            vec![
-                "--remote-transport",
-                "direct",
-                "--aws-sigv4",
-                "--use-agent-identity-auth",
-            ],
-            ErrorKind::ArgumentConflict,
-        ),
         (
             vec!["--executor-credential-stdin", "--use-agent-identity-auth"],
             ErrorKind::ArgumentConflict,
@@ -177,15 +100,6 @@ fn exec_server_rejects_missing_or_conflicting_remote_options() {
         ),
         (
             vec!["--chatgpt-token-stdin", "--registration-bearer-stdin"],
-            ErrorKind::ArgumentConflict,
-        ),
-        (
-            vec![
-                "--executor-credential-stdin",
-                "--remote-transport",
-                "direct",
-                "--aws-sigv4",
-            ],
             ErrorKind::ArgumentConflict,
         ),
         (
@@ -210,100 +124,21 @@ fn exec_server_rejects_missing_or_conflicting_remote_options() {
 }
 
 #[test]
-fn exec_server_transport_and_aws_options_require_registration_arguments() {
+fn exec_server_remote_options_require_registration_arguments() {
     for options in [
         vec!["--remote-transport", "noise"],
-        vec!["--remote-transport", "direct", "--aws-sigv4"],
-        vec!["--aws-sigv4"],
         vec!["--executor-credential-stdin"],
         vec![
             "--remote",
             "https://registry.example.com",
             "--remote-transport",
-            "direct",
-            "--aws-sigv4",
+            "noise",
         ],
     ] {
         let error = ExecServerCli::try_parse_from(["codex-exec-server"].into_iter().chain(options))
             .expect_err("require remote URL and environment ID");
         assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
     }
-}
-
-#[tokio::test]
-async fn exec_server_sigv4_does_not_enable_aws_auth_for_noise() {
-    for options in [vec![], vec!["--remote-transport", "noise"]] {
-        let mut args = vec![
-            "--remote",
-            "https://registry.example.com",
-            "--environment-id",
-            "env-1",
-            "--aws-sigv4",
-        ];
-        args.extend(options);
-        let command = exec_server_from_args(&args);
-        // Unset runtime paths prove validation runs before startup or credential loading.
-        let error = command
-            .run(
-                &Arg0DispatchPaths::default(),
-                &CliConfigOverrides::default(),
-            )
-            .await
-            .expect_err("Noise auth is unchanged");
-        assert_eq!(
-            error.to_string(),
-            "--aws-sigv4 requires --remote-transport direct"
-        );
-    }
-}
-
-#[tokio::test]
-async fn exec_server_direct_forwarding_remains_rejected() {
-    let command = exec_server_from_args(&[
-        "forward",
-        "--connect",
-        "ws://127.0.0.1:8765",
-        "--remote",
-        "https://registry.example.com",
-        "--environment-id",
-        "env-1",
-        "--remote-transport",
-        "direct",
-        "--aws-sigv4",
-        "--aws-profile",
-        "development",
-        "--aws-region",
-        "us-west-2",
-        "--aws-service",
-        "bedrock-mantle",
-    ]);
-    assert_eq!(
-        (
-            command.remote_transport,
-            command.aws_sigv4,
-            command.aws_profile.as_deref(),
-            command.aws_region.as_deref(),
-            command.aws_service.as_str()
-        ),
-        (
-            ExecServerRemoteTransport::Direct,
-            true,
-            Some("development"),
-            Some("us-west-2"),
-            "bedrock-mantle"
-        ),
-    );
-    let error = command
-        .run(
-            &Arg0DispatchPaths::default(),
-            &CliConfigOverrides::default(),
-        )
-        .await
-        .expect_err("Direct forwarding is unsupported before startup");
-    assert_eq!(
-        error.to_string(),
-        "direct exec-server transport does not support forwarding"
-    );
 }
 
 #[test]
@@ -352,9 +187,8 @@ fn standalone_help_documents_executor_options() {
     insta::assert_snapshot!(help);
 }
 
-/// An inbound Noise listener requires remote registration and cannot expose direct RPC transport.
 #[test]
-fn inbound_noise_requires_registered_noise_transport() {
+fn inbound_noise_accepts_remote_websocket_listener() {
     let command = exec_server_from_args(&[
         "--remote",
         "https://registry.example.com",
@@ -364,17 +198,5 @@ fn inbound_noise_requires_registered_noise_transport() {
         "ws://0.0.0.0:9001",
     ]);
     assert_eq!(command.listen.as_deref(), Some("ws://0.0.0.0:9001"));
-    command.validate_remote_transport().unwrap();
-    let command = exec_server_from_args(&[
-        "--remote",
-        "https://registry.example.com",
-        "--environment-id",
-        "env-1",
-        "--remote-transport",
-        "direct",
-        "--aws-sigv4",
-        "--listen",
-        "ws://0.0.0.0:9001",
-    ]);
-    assert!(command.validate_remote_transport().is_err());
+    command.validate_remote_options().unwrap();
 }

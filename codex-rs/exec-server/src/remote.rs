@@ -54,11 +54,6 @@ use crate::server::RequestDispatchMode;
 use crate::trace_context::current_rendezvous_headers;
 use crate::trace_context::current_trace_context_headers;
 
-#[path = "remote/direct.rs"]
-mod direct;
-
-use direct::run_direct_environment;
-
 const ERROR_BODY_PREVIEW_BYTES: usize = 4096;
 const NOISE_RELAY_SECURITY_PROFILE: &str = "noise_hybrid_ik_v1";
 
@@ -75,7 +70,6 @@ pub enum RemoteEnvironmentTransport {
     Noise,
     /// Accept authenticated Noise connections on this published guest address.
     NoiseInbound(std::net::SocketAddr),
-    Direct,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,7 +329,7 @@ impl EnvironmentRegistryClient {
                 authorization.set_sensitive(true);
             }
             if scoped {
-                direct::require_tls_or_loopback(&self.base_url, "https")?;
+                require_secure_registry_url(&self.base_url)?;
             }
             Some(credential)
         } else {
@@ -638,10 +632,8 @@ fn static_bearer_auth_provider(
 
 /// Configuration for registering an exec-server for remote use.
 ///
-/// Scoped mode uses one `Authorization: Bearer <credential>` header with
-/// the Noise transport. It requires an HTTPS registry URL, except that HTTP is
-/// permitted for loopback. Scoped executor credentials are not supported by
-/// the Direct transport.
+/// Scoped credentials use one `Authorization: Bearer <credential>` header.
+/// They require an HTTPS registry URL or HTTP on loopback.
 #[derive(Clone)]
 pub struct RemoteEnvironmentConfig {
     pub base_url: String,
@@ -710,12 +702,7 @@ impl RemoteEnvironmentConfig {
 
     /// Requires one environment-bound bearer from the auth provider, without account fallback.
     pub fn with_executor_credential_auth(mut self) -> Result<Self, ExecServerError> {
-        if self.transport == RemoteEnvironmentTransport::Direct {
-            return Err(ExecServerError::EnvironmentRegistryConfig(
-                "direct transport does not support scoped executor credentials".to_string(),
-            ));
-        }
-        direct::require_tls_or_loopback(&self.base_url, "https")?;
+        require_secure_registry_url(&self.base_url)?;
         self.auth_mode = RegistryAuthMode::ExecutorCredential;
         Ok(self)
     }
@@ -732,15 +719,11 @@ impl RemoteEnvironmentConfig {
     }
 }
 
-/// Register an exec-server for remote use and serve requests over its configured transport.
+/// Register an exec-server to serve requests over the configured transport.
 ///
-/// In Noise mode, the executor identity is generated once per process and reused across
-/// reconnects. The registration and rendezvous URL are also reused until
-/// rendezvous rejects the URL, at which point the next attempt registers again.
-/// The websocket carries cleartext routing metadata and encrypted payloads.
-///
-/// Direct mode reuses its registration across reconnects. A WebSocket handshake
-/// conflict refreshes the registration; other permanent client errors stop the runner.
+/// The Noise relay reuses the executor identity across reconnects.
+/// It registers again when rendezvous rejects the registration URL.
+/// The WebSocket carries cleartext routing metadata and encrypted payloads.
 pub async fn run_remote_environment(
     config: RemoteEnvironmentConfig,
     runtime_paths: ExecServerRuntimeOptions,
@@ -802,12 +785,6 @@ where
             )
             .await
         }
-        RemoteEnvironmentTransport::Direct => {
-            run_remote_transport(config, shutdown, |config, client| {
-                run_direct_environment(config, client, processor.clone())
-            })
-            .await
-        }
     };
     processor.shutdown().await;
     result
@@ -822,13 +799,9 @@ pub async fn run_remote_environment_forward_until_shutdown<F>(
 where
     F: std::future::Future<Output = ()>,
 {
-    // Forwarder implements the Noise stream bridge. Direct forwarding needs a
-    // separate Direct-compatible bridge, so reject it rather than use the
-    // Noise-specific path.
-    // Remove this guard when a Direct-compatible forwarder is added.
     if config.transport != RemoteEnvironmentTransport::Noise {
         return Err(ExecServerError::EnvironmentRegistryConfig(
-            "direct exec-server transport does not support forwarding".to_string(),
+            "exec-server forwarding requires the Noise relay transport".to_string(),
         ));
     }
     let forwarder = Forwarder::new(
@@ -1090,6 +1063,29 @@ fn normalize_base_url(base_url: String) -> Result<String, ExecServerError> {
         ));
     }
     Ok(trimmed)
+}
+
+fn require_secure_registry_url(url: &str) -> Result<(), ExecServerError> {
+    let parsed = url::Url::parse(url).map_err(|error| {
+        ExecServerError::EnvironmentRegistryConfig(format!("invalid remote endpoint URL: {error}"))
+    })?;
+    if parsed.scheme() == "https" {
+        return Ok(());
+    }
+
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(host)) => host.is_loopback(),
+        Some(url::Host::Ipv6(host)) => host.is_loopback(),
+        None => false,
+    };
+    if parsed.scheme() == "http" && loopback {
+        return Ok(());
+    }
+
+    Err(ExecServerError::EnvironmentRegistryConfig(
+        "remote transport requires https for non-loopback endpoints".to_string(),
+    ))
 }
 
 fn endpoint_url(base_url: &str, path: &str) -> String {
@@ -1958,24 +1954,6 @@ mod tests {
         .expect("config");
 
         assert_eq!(config.transport, RemoteEnvironmentTransport::Noise);
-    }
-
-    #[test]
-    fn remote_environment_config_new_with_transport_preserves_direct_transport() {
-        let config = RemoteEnvironmentConfig::new_with_transport(
-            "https://registry.example".to_string(),
-            "env-1".to_string(),
-            RemoteEnvironmentTransport::Direct,
-            static_registry_auth_provider(),
-            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-        )
-        .expect("config");
-
-        assert_eq!(config.transport, RemoteEnvironmentTransport::Direct);
-        assert!(matches!(
-            config.with_executor_credential_auth(),
-            Err(ExecServerError::EnvironmentRegistryConfig(_))
-        ));
     }
 
     #[test]
