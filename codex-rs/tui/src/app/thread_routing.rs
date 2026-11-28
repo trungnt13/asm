@@ -1591,6 +1591,7 @@ impl App {
         };
         let mut session = parent_session.or_else(|| self.primary_session_configured.clone())?;
         session.thread_settings_confirmed = false;
+        session.confirmed_permissions = None;
         session.primary_environment_cwd = crate::session_state::primary_environment_cwd(
             notification
                 .thread
