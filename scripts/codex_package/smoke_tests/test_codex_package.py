@@ -321,14 +321,6 @@ def test_packaged_executor_matches_subcommand_startup(
         ["-c", "unknown_executor_option=true", "--strict-config", "--listen", "stdio"],
         ["--listen", "http://127.0.0.1:0"],
         ["--concurrent-requests", "0"],
-        [
-            "--aws-sigv4",
-            "--remote",
-            "https://example.openai.com",
-            "--environment-id",
-            "env-1",
-        ],
-        ["--remote-transport", "direct"],
         ["forward", "--connect", "ws://127.0.0.1:0"],
         [
             "-c",

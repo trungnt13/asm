@@ -265,7 +265,11 @@ Delete all thread-private runtime files (linkage, Cursor configuration, diagnost
 
 ### Retired cloud providers
 
-ASM does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud Vertex AI providers. Keep legacy provider config and saved history readable, keep credential redaction and logout, and preserve the non-Bedrock GovCloud probe reply. Do not silently replace a retired provider with another route. Custom Responses endpoints can still use environment-key or command-backed bearer auth. Gemini Interactions and AWS auth for the exec server are separate and remain supported.
+ASM does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud Vertex AI providers. Keep legacy provider config and saved history readable, keep credential redaction and logout, and preserve the non-Bedrock GovCloud probe reply. Do not silently replace a retired provider with another route. Custom Responses endpoints can still use environment-key or command-backed bearer auth. Gemini Interactions is separate and remains supported.
+
+### Retired direct executor transport
+
+ASM does not support AWS signing for exec-server or the Direct remote transport that required it. Preserve local execution, remote Noise transport, and the Desktop SSH proxy. Keep the managed network proxy's independent signing support.
 
 ### Catalog-bound model providers
 
