@@ -25,7 +25,6 @@ use tokio_util::sync::CancellationToken;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 
 pub struct CursorOptions {
-    pub cwd: PathBuf,
     pub model: String,
     pub effort: Option<String>,
     pub system_instructions: String,
@@ -118,7 +117,6 @@ impl CursorRuntime {
                     "type": "init",
                     "model": options.model,
                     "effort": options.effort,
-                    "cwd": options.cwd,
                     "bridgeDirectory": options.bridge_directory,
                     "systemInstructions": options.system_instructions,
                 }),
@@ -157,10 +155,6 @@ impl CursorRuntime {
 
     pub fn reasoning_efforts(&self) -> impl Iterator<Item = &str> {
         self.ready.effort_choices.iter().map(String::as_str)
-    }
-
-    pub fn session_id(&self) -> &str {
-        &self.ready.id
     }
 
     pub fn diagnostic_snapshot(&self) -> Value {

@@ -25,7 +25,6 @@ for line in sys.stdin:
     let mut runtime = CursorRuntime::initialize(
         helper,
         CursorOptions {
-            cwd: directory.path().to_owned(),
             model: "auto".to_owned(),
             effort: None,
             system_instructions: String::new(),

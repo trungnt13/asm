@@ -237,7 +237,6 @@ impl ExternalSession {
                 super::CURSOR_COLD_RESUME
             );
             let runtime = CursorRuntime::spawn(codex_external_runtime::CursorOptions {
-                cwd: checkpoint.cwd.clone(),
                 model: model.to_owned(),
                 effort: checkpoint.effort.clone(),
                 system_instructions,
