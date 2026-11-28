@@ -396,17 +396,12 @@ impl ConfigManager {
         &self,
         current: &Config,
     ) -> std::io::Result<ConfigRequirementsToml> {
-        if current.model_provider.is_removed_cloud_provider() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                ModelProviderError::ModelProviderNotConfigured {
-                    model_provider: current.model_provider_id.clone(),
-                },
-            ));
-        }
+        let requirements = self.load_managed_provider_requirements().await?;
+        Self::validate_thread_model_provider(current, requirements)
+    }
+
+    async fn load_managed_provider_requirements(&self) -> std::io::Result<ConfigRequirementsToml> {
         let policy_load = self.refresh_application_network_policy().await?;
-        // Existing threads retain their session route; only managed
-        // requirements can invalidate it.
         let requirements = load_managed_requirements_state(
             LOCAL_FS.as_ref(),
             &self.codex_home,
@@ -418,6 +413,22 @@ impl ConfigManager {
         )
         .await?;
         self.check_application_policy_load(&policy_load)?;
+        Ok(requirements)
+    }
+
+    fn validate_thread_model_provider(
+        current: &Config,
+        requirements: ConfigRequirementsToml,
+    ) -> std::io::Result<ConfigRequirementsToml> {
+        if current.model_provider.is_removed_cloud_provider() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                ModelProviderError::ModelProviderNotConfigured {
+                    model_provider: current.model_provider_id.clone(),
+                },
+            ));
+        }
+        // Existing threads retain their session route unless managed requirements invalidate it.
         let selection_changed = requirements
             .model_provider
             .as_ref()
@@ -480,16 +491,16 @@ impl ConfigManager {
         &self,
         thread: &CodexThread,
     ) -> std::io::Result<()> {
-        let current = thread.config().await;
-        self.check_thread_model_provider(&current).await?;
-        let settings = thread.thread_settings_snapshot().await;
-        let model = &settings.model;
+        let requirements = self.load_managed_provider_requirements().await?;
+        let (current, model) = thread.config_and_model().await;
+        Self::validate_thread_model_provider(&current, requirements)?;
+        let model = model.as_str();
         if !is_native_runtime_model(model)
             && current.external_models.provider_for_model(model).is_none()
         {
             return Ok(());
         }
-        let provider = &settings.model_provider_id;
+        let provider = &current.model_provider_id;
         let configured = self
             .load_latest_config(Some(current.cwd.to_path_buf()))
             .await?;
