@@ -4,20 +4,29 @@ set -euo pipefail
 : "${TARGET:?TARGET environment variable is required}"
 : "${GITHUB_ENV:?GITHUB_ENV environment variable is required}"
 
-apt_update_args=()
-if [[ -n "${APT_UPDATE_ARGS:-}" ]]; then
-  # shellcheck disable=SC2206
-  apt_update_args=(${APT_UPDATE_ARGS})
-fi
+if [[ "${CODEX_MUSL_SKIP_APT:-}" == 1 ]]; then
+  for tool in curl pkg-config g++ clang ld.lld xz perl make; do
+    if ! command -v "$tool" >/dev/null; then
+      echo "Missing $tool; install the musl build prerequisites before building v3." >&2
+      exit 1
+    fi
+  done
+else
+  apt_update_args=()
+  if [[ -n "${APT_UPDATE_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    apt_update_args=(${APT_UPDATE_ARGS})
+  fi
 
-apt_install_args=()
-if [[ -n "${APT_INSTALL_ARGS:-}" ]]; then
-  # shellcheck disable=SC2206
-  apt_install_args=(${APT_INSTALL_ARGS})
-fi
+  apt_install_args=()
+  if [[ -n "${APT_INSTALL_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    apt_install_args=(${APT_INSTALL_ARGS})
+  fi
 
-sudo apt-get update "${apt_update_args[@]}"
-sudo apt-get install -y "${apt_install_args[@]}" ca-certificates curl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
+  sudo apt-get update "${apt_update_args[@]}"
+  sudo apt-get install -y "${apt_install_args[@]}" ca-certificates curl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
+fi
 
 case "${TARGET}" in
   x86_64-unknown-linux-musl)
@@ -44,7 +53,7 @@ if command -v "${arch}-linux-musl-gcc" >/dev/null; then
 elif command -v musl-gcc >/dev/null; then
   musl_linker="$(command -v musl-gcc)"
 else
-  echo "musl gcc not found after install; arch=${arch}" >&2
+  echo "musl gcc not found; install musl-tools for ${arch}." >&2
   exit 1
 fi
 
