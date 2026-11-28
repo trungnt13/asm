@@ -76,6 +76,12 @@ absolute paths. For `v8_dir`, supply the archive, bindings, checksum file, and
 only tracked Cargo configuration and a private Cargo cache in `output`.
 It ignores host compiler flags and uses the tag's Bubblewrap source.
 
+Provision these system packages as root before building; the build does not run APT:
+
+```bash
+apt-get install ca-certificates curl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
+```
+
 ```bash
 just build-release-v3 "$tag" "$output" "$v8_dir"
 ```

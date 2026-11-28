@@ -407,14 +407,16 @@ def next_release_version(upstream):
             raise ValueError(
                 f"Unfinished candidate {reference}; resume its original run"
             )
+    active_musl_tags = sorted(musl_tags - superseded, key=versions.__getitem__)
+    highest_active = versions[active_musl_tags[-1]] if active_musl_tags else None
     completed = set()
     resume_runs = None
-    for tag in sorted(musl_tags - superseded, key=versions.__getitem__):
+    for tag in active_musl_tags:
         release = releases.get(tag)
         if not tags.get(tag) or not release or not published_assets_complete(release):
             raise ValueError(f"Incomplete release {tag}; resume its original run")
         # Older complete releases need not depend on retained Actions logs forever.
-        if versions[tag] != highest:
+        if versions[tag] != highest_active:
             continue
         references = [
             reference for reference, sha in candidates.items() if sha == tags[tag]

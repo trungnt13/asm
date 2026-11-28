@@ -95,7 +95,7 @@ v8_version=$("${build_env[@]}" "$python" .github/scripts/rusty_v8_bazel.py resol
 musl_settings="$output/musl.env"
 : > "$musl_settings"
 "${build_env[@]}" TARGET="$target" GITHUB_ENV="$musl_settings" RUNNER_TEMP="$output/tools" \
-  CODEX_MUSL_RELEASE_LINK_FLAGS=1 bash .github/scripts/install-musl-build-tools.sh
+  CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS=1 bash .github/scripts/install-musl-build-tools.sh
 while IFS= read -r setting; do
   case "$setting" in
     # Zig spells the x86-64-v3 CPU name with underscores.
