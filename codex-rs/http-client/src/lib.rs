@@ -32,7 +32,6 @@ pub use crate::client::HttpError;
 pub use crate::client_builder::HttpClientBuilder;
 pub use crate::client_tls::HttpClientTlsConfig;
 pub use crate::custom_ca::BuildCustomCaTransportError;
-pub use crate::custom_ca::CustomCaCacheFingerprint;
 /// Test-only subprocess hook for custom CA coverage.
 ///
 /// This stays public only so the `custom_ca_probe` binary target can reuse the shared helper. It
@@ -42,7 +41,7 @@ pub use crate::custom_ca::CustomCaCacheFingerprint;
 pub use crate::custom_ca::build_reqwest_client_for_subprocess_tests;
 pub use crate::custom_ca::build_reqwest_client_with_custom_ca;
 pub use crate::custom_ca::build_rustls_client_config_with_custom_ca;
-pub use crate::custom_ca::custom_ca_cache_fingerprint_async;
+pub use crate::custom_ca::has_custom_ca_override;
 pub use crate::custom_ca::maybe_build_rustls_client_config_with_custom_ca;
 pub use crate::error::StreamError;
 pub use crate::error::TransportError;

@@ -18,9 +18,8 @@ use codex_features::RuntimeAuthMode;
 use codex_feedback::FeedbackRequestTags;
 use codex_feedback::emit_feedback_request_tags_with_auth_env;
 use codex_http_client::ClientRouteClass;
-use codex_http_client::CustomCaCacheFingerprint;
 use codex_http_client::HttpClientFactory;
-use codex_http_client::custom_ca_cache_fingerprint_async;
+use codex_http_client::has_custom_ca_override;
 use codex_login::AuthEnvTelemetry;
 use codex_login::AuthManager;
 use codex_login::AuthOwner;
@@ -430,7 +429,6 @@ struct ModelsTransportKey {
     auth_owner: Option<AuthOwner>,
     runtime_id: Option<String>,
     headers: HeaderMap,
-    ca_fingerprint: CustomCaCacheFingerprint,
 }
 
 struct CachedModelsTransport {
@@ -467,15 +465,11 @@ impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
         };
         Box::pin(async move {
             let headers = default_headers();
-            let ca_fingerprint = if route_policy_pool_supports_caching(&http_client_factory) {
-                custom_ca_cache_fingerprint_async().await
-            } else {
-                None
-            };
             let mut cached = self.cache.lock().unwrap_or_else(|error| {
                 panic!("models transport cache lock should not be poisoned: {error}")
             });
-            let Some(ca_fingerprint) = ca_fingerprint else {
+            if !route_policy_pool_supports_caching(&http_client_factory) || has_custom_ca_override()
+            {
                 *cached = None;
                 let pool = create_client_pool_for_route_policy(
                     http_client_factory,
@@ -485,7 +479,7 @@ impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
                     headers,
                 );
                 return Ok(ReqwestTransport::from_route_aware_client_pool(pool));
-            };
+            }
             let key = ModelsTransportKey {
                 factory: http_client_factory,
                 url: request_url,
@@ -493,7 +487,6 @@ impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
                 auth_owner,
                 runtime_id,
                 headers,
-                ca_fingerprint,
             };
             if let Some(cached) = cached.as_ref()
                 && cached.key == key

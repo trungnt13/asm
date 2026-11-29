@@ -2,10 +2,9 @@
 
 use super::*;
 use codex_http_client::ClientRouteClass;
-use codex_http_client::CustomCaCacheFingerprint;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::RouteAwareClientPool;
-use codex_http_client::custom_ca_cache_fingerprint_async;
+use codex_http_client::has_custom_ca_override;
 use codex_login::AuthOwner;
 use futures::future::BoxFuture;
 
@@ -15,7 +14,6 @@ struct BackendHttpPoolKey {
     base_url: String,
     auth_owner: Option<AuthOwner>,
     runtime_id: Option<String>,
-    ca_fingerprint: CustomCaCacheFingerprint,
 }
 
 pub(super) struct CachedBackendHttpPool {
@@ -39,11 +37,6 @@ impl AccountRequestProcessor {
                 .map_err(|error| internal_error(error.to_string()))?;
             let base_url = config.chatgpt_base_url;
             let fallback_owner = self.auth_manager.auth_owner_for(auth);
-            let ca_fingerprint = if http_client_factory.retains_untracked_os_default_proxy() {
-                None
-            } else {
-                custom_ca_cache_fingerprint_async().await
-            };
             BackendClient::from_auth_with_runtime_and_pool(
                 base_url.clone(),
                 auth,
@@ -54,33 +47,29 @@ impl AccountRequestProcessor {
                     let mut cached = self.backend_http_pool.lock().unwrap_or_else(|error| {
                         panic!("account backend HTTP pool lock should not be poisoned: {error}")
                     });
-                    let Some(ca_fingerprint) = (!bound_factory.retains_untracked_os_default_proxy())
-                        .then_some(ca_fingerprint)
-                        .flatten()
-                    else {
-                        *cached = None;
-                        return RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
+                    let new_pool = || {
+                        RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
                             bound_factory.clone(),
                             ClientRouteClass::Api,
-                        );
+                        )
                     };
+                    if bound_factory.retains_untracked_os_default_proxy() || has_custom_ca_override()
+                    {
+                        *cached = None;
+                        return new_pool();
+                    }
                     let key = BackendHttpPoolKey {
                         factory: bound_factory.clone(),
                         base_url,
                         auth_owner: client_auth.runtime_auth_owner().or(fallback_owner),
                         runtime_id: client_auth.runtime_id().map(str::to_owned),
-                        ca_fingerprint,
                     };
                     if let Some(cached) = cached.as_ref()
                         && cached.key == key
                     {
                         return cached.pool.clone();
                     }
-                    let pool =
-                        RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_request_logging(
-                            bound_factory.clone(),
-                            ClientRouteClass::Api,
-                        );
+                    let pool = new_pool();
                     *cached = Some(CachedBackendHttpPool {
                         key,
                         pool: pool.clone(),
