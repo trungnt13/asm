@@ -163,6 +163,7 @@ pub(crate) fn codex_artifact_operation_event_request(
 }
 
 impl TrackEventRequest {
+    #[cfg(feature = "analytics-export")]
     pub(crate) fn event_type(&self) -> &'static str {
         match self {
             Self::SkillInvocation(event) => event.event_type,

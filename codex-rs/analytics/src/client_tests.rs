@@ -91,10 +91,13 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus as AppServerTurnStatus;
 use codex_app_server_protocol::TurnSteerParams;
 use codex_app_server_protocol::TurnSteerResponse;
+#[cfg(all(debug_assertions, feature = "analytics-export"))]
 use codex_http_client::HttpClientFactory;
+#[cfg(all(debug_assertions, feature = "analytics-export"))]
 use codex_http_client::OutboundProxyPolicy;
 #[cfg(debug_assertions)]
 use codex_login::AuthManager;
+#[cfg(feature = "analytics-export")]
 use codex_model_provider::ChatgptBaseUrl;
 use codex_protocol::protocol::RealtimeConversationVersion;
 use codex_utils_absolute_path::test_support::PathBufExt;
@@ -113,8 +116,10 @@ use std::time::SystemTime;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
+#[cfg(feature = "analytics-export")]
 #[path = "client_product_tests.rs"]
 mod product_tests;
+#[cfg(feature = "analytics-export")]
 #[path = "client_transport_tests.rs"]
 mod transport_tests;
 
@@ -122,6 +127,7 @@ mod transport_tests;
 impl AnalyticsEventsClient {
     pub(crate) fn new_for_capture_file(auth_manager: Arc<AuthManager>, path: PathBuf) -> Self {
         Self {
+            consent_enabled: true,
             queue: Some(AnalyticsEventsQueue::new(
                 auth_manager,
                 AnalyticsEventsDestination::CaptureFile { path },
@@ -308,7 +314,13 @@ fn client_with_receiver() -> (
         app_used_emitted_keys: Arc::new(Mutex::new(HashSet::new())),
         plugin_used_emitted_keys: Arc::new(Mutex::new(HashSet::new())),
     };
-    (AnalyticsEventsClient { queue: Some(queue) }, receiver)
+    (
+        AnalyticsEventsClient {
+            consent_enabled: true,
+            queue: Some(queue),
+        },
+        receiver,
+    )
 }
 
 #[test]
@@ -317,8 +329,10 @@ fn analytics_destination_uses_explicit_capture_file() {
     let capture_path = unique_capture_path("destination");
     let destination = AnalyticsEventsDestination::from_base_url_and_capture_file(
         "https://chatgpt.com/backend-api/".into(),
+        Default::default(),
         Some(capture_path.clone()),
-    );
+    )
+    .expect("analytics destination");
 
     assert_eq!(
         destination,
@@ -344,6 +358,7 @@ fn analytics_destination_uses_explicit_capture_file() {
 }
 
 #[test]
+#[cfg(feature = "analytics-export")]
 fn analytics_destination_uses_http_without_capture_file() {
     let commercial_url = "https://chatgpt.com/backend-api/codex/analytics-events/events";
     let gov_url = "https://gov.chatgpt.com/backend-api/codex/analytics-events/events";
@@ -363,8 +378,10 @@ fn analytics_destination_uses_http_without_capture_file() {
     ] {
         let destination = AnalyticsEventsDestination::from_base_url_and_capture_file(
             base_url.clone(),
+            Default::default(),
             /*capture_file*/ None,
-        );
+        )
+        .expect("analytics destination");
         assert_eq!(
             destination,
             AnalyticsEventsDestination::Http {
@@ -388,11 +405,14 @@ fn analytics_destination_uses_http_without_capture_file() {
 
 #[test]
 #[cfg(not(debug_assertions))]
+#[cfg(feature = "analytics-export")]
 fn analytics_destination_ignores_capture_file_in_release() {
     let destination = AnalyticsEventsDestination::from_base_url_and_capture_file(
         "https://chatgpt.com/backend-api/".into(),
+        Default::default(),
         Some(std::path::PathBuf::from("ignored.jsonl")),
-    );
+    )
+    .expect("analytics destination");
 
     assert_eq!(
         destination,
@@ -412,17 +432,25 @@ async fn capture_file_writes_exact_serialized_request() {
     };
     let event = sample_regular_track_event("thread-1");
     let expected_event = serde_json::to_value(&event).expect("serialize expected event");
+    #[cfg(feature = "analytics-export")]
     let auth = codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing();
 
+    #[cfg(feature = "analytics-export")]
     let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
     // Capture-only delivery must not initialize or depend on runtime authentication.
+    #[cfg(feature = "analytics-export")]
     let runtime = (Default::default(), Default::default());
     send_track_events_request(
+        #[cfg(feature = "analytics-export")]
         &auth,
         &destination,
         vec![event],
+        #[cfg(feature = "analytics-export")]
         &factory,
-        /*product_sku*/ None,
+        #[cfg(feature = "analytics-export")]
+        /*product_sku*/
+        None,
+        #[cfg(feature = "analytics-export")]
         Some(&runtime),
     )
     .await;
@@ -444,6 +472,7 @@ async fn capture_file_writes_final_batches_as_separate_lines() {
     let destination = AnalyticsEventsDestination::CaptureFile {
         path: capture_path.clone(),
     };
+    #[cfg(feature = "analytics-export")]
     let auth = codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let events = vec![
         sample_regular_track_event("thread-1"),
@@ -452,14 +481,21 @@ async fn capture_file_writes_final_batches_as_separate_lines() {
     ];
 
     for batch in track_event_request_batches(events) {
+        #[cfg(feature = "analytics-export")]
         let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
         send_track_events_request(
+            #[cfg(feature = "analytics-export")]
             &auth,
             &destination,
             batch,
+            #[cfg(feature = "analytics-export")]
             &factory,
-            /*product_sku*/ None,
-            /*runtime_auth*/ None,
+            #[cfg(feature = "analytics-export")]
+            /*product_sku*/
+            None,
+            #[cfg(feature = "analytics-export")]
+            /*runtime_auth*/
+            None,
         )
         .await;
     }
@@ -538,8 +574,12 @@ async fn api_key_auth_sends_only_plugin_events_to_codex_backend() {
             plugin_measurement("plugin-measurement", "sample@test"),
         ],
         &ThreadProducts::default(),
-        /*runtime_auth*/ None,
-        /*event_transport*/ None,
+        #[cfg(feature = "analytics-export")]
+        /*runtime_auth*/
+        None,
+        #[cfg(feature = "analytics-export")]
+        /*event_transport*/
+        None,
     )
     .await;
 
@@ -1186,6 +1226,7 @@ fn track_event_request_batches_only_isolates_accepted_line_fingerprint_events() 
 
 #[cfg(debug_assertions)]
 #[tokio::test]
+#[cfg(feature = "analytics-export")]
 async fn account_switch_between_batches_does_not_send_old_credentials() {
     use codex_http_client::DestinationPolicy;
     use codex_http_client::NetworkPolicyController;

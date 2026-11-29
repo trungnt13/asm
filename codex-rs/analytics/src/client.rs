@@ -1,33 +1,48 @@
 use crate::event_transport::AnalyticsEventTransport;
+#[cfg(feature = "analytics-export")]
 use crate::event_transport::retain_http_events;
 use crate::events::AppServerRpcTransport;
 use crate::events::GuardianReviewAnalyticsResult;
 use crate::events::GuardianReviewTrackContext;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::events::TrackEventRequest;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::events::TrackEventsRequest;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::events::current_runtime_metadata;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::AnalyticsFact;
 use crate::facts::AnalyticsJsonRpcError;
 use crate::facts::AppInvocation;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::AppMentionedInput;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::AppUsedInput;
 use crate::facts::ArtifactOperation;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::ArtifactOperationInput;
 use crate::facts::CodexGoalEvent;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::CustomAnalyticsFact;
 use crate::facts::ElicitationType;
 use crate::facts::HookRunFact;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::HookRunInput;
 use crate::facts::ImagePreparationFact;
 use crate::facts::McpToolCallElicitation;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::PluginInstallFailedInput;
 use crate::facts::PluginInstallRequested;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::PluginInstallRequestedInput;
 use crate::facts::PluginInstallSource;
 use crate::facts::PluginMeasurementsInput;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::PluginState;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::PluginStateChangedInput;
 use crate::facts::SkillInvocation;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::facts::SkillInvokedInput;
 use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::TrackEventsContext;
@@ -36,66 +51,105 @@ use crate::facts::TurnProfileFact;
 use crate::facts::TurnResolvedConfigFact;
 use crate::facts::TurnTokenUsageFact;
 use crate::guardian_v2::GuardianV2Event;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::now_unix_millis;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::product_attribution::MAX_THREAD_PRODUCTS;
 use crate::product_attribution::ThreadProductUpdate;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::product_attribution::ThreadProducts;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::product_attribution::product_event_batches;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::reducer::AnalyticsReducer;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::reducer::MAX_PLUGIN_MEASUREMENTS_PER_BATCH;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::reducer::tracked_tool_item_id;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::reducer::valid_plugin_measurement_identifier;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use crate::reducer::valid_plugin_measurement_row;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::InitializeParams;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::ItemCompletedNotification;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::ItemStartedNotification;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ServerResponse;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::Turn;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::TurnCompletedNotification;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::TurnError;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::TurnItemsView;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::TurnStartedNotification;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::TurnStatus;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_app_server_protocol::item_event_to_server_notification;
 use codex_features::RuntimeAuthMode;
+#[cfg(feature = "analytics-export")]
 use codex_http_client::OPENAI_ORGANIZATION_HEADER;
+#[cfg(feature = "analytics-export")]
 use codex_http_client::OPENAI_PROJECT_HEADER;
 use codex_login::AuthManager;
+#[cfg(feature = "analytics-export")]
 use codex_login::CodexAuth;
 use codex_model_provider::ChatgptBaseUrl;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_plugin::PluginId;
 use codex_plugin::PluginTelemetryMetadata;
 use codex_protocol::ThreadId;
 use codex_protocol::items::CollabAgentToolCallItem;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_protocol::items::CollabAgentToolCallStatus;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::Event;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use http::HeaderMap;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use std::collections::HashSet;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use std::sync::Mutex;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use std::sync::atomic::AtomicU64;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use tokio::sync::mpsc;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 use tokio::sync::oneshot;
 
+#[cfg(feature = "analytics-export")]
+#[path = "client_http_export.rs"]
+mod http_export;
+
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 const ANALYTICS_EVENTS_QUEUE_SIZE: usize = 256;
-const ANALYTICS_EVENTS_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 // Covers two sequential POSTs plus queue/barrier scheduling; additional queued sends remain best-effort.
 const ANALYTICS_EVENTS_FLUSH_TIMEOUT: Duration = Duration::from_secs(25);
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 const ANALYTICS_EVENT_DEDUPE_MAX_KEYS: usize = 4096;
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 pub(crate) enum AnalyticsEventsQueueMessage {
     Fact(Box<AnalyticsFact>),
     ThreadProduct {
@@ -106,6 +160,7 @@ pub(crate) enum AnalyticsEventsQueueMessage {
     Flush(oneshot::Sender<()>),
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 #[derive(Clone)]
 pub(crate) struct AnalyticsEventsQueue {
     pub(crate) sender: mpsc::Sender<AnalyticsEventsQueueMessage>,
@@ -116,11 +171,15 @@ pub(crate) struct AnalyticsEventsQueue {
 
 #[derive(Clone)]
 pub struct AnalyticsEventsClient {
+    consent_enabled: bool,
+    #[cfg(any(feature = "analytics-export", debug_assertions))]
     queue: Option<AnalyticsEventsQueue>,
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum AnalyticsEventsDestination {
+    #[cfg(feature = "analytics-export")]
     Http {
         base_url: ChatgptBaseUrl,
         api_key_headers: HeaderMap,
@@ -129,31 +188,18 @@ enum AnalyticsEventsDestination {
     CaptureFile { path: PathBuf },
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 impl AnalyticsEventsDestination {
-    fn from_base_url(base_url: ChatgptBaseUrl, headers: HeaderMap) -> Self {
+    fn from_base_url(base_url: ChatgptBaseUrl, headers: HeaderMap) -> Option<Self> {
         let capture_file = analytics_capture_file_from_env();
-        let mut destination = Self::from_base_url_and_capture_file(base_url, capture_file);
-        match &mut destination {
-            Self::Http {
-                api_key_headers, ..
-            } => {
-                // Model-provider secrets and gateway headers do not belong on analytics requests.
-                for name in [OPENAI_ORGANIZATION_HEADER, OPENAI_PROJECT_HEADER] {
-                    if let Some(value) = headers.get(name) {
-                        api_key_headers.insert(name, value.clone());
-                    }
-                }
-            }
-            #[cfg(debug_assertions)]
-            Self::CaptureFile { .. } => {}
-        }
-        destination
+        Self::from_base_url_and_capture_file(base_url, headers, capture_file)
     }
 
     fn from_base_url_and_capture_file(
         base_url: ChatgptBaseUrl,
+        headers: HeaderMap,
         capture_file: Option<PathBuf>,
-    ) -> Self {
+    ) -> Option<Self> {
         #[cfg(debug_assertions)]
         if let Some(path) = capture_file {
             if let Err(err) = crate::analytics_capture::initialize(&path) {
@@ -166,18 +212,34 @@ impl AnalyticsEventsDestination {
                 path = %path.display(),
                 "analytics event capture enabled; network delivery is disabled"
             );
-            return Self::CaptureFile { path };
+            return Some(Self::CaptureFile { path });
         }
 
         #[cfg(not(debug_assertions))]
         let _ = capture_file;
 
-        Self::Http {
-            base_url,
-            api_key_headers: HeaderMap::new(),
+        #[cfg(feature = "analytics-export")]
+        {
+            // Model-provider secrets and gateway headers do not belong on analytics requests.
+            let mut api_key_headers = HeaderMap::new();
+            for name in [OPENAI_ORGANIZATION_HEADER, OPENAI_PROJECT_HEADER] {
+                if let Some(value) = headers.get(name) {
+                    api_key_headers.insert(name, value.clone());
+                }
+            }
+            Some(Self::Http {
+                base_url,
+                api_key_headers,
+            })
+        }
+        #[cfg(not(feature = "analytics-export"))]
+        {
+            let _ = (base_url, headers);
+            None
         }
     }
 
+    #[cfg(feature = "analytics-export")]
     fn url_for_auth(&self, auth: &CodexAuth) -> Option<String> {
         match self {
             Self::Http { base_url, .. } => {
@@ -190,6 +252,7 @@ impl AnalyticsEventsDestination {
     }
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 fn analytics_capture_file_from_env() -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     {
@@ -202,6 +265,7 @@ fn analytics_capture_file_from_env() -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 impl AnalyticsEventsQueue {
     fn new(
         auth_manager: Arc<AuthManager>,
@@ -209,6 +273,8 @@ impl AnalyticsEventsQueue {
         runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
         event_transport: Option<Arc<dyn AnalyticsEventTransport>>,
     ) -> Self {
+        #[cfg(not(feature = "analytics-export"))]
+        drop((runtime_auth, event_transport));
         let (sender, mut receiver) = mpsc::channel(ANALYTICS_EVENTS_QUEUE_SIZE);
         let product_generation = Arc::new(AtomicU64::new(0));
         let worker_product_generation = Arc::clone(&product_generation);
@@ -250,7 +316,9 @@ impl AnalyticsEventsQueue {
                             &destination,
                             events,
                             &thread_products,
+                            #[cfg(feature = "analytics-export")]
                             runtime_auth.as_ref(),
+                            #[cfg(feature = "analytics-export")]
                             event_transport.as_ref(),
                         )
                         .await;
@@ -265,7 +333,9 @@ impl AnalyticsEventsQueue {
                             &destination,
                             events,
                             &thread_products,
+                            #[cfg(feature = "analytics-export")]
                             runtime_auth.as_ref(),
+                            #[cfg(feature = "analytics-export")]
                             event_transport.as_ref(),
                         )
                         .await;
@@ -280,7 +350,9 @@ impl AnalyticsEventsQueue {
                     &destination,
                     events,
                     &thread_products,
+                    #[cfg(feature = "analytics-export")]
                     runtime_auth.as_ref(),
+                    #[cfg(feature = "analytics-export")]
                     event_transport.as_ref(),
                 )
                 .await;
@@ -348,6 +420,204 @@ impl AnalyticsEventsQueue {
 }
 
 impl AnalyticsEventsClient {
+    pub fn new(
+        auth_manager: Arc<AuthManager>,
+        base_url: impl Into<ChatgptBaseUrl>,
+        analytics_enabled: Option<bool>,
+    ) -> Self {
+        Self::new_with_runtime(
+            auth_manager,
+            base_url,
+            analytics_enabled,
+            /*runtime_auth*/ None,
+            /*api_key_headers*/ HeaderMap::new(),
+        )
+    }
+
+    /// Installs a host-owned transport for events selected by the host.
+    ///
+    /// The host owns envelope construction, policy, identity refresh, and bounded delivery.
+    /// Requires `analytics-export`. Disabled analytics and local capture never invoke the
+    /// transport. Rebinding through `for_auth_context` does not carry the old actor's transport.
+    pub fn new_with_event_transport(
+        auth_manager: Arc<AuthManager>,
+        base_url: impl Into<ChatgptBaseUrl>,
+        analytics_enabled: Option<bool>,
+        event_transport: Arc<dyn AnalyticsEventTransport>,
+    ) -> Self {
+        Self::with_destination(
+            auth_manager,
+            base_url,
+            analytics_enabled,
+            /*runtime_auth*/ None,
+            HeaderMap::new(),
+            Some(event_transport),
+        )
+    }
+
+    /// Share runtime identity for OpenAI delivery; file capture never authenticates.
+    pub fn new_with_runtime(
+        auth_manager: Arc<AuthManager>,
+        base_url: impl Into<ChatgptBaseUrl>,
+        analytics_enabled: Option<bool>,
+        runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
+        api_key_headers: HeaderMap,
+    ) -> Self {
+        Self::with_destination(
+            auth_manager,
+            base_url,
+            analytics_enabled,
+            runtime_auth,
+            api_key_headers,
+            /*event_transport*/ None,
+        )
+    }
+
+    fn with_destination(
+        auth_manager: Arc<AuthManager>,
+        base_url: impl Into<ChatgptBaseUrl>,
+        analytics_enabled: Option<bool>,
+        runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
+        api_key_headers: HeaderMap,
+        event_transport: Option<Arc<dyn AnalyticsEventTransport>>,
+    ) -> Self {
+        #[cfg(any(feature = "analytics-export", debug_assertions))]
+        {
+            if analytics_enabled == Some(false) {
+                return Self::disabled();
+            }
+            let base_url = base_url.into();
+            #[cfg(feature = "analytics-export")]
+            let runtime_auth = runtime_auth.filter(|_| match &base_url {
+                ChatgptBaseUrl::Default => true,
+                ChatgptBaseUrl::Configured(url) => {
+                    codex_http_client::classify_openai_api_url(url)
+                        != codex_http_client::OpenAiDestination::Other
+                }
+            });
+            let queue = AnalyticsEventsDestination::from_base_url(base_url, api_key_headers).map(
+                |destination| {
+                    AnalyticsEventsQueue::new(
+                        auth_manager,
+                        destination,
+                        runtime_auth,
+                        event_transport,
+                    )
+                },
+            );
+            Self {
+                consent_enabled: true,
+                queue,
+            }
+        }
+        #[cfg(not(any(feature = "analytics-export", debug_assertions)))]
+        {
+            let _ = (
+                auth_manager,
+                base_url,
+                runtime_auth,
+                api_key_headers,
+                event_transport,
+            );
+            Self {
+                consent_enabled: analytics_enabled != Some(false),
+            }
+        }
+    }
+
+    /// Give a resumed actor its own queue while preserving the caller's analytics setting.
+    pub fn for_auth_context(
+        &self,
+        auth_manager: Arc<AuthManager>,
+        base_url: String,
+        runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
+        api_key_headers: HeaderMap,
+    ) -> Self {
+        Self::new_with_runtime(
+            auth_manager,
+            base_url,
+            Some(self.consent_enabled()),
+            runtime_auth,
+            api_key_headers,
+        )
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            consent_enabled: false,
+            #[cfg(any(feature = "analytics-export", debug_assertions))]
+            queue: None,
+        }
+    }
+
+    #[cfg(any(feature = "analytics-export", debug_assertions))]
+    pub async fn flush(&self) {
+        let Some(queue) = self.queue.as_ref() else {
+            return;
+        };
+        let (done_tx, done_rx) = oneshot::channel();
+        let flushed = tokio::time::timeout(ANALYTICS_EVENTS_FLUSH_TIMEOUT, async {
+            if queue
+                .sender
+                .send(AnalyticsEventsQueueMessage::Flush(done_tx))
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            done_rx.await.is_ok()
+        })
+        .await;
+
+        if !matches!(flushed, Ok(true)) {
+            tracing::warn!("timed out or failed while flushing analytics events");
+        }
+    }
+
+    #[cfg(not(any(feature = "analytics-export", debug_assertions)))]
+    pub async fn flush(&self) {}
+
+    /// Whether configuration and host policy allow analytics, independent of delivery.
+    pub fn consent_enabled(&self) -> bool {
+        self.consent_enabled
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        #[cfg(any(feature = "analytics-export", debug_assertions))]
+        {
+            self.queue.is_some()
+        }
+        #[cfg(not(any(feature = "analytics-export", debug_assertions)))]
+        {
+            false
+        }
+    }
+}
+
+// Keep one set of public signatures without type-checking fact collection in builds
+// with neither export nor debug capture.
+macro_rules! analytics_methods {
+    ($($(#[$meta:meta])* pub fn $name:ident(&$self:ident $(, $arg:ident: $ty:ty)* $(,)?) $body:block)*) => {
+        impl AnalyticsEventsClient {
+            $(
+                $(#[$meta])*
+                pub fn $name(&$self $(, $arg: $ty)*) {
+                    #[cfg(any(feature = "analytics-export", debug_assertions))]
+                    {
+                        if !$self.is_enabled() {
+                            return;
+                        }
+                        $body
+                    }
+                    #[cfg(not(any(feature = "analytics-export", debug_assertions)))]
+                    let _ = ($($arg,)*);
+                }
+            )*
+        }
+    };
+}
+
+analytics_methods! {
     /// Registers this thread's product attribution without changing authentication.
     /// A full queue clears shared attribution until threads register again, without blocking startup.
     pub fn update_thread_product_sku(&self, thread_id: ThreadId, update: ThreadProductUpdate) {
@@ -372,123 +642,8 @@ impl AnalyticsEventsClient {
         }
     }
 
-    pub fn new(
-        auth_manager: Arc<AuthManager>,
-        base_url: impl Into<ChatgptBaseUrl>,
-        analytics_enabled: Option<bool>,
-    ) -> Self {
-        Self::new_with_runtime(
-            auth_manager,
-            base_url,
-            analytics_enabled,
-            /*runtime_auth*/ None,
-            /*api_key_headers*/ HeaderMap::new(),
-        )
-    }
-
-    /// Installs a host-owned transport for events selected by the host.
-    ///
-    /// The host owns envelope construction, policy, identity refresh, and bounded delivery.
-    /// Disabled analytics and local capture never invoke the transport. Rebinding through
-    /// `for_auth_context` resets it to HTTP so an old actor's transport cannot follow a new actor.
-    pub fn new_with_event_transport(
-        auth_manager: Arc<AuthManager>,
-        base_url: impl Into<ChatgptBaseUrl>,
-        analytics_enabled: Option<bool>,
-        event_transport: Arc<dyn AnalyticsEventTransport>,
-    ) -> Self {
-        let destination =
-            AnalyticsEventsDestination::from_base_url(base_url.into(), HeaderMap::new());
-        Self {
-            queue: (analytics_enabled != Some(false)).then(|| {
-                AnalyticsEventsQueue::new(
-                    auth_manager,
-                    destination,
-                    /*runtime_auth*/ None,
-                    Some(event_transport),
-                )
-            }),
-        }
-    }
-
-    /// Share runtime identity for OpenAI delivery; file capture never authenticates.
-    pub fn new_with_runtime(
-        auth_manager: Arc<AuthManager>,
-        base_url: impl Into<ChatgptBaseUrl>,
-        analytics_enabled: Option<bool>,
-        runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
-        api_key_headers: HeaderMap,
-    ) -> Self {
-        let base_url = base_url.into();
-        let runtime_auth = runtime_auth.filter(|_| match &base_url {
-            ChatgptBaseUrl::Default => true,
-            ChatgptBaseUrl::Configured(url) => {
-                codex_http_client::classify_openai_api_url(url)
-                    != codex_http_client::OpenAiDestination::Other
-            }
-        });
-        let destination = AnalyticsEventsDestination::from_base_url(base_url, api_key_headers);
-        Self {
-            queue: (analytics_enabled != Some(false)).then(|| {
-                AnalyticsEventsQueue::new(
-                    Arc::clone(&auth_manager),
-                    destination,
-                    runtime_auth,
-                    /*event_transport*/ None,
-                )
-            }),
-        }
-    }
-
-    /// Give a resumed actor its own queue while preserving the caller's analytics setting.
-    pub fn for_auth_context(
-        &self,
-        auth_manager: Arc<AuthManager>,
-        base_url: String,
-        runtime_auth: Option<(RuntimeAuthSlot, RuntimeAuthMode)>,
-        api_key_headers: HeaderMap,
-    ) -> Self {
-        Self::new_with_runtime(
-            auth_manager,
-            base_url,
-            Some(self.queue.is_some()),
-            runtime_auth,
-            api_key_headers,
-        )
-    }
-
-    pub fn disabled() -> Self {
-        Self { queue: None }
-    }
-
-    pub async fn flush(&self) {
-        let Some(queue) = self.queue.as_ref() else {
-            return;
-        };
-        let (done_tx, done_rx) = oneshot::channel();
-        let flushed = tokio::time::timeout(ANALYTICS_EVENTS_FLUSH_TIMEOUT, async {
-            if queue
-                .sender
-                .send(AnalyticsEventsQueueMessage::Flush(done_tx))
-                .await
-                .is_err()
-            {
-                return false;
-            }
-            done_rx.await.is_ok()
-        })
-        .await;
-
-        if !matches!(flushed, Ok(true)) {
-            tracing::warn!("timed out or failed while flushing analytics events");
-        }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.queue.is_some()
-    }
-
-    pub fn track_plugin_measurements(&self, mut input: PluginMeasurementsInput) {
+    pub fn track_plugin_measurements(&self, input: PluginMeasurementsInput) {
+        let mut input = input;
         if input.rows.is_empty()
             || input.rows.len() > MAX_PLUGIN_MEASUREMENTS_PER_BATCH
             || !valid_plugin_measurement_identifier(&input.operation)
@@ -565,10 +720,11 @@ impl AnalyticsEventsClient {
     pub fn track_collab_tool_call(
         &self,
         turn_id: String,
-        mut item: CollabAgentToolCallItem,
+        item: CollabAgentToolCallItem,
         started_at_ms: i64,
         completed_at_ms: i64,
     ) {
+        let mut item = item;
         let thread_id = item.sender_thread_id.to_string();
         let completed_item = codex_app_server_protocol::ThreadItemPayload::from(
             TurnItem::CollabAgentToolCall(item.clone()),
@@ -842,12 +998,6 @@ impl AnalyticsEventsClient {
         ));
     }
 
-    pub(crate) fn record_fact(&self, input: AnalyticsFact) {
-        if let Some(queue) = self.queue.as_ref() {
-            queue.try_send(input);
-        }
-    }
-
     pub fn track_response(
         &self,
         connection_id: u64,
@@ -870,35 +1020,6 @@ impl AnalyticsEventsClient {
         thread_originator: String,
     ) {
         self.track_response_inner(connection_id, request_id, response, Some(thread_originator));
-    }
-
-    fn track_response_inner(
-        &self,
-        connection_id: u64,
-        request_id: RequestId,
-        response: &ClientResponsePayload,
-        thread_originator: Option<String>,
-    ) {
-        if !matches!(
-            response,
-            ClientResponsePayload::ThreadStart(_)
-                | ClientResponsePayload::ThreadResume(_)
-                | ClientResponsePayload::ThreadFork(_)
-                | ClientResponsePayload::TurnStart(_)
-                | ClientResponsePayload::TurnSteer(_)
-                | ClientResponsePayload::TurnInterrupt(_)
-        ) {
-            return;
-        }
-        if serde_json::to_writer(std::io::sink(), response).is_err() {
-            return;
-        }
-        self.record_fact(AnalyticsFact::ClientResponse {
-            connection_id,
-            request_id,
-            response: Box::new(response.clone()),
-            thread_originator,
-        });
     }
 
     pub fn track_error_response(
@@ -999,6 +1120,46 @@ impl AnalyticsEventsClient {
     }
 }
 
+impl AnalyticsEventsClient {
+    #[cfg(any(feature = "analytics-export", debug_assertions))]
+    pub(crate) fn record_fact(&self, input: AnalyticsFact) {
+        if let Some(queue) = self.queue.as_ref() {
+            queue.try_send(input);
+        }
+    }
+
+    #[cfg(any(feature = "analytics-export", debug_assertions))]
+    fn track_response_inner(
+        &self,
+        connection_id: u64,
+        request_id: RequestId,
+        response: &ClientResponsePayload,
+        thread_originator: Option<String>,
+    ) {
+        if !matches!(
+            response,
+            ClientResponsePayload::ThreadStart(_)
+                | ClientResponsePayload::ThreadResume(_)
+                | ClientResponsePayload::ThreadFork(_)
+                | ClientResponsePayload::TurnStart(_)
+                | ClientResponsePayload::TurnSteer(_)
+                | ClientResponsePayload::TurnInterrupt(_)
+        ) {
+            return;
+        }
+        if serde_json::to_writer(std::io::sink(), response).is_err() {
+            return;
+        }
+        self.record_fact(AnalyticsFact::ClientResponse {
+            connection_id,
+            request_id,
+            response: Box::new(response.clone()),
+            thread_originator,
+        });
+    }
+}
+
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 fn session_event_to_analytics_notification(
     thread_id: ThreadId,
     event: &Event,
@@ -1075,6 +1236,7 @@ fn session_event_to_analytics_notification(
     Some(notification)
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 fn analytics_turn(turn_id: &str, status: TurnStatus) -> Turn {
     Turn {
         token_usage: None,
@@ -1090,13 +1252,14 @@ fn analytics_turn(turn_id: &str, status: TurnStatus) -> Turn {
     }
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 async fn send_track_events(
     auth_manager: &AuthManager,
     destination: &AnalyticsEventsDestination,
     mut events: Vec<TrackEventRequest>,
     thread_products: &ThreadProducts,
-    runtime_auth: Option<&(RuntimeAuthSlot, RuntimeAuthMode)>,
-    event_transport: Option<&Arc<dyn AnalyticsEventTransport>>,
+    #[cfg(feature = "analytics-export")] runtime_auth: Option<&(RuntimeAuthSlot, RuntimeAuthMode)>,
+    #[cfg(feature = "analytics-export")] event_transport: Option<&Arc<dyn AnalyticsEventTransport>>,
 ) {
     if events.is_empty() {
         return;
@@ -1115,20 +1278,27 @@ async fn send_track_events(
         return;
     }
 
+    #[cfg(not(feature = "analytics-export"))]
+    let _ = http_client_factory;
+
     // Product streams are capped by product_event_batches. Parallel streams add no
     // timeout waves to the existing sequential isolated-event request splitting.
     let mut requests = tokio::task::JoinSet::new();
     for (product_sku, events) in product_event_batches(events, thread_products) {
-        let (auth, destination, factory) = (
+        let destination = destination.clone();
+        #[cfg(feature = "analytics-export")]
+        let (auth, factory, product_sku, runtime_auth, event_transport) = (
             auth.clone(),
-            destination.clone(),
             http_client_factory.clone(),
+            product_sku.map(str::to_string),
+            runtime_auth.cloned(),
+            event_transport.cloned(),
         );
-        let product_sku = product_sku.map(str::to_string);
-        let runtime_auth = runtime_auth.cloned();
-        let event_transport = event_transport.cloned();
+        #[cfg(not(feature = "analytics-export"))]
+        let _ = product_sku;
         requests.spawn(async move {
             for events in track_event_request_batches(events) {
+                #[cfg(feature = "analytics-export")]
                 let events = match (&destination, event_transport.as_deref()) {
                     (AnalyticsEventsDestination::Http { .. }, Some(transport)) => {
                         retain_http_events(events, product_sku.as_deref(), transport).await
@@ -1136,11 +1306,15 @@ async fn send_track_events(
                     _ => events,
                 };
                 send_track_events_request(
+                    #[cfg(feature = "analytics-export")]
                     &auth,
                     &destination,
                     events,
+                    #[cfg(feature = "analytics-export")]
                     &factory,
+                    #[cfg(feature = "analytics-export")]
                     product_sku.as_deref(),
+                    #[cfg(feature = "analytics-export")]
                     runtime_auth.as_ref(),
                 )
                 .await;
@@ -1154,6 +1328,7 @@ async fn send_track_events(
     }
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 fn track_event_request_batches(events: Vec<TrackEventRequest>) -> Vec<Vec<TrackEventRequest>> {
     let mut batches = Vec::new();
     let mut current_batch = Vec::new();
@@ -1177,13 +1352,14 @@ fn track_event_request_batches(events: Vec<TrackEventRequest>) -> Vec<Vec<TrackE
     batches
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 async fn send_track_events_request(
-    auth: &CodexAuth,
+    #[cfg(feature = "analytics-export")] auth: &CodexAuth,
     destination: &AnalyticsEventsDestination,
     events: Vec<TrackEventRequest>,
-    http_client_factory: &codex_http_client::HttpClientFactory,
-    product_sku: Option<&str>,
-    runtime_auth: Option<&(RuntimeAuthSlot, RuntimeAuthMode)>,
+    #[cfg(feature = "analytics-export")] http_client_factory: &codex_http_client::HttpClientFactory,
+    #[cfg(feature = "analytics-export")] product_sku: Option<&str>,
+    #[cfg(feature = "analytics-export")] runtime_auth: Option<&(RuntimeAuthSlot, RuntimeAuthMode)>,
 ) {
     if events.is_empty() {
         return;
@@ -1196,86 +1372,16 @@ async fn send_track_events_request(
         return;
     }
 
-    let Some(url) = destination.url_for_auth(auth) else {
-        return;
-    };
-    if runtime_auth.is_some()
-        && let Err(error) = codex_model_provider::validate_runtime_destination(Some(&url))
-    {
-        tracing::warn!("failed to authenticate events request: {error}");
-        return;
-    }
-    let runtime = match runtime_auth {
-        Some((slot, mode)) => {
-            let Some(manager) = slot.get() else {
-                tracing::warn!("runtime authentication has not been initialized for events");
-                return;
-            };
-            Some((Arc::clone(manager), *mode))
-        }
-        None => None,
-    };
-    let headers = match destination {
-        AnalyticsEventsDestination::Http {
-            api_key_headers, ..
-        } if auth.is_api_key_auth() => api_key_headers.clone(),
-        _ => HeaderMap::new(),
-    };
-    let resolved = async {
-        let resolved =
-            codex_model_provider::auth_provider_for_request(auth, runtime.as_ref(), &headers)
-                .await?;
-        let factory = resolved.bind_http_client_factory(http_client_factory.clone())?;
-        resolved
-            .auth
-            .apply_auth_headers(headers)
-            .await
-            .map(|headers| (headers, factory))
-    }
-    .await;
-    let (headers, factory) = match resolved {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            tracing::warn!("failed to authenticate events request: {error}");
-            return;
-        }
-    };
-    let client = codex_login::default_client::create_client_for_route_async(
-        factory,
-        url.clone(),
-        codex_http_client::ClientRouteClass::Api,
-        codex_login::default_client::ClientRedirectPolicy::Default,
+    #[cfg(feature = "analytics-export")]
+    http_export::send(
+        auth,
+        destination,
+        payload,
+        http_client_factory,
+        product_sku,
+        runtime_auth,
     )
     .await;
-    let client = match client {
-        Ok(client) => client,
-        Err(error) => {
-            tracing::warn!(%error, "failed to build events client");
-            return;
-        }
-    };
-    let mut request = client
-        .post(&url)
-        .timeout(ANALYTICS_EVENTS_TIMEOUT)
-        .headers(headers)
-        .header("Content-Type", "application/json")
-        .json(&payload);
-    if let Some(product_sku) = product_sku {
-        request = request.header("X-OpenAI-Product-Sku", product_sku);
-    }
-    let response = request.send().await;
-
-    match response {
-        Ok(response) if response.status().is_success() => {}
-        Ok(response) => {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            tracing::warn!("events failed with status {status}: {body}");
-        }
-        Err(err) => {
-            tracing::warn!("failed to send events request: {err}");
-        }
-    }
 }
 
 #[cfg(debug_assertions)]
@@ -1283,8 +1389,10 @@ fn capture_track_events_request(
     destination: &AnalyticsEventsDestination,
     payload: &TrackEventsRequest,
 ) -> bool {
-    let AnalyticsEventsDestination::CaptureFile { path } = destination else {
-        return false;
+    let path = match destination {
+        AnalyticsEventsDestination::CaptureFile { path } => path,
+        #[cfg(feature = "analytics-export")]
+        AnalyticsEventsDestination::Http { .. } => return false,
     };
 
     use std::sync::PoisonError;
@@ -1299,10 +1407,10 @@ fn capture_track_events_request(
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "analytics-export", debug_assertions)))]
 #[path = "client_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "analytics-export"))]
 #[path = "client_runtime_auth_tests.rs"]
 mod runtime_auth_tests;

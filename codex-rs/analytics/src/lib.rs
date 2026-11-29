@@ -1,13 +1,40 @@
+// Public fact and event types remain available in every build, including types
+// shared with the reducer and its wire encoding.
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod accepted_lines;
 #[cfg(debug_assertions)]
 mod analytics_capture;
 mod client;
 mod event_transport;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod events;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod facts;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod guardian_v2;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod product_attribution;
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 mod reducer;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod thread_hint;
 mod turn_critical_path;
 
@@ -89,7 +116,7 @@ pub use turn_critical_path::IncompleteReason;
 pub use turn_critical_path::TurnCriticalPath;
 pub use turn_critical_path::TurnCriticalPathDurations;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "analytics-export", debug_assertions)))]
 mod tests;
 
 pub fn now_unix_seconds() -> u64 {
@@ -109,16 +136,19 @@ pub fn now_unix_millis() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 pub(crate) fn serialize_enum_as_string<T: serde::Serialize>(value: &T) -> Option<String> {
     serde_json::to_value(value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 pub(crate) fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+#[cfg(any(feature = "analytics-export", debug_assertions))]
 pub(crate) fn option_i64_to_u64(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
 }

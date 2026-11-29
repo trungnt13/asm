@@ -1,5 +1,6 @@
 //! Let a host select analytics events by wire type after the existing eligibility checks.
 
+#[cfg(feature = "analytics-export")]
 use crate::events::TrackEventRequest;
 use std::future::Future;
 use std::pin::Pin;
@@ -46,6 +47,8 @@ pub trait AnalyticsEventTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = AnalyticsEventDelivery> + Send + '_>>;
 }
 
+#[cfg(feature = "analytics-export")]
+#[tracing::instrument(level = "trace", skip_all)]
 pub(crate) async fn retain_http_events(
     events: Vec<TrackEventRequest>,
     product_sku: Option<&str>,

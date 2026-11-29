@@ -8,6 +8,8 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 
+pub(crate) const SERVICE_VERSION_ATTRIBUTE: &str = "service.version";
+
 pub(crate) fn resolve_exporter(exporter: &OtelExporter) -> OtelExporter {
     match exporter {
         OtelExporter::None | OtelExporter::Statsig => OtelExporter::None,
@@ -106,6 +108,17 @@ pub enum OtelExporter {
         protocol: OtelHttpProtocol,
         tls: Option<OtelTlsConfig>,
     },
+}
+
+impl OtelExporter {
+    pub(crate) fn ensure_available(&self) -> Result<(), &'static str> {
+        if !crate::OTLP_ENABLED && matches!(self, Self::OtlpGrpc { .. } | Self::OtlpHttp { .. }) {
+            return Err(
+                "OTLP export is unavailable in this build; rebuild with the `otlp` feature",
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

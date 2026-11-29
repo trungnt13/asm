@@ -1,19 +1,27 @@
 //! Exercises global operation buffering across shutdown and rejected configuration changes.
 
+#[cfg(feature = "otlp")]
 use codex_http_client::HttpClientFactory;
+#[cfg(feature = "otlp")]
 use codex_http_client::OutboundProxyPolicy;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
+#[cfg(feature = "otlp")]
 use codex_otel::OtelExporter;
+#[cfg(feature = "otlp")]
 use codex_otel::OtelHttpProtocol;
+#[cfg(feature = "otlp")]
 use codex_otel::OtelProvider;
+#[cfg(feature = "otlp")]
 use codex_otel::OtelSettings;
 use codex_otel::install_global_metrics;
 use codex_otel::record_global_operation;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
+#[cfg(feature = "otlp")]
 use std::collections::BTreeMap;
+#[cfg(feature = "otlp")]
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -77,6 +85,7 @@ fn shutdown_buffers_until_replacement_and_preserves_newer_installations() {
     third.shutdown().unwrap();
 }
 
+#[cfg(feature = "otlp")]
 #[test]
 fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown() {
     let metrics = install();

@@ -152,6 +152,7 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 openssl-sys = { workspace = true, features = ["vendored"] }
 
 [dev-dependencies]
+codex-analytics = { workspace = true, features = ["analytics-export"] }
 codex-app-server = { workspace = true }
 codex-thread-context-ids-test-support = { workspace = true }
 codex-backend-client = { workspace = true }
@@ -164,7 +165,7 @@ codex-image-generation-extension = { workspace = true }
 codex-home = { workspace = true }
 codex-mcp-extension = { workspace = true }
 codex-message-board-mcp = { workspace = true }
-codex-otel = { workspace = true }
+codex-otel = { workspace = true, features = ["otlp"] }
 codex-protocol-test-support = { workspace = true }
 codex-test-binary-support = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }

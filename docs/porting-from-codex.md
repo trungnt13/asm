@@ -402,9 +402,19 @@ If app behavior could change, verify the affected flow in the Codex app with the
 - Default `diagnostic_log_capture = false`. This startup policy controls Rust stderr/file logs, persistent diagnostics, feedback ring/continuous tags, optional TUI replay, and rollout-trace recorders. `RUST_LOG`, `log_dir`, and recorder environment variables cannot override it.
 - To opt in, set `diagnostic_log_capture = true` and restart affected processes. Keep existing filters. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. Pass the policy to the code-mode helper. Inherited helper settings cannot override it. Standalone helpers without user config require explicit opt-in.
 - With capture off, omit feedback capture and its tracing layers. Do not open or migrate diagnostic databases or run insertion, pruning, or reclamation workers. Leave historical files unchanged at ordinary startup.
-- Explicit history inspection and feedback export can read old logs without capture. Thread deletion removes historical diagnostics through existing-only, on-demand access. Never create missing files. Preserve feedback submission/upload errors. Do not invent evidence.
-- Preserve direct errors/warnings, exit status, protocol events, saved conversation/tool history, subagent relationships, memory, and operational state. Keep detached-daemon startup/fatal stderr and Windows sandbox security-audit logs separate and active. Do not weaken security or change product analytics or account usage.
-- Disable the built-in Statsig metrics exporter, including in optimized releases and on account reload. Keep its config spelling. Default `otel.metrics_exporter` to `none`. Preserve explicit OTLP collectors. Without a configured exporter, opt-in `runtime_metrics` uses a manual reader with no timer or network exporter. Do not scan session-storage sizes for unsolicited telemetry. Verify disabled paths with focused real-binary scenarios, not broad upstream retesting.
+- Explicit history inspection and feedback export can read old logs without capture. Thread deletion removes historical diagnostics through existing-only, on-demand access. Never create missing files. Preserve local feedback ZIPs and consent boundaries. Builds without Sentry upload reject `feedback/upload` before collecting report data. Do not invent evidence.
+- Preserve direct errors/warnings, exit status, protocol events, saved conversation/tool history, subagent relationships, memory, and operational state. Keep detached-daemon startup/fatal stderr and Windows sandbox security-audit logs separate and active. Do not weaken security or change account usage.
+- Disable the built-in Statsig metrics exporter, including in optimized releases and on account reload. Keep its config spelling. Default `otel.metrics_exporter` to `none`. Preserve OTLP config spelling, but error on explicitly selected collectors in builds without OTLP. Without a configured exporter, opt-in `runtime_metrics` uses a manual reader with no timer or network exporter. Keep trace-context propagation. Do not scan session-storage sizes for unsolicited telemetry.
+- Standard releases omit Sentry upload, OTLP, and product analytics delivery and reduction. Debug builds retain opt-in local analytics capture without enabling delivery. Source builds can opt into the leaf Cargo features `codex-feedback/sentry-upload`, `codex-otel/otlp`, and `codex-analytics/analytics-export`; existing runtime permissions and config still apply. Verify disabled paths with focused real-binary scenarios, not broad upstream retesting.
+
+To build the CLI and code-mode helper with all three exporters:
+
+```sh
+just build-dev -p codex-feedback -p codex-otel -p codex-analytics \
+  --features codex-feedback/sentry-upload,codex-otel/otlp,codex-analytics/analytics-export
+```
+
+For inherited Bazel tests that exercise exporters, opt in with `--define=asm_telemetry_exporters=true`.
 
 ### System1
 

@@ -2340,6 +2340,7 @@ dependencies = [
  "codex-execpolicy",
  "codex-extension-api",
  "codex-features",
+ "codex-feedback",
  "codex-git-attribution",
  "codex-git-utils",
  "codex-history",
@@ -2352,6 +2353,7 @@ dependencies = [
  "codex-model-provider",
  "codex-models-manager",
  "codex-multi-env-copy-file",
+ "codex-otel",
  "codex-plugin",
  "codex-protocol",
  "codex-rmcp-client",
@@ -3285,6 +3287,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "wiremock",
  "zip",
 ]
@@ -4298,7 +4301,6 @@ dependencies = [
  "opentelemetry-appender-tracing",
  "opentelemetry-http",
  "opentelemetry-otlp",
- "opentelemetry-semantic-conventions",
  "opentelemetry_sdk",
  "os_info",
  "pretty_assertions",
@@ -11438,12 +11440,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
 ]
-
-[[package]]
-name = "opentelemetry-semantic-conventions"
-version = "0.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62e29dfe041afb8ed2a6c9737ab57db4907285d999ef8ad3a59092a36bdc846"
 
 [[package]]
 name = "opentelemetry_sdk"

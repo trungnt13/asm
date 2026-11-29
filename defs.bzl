@@ -631,6 +631,7 @@ def codex_rust_crate(
             rust_test(
                 name = integration_test_binary,
                 crate_name = test_crate_name,
+                crate_features = crate_features,
                 crate_root = test,
                 srcs = [test],
                 data = integration_test_files + integration_test_binaries + integration_test_data_extra,
@@ -677,6 +678,7 @@ def codex_rust_crate(
             rust_test(
                 name = test_name,
                 crate_name = test_crate_name,
+                crate_features = crate_features,
                 crate_root = test,
                 srcs = [test],
                 data = integration_test_files + integration_test_binaries + integration_test_data_extra,
@@ -755,6 +757,7 @@ def codex_rust_crate(
         rust_test(
             name = windows_cross_test_binary,
             crate_name = test_crate_name,
+            crate_features = crate_features,
             crate_root = test,
             srcs = [test],
             data = integration_test_files + integration_test_binaries + integration_test_data_extra,

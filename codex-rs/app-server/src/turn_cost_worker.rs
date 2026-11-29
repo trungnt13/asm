@@ -105,6 +105,9 @@ impl TurnCostWorker {
         auth_manager: Arc<AuthManager>,
         runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
     ) -> Option<Self> {
+        if !codex_otel::OTLP_ENABLED {
+            return None;
+        }
         let has_otel_log_exporter = matches!(
             config.otel.exporter,
             OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }

@@ -14,6 +14,7 @@ pub(crate) trait ExporterScope {
     const ALL: bool = false;
     const TRACES: bool = Self::ALL;
     const METRICS: bool = Self::ALL;
+    #[cfg(feature = "otlp")]
     const CONFIGURE_HTTP_CLIENT: bool = true;
 }
 
@@ -36,6 +37,7 @@ struct SdkDefault<E>(PhantomData<E>);
 impl<E: ExporterScope> ExporterScope for SdkDefault<E> {
     const TRACES: bool = E::TRACES;
     const METRICS: bool = E::METRICS;
+    #[cfg(feature = "otlp")]
     const CONFIGURE_HTTP_CLIENT: bool = false;
 }
 
