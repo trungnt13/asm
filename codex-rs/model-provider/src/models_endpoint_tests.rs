@@ -35,6 +35,8 @@ impl ModelsTransportBuilder for RecordingTransportBuilder {
         &self,
         http_client_factory: HttpClientFactory,
         request_url: String,
+        _auth_owner: Option<AuthOwner>,
+        _runtime_id: Option<String>,
     ) -> ModelsTransportFuture<'_> {
         let observed_request = Arc::clone(&self.observed_request);
         Box::pin(async move {
@@ -55,6 +57,8 @@ impl ModelsTransportBuilder for CaptureModelsUrl {
         &self,
         _http_client_factory: HttpClientFactory,
         request_url: String,
+        _auth_owner: Option<AuthOwner>,
+        _runtime_id: Option<String>,
     ) -> ModelsTransportFuture<'_> {
         *self.0.lock().unwrap() = Some(request_url);
         Box::pin(async { Err(std::io::Error::other("transport intentionally unavailable")) })

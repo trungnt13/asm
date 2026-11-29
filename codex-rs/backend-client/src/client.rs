@@ -305,6 +305,26 @@ impl Client {
         .await
     }
 
+    /// Build a client using the captured credential and a caller-cached HTTP pool for the
+    /// resolved transport factory.
+    pub async fn from_auth_with_runtime_and_pool(
+        base_url: impl Into<String>,
+        auth: &CodexAuth,
+        http_client_factory: HttpClientFactory,
+        runtime: Option<&(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
+        headers: &HeaderMap,
+        pool_for_transport: impl FnOnce(&HttpClientFactory, &ClientAuth) -> RouteAwareClientPool,
+    ) -> Result<Self> {
+        let base_url = base_url.into();
+        let runtime = codex_model_provider::runtime_auth_for_url(runtime, &base_url)?;
+        let (auth, http_client_factory) =
+            ClientAuth::for_auth(auth, runtime, http_client_factory, headers).await?;
+        let http = pool_for_transport(&http_client_factory, &auth);
+        let mut client = Self::with_http(base_url, http);
+        client.auth = auth;
+        Ok(client.with_user_agent(get_codex_user_agent()))
+    }
+
     /// Build an authenticated client without following redirects.
     pub async fn from_auth_with_runtime_without_redirects(
         base_url: impl Into<String>,
