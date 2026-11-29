@@ -64,6 +64,19 @@ pub fn bundled_provider_model(model: &str) -> Option<(&'static str, &'static Mod
         .and_then(|entry| Some((entry.model_provider.as_deref()?, &entry.model)))
 }
 
+/// Selects the best-ranked picker-visible bundled model bound to the provider.
+pub fn default_bundled_provider_model(provider: &str) -> Option<&'static str> {
+    CATALOG
+        .models
+        .iter()
+        .filter(|entry| {
+            entry.model_provider.as_deref() == Some(provider)
+                && entry.model.visibility == codex_protocol::openai_models::ModelVisibility::List
+        })
+        .min_by_key(|entry| entry.model.priority)
+        .map(|entry| entry.model.slug.as_str())
+}
+
 pub fn provider_has_model_bindings(provider: &str) -> bool {
     CATALOG
         .models

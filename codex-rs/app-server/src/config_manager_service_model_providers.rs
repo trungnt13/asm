@@ -20,6 +20,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::is_removed_cloud_provider_name;
 use codex_model_provider_info::uses_builtin_auth;
@@ -97,8 +98,9 @@ impl ConfigManager {
                 format!("Model provider `{provider_id}` is not supported in ASM."),
             ));
         }
-        if !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
-            && configured.is_none()
+        if configured.is_none()
+            && !catalog_model_provider_defaults().contains_key(provider_id.as_str())
+            && !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
         {
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
@@ -147,6 +149,7 @@ impl ConfigManager {
                 selection_layer
                     .is_none_or(|layer| layer.name.precedence() <= user.name.precedence())
             });
+        let catalog_defaults = catalog_model_provider_defaults();
         let ids: BTreeSet<_> = configured
             .into_iter()
             .flat_map(|table| table.iter())
@@ -163,14 +166,26 @@ impl ConfigManager {
                     && !is_removed_cloud_provider_id(id)
             })
             .chain([OPENAI_PROVIDER_ID])
+            .chain(
+                catalog_defaults
+                    .keys()
+                    .copied()
+                    .filter(|id| configured.is_none_or(|table| !table.contains_key(*id))),
+            )
             .collect();
         let data = ids
             .into_iter()
             .map(|id| {
+                let provider_config = configured.and_then(|table| table.get(id));
+                let builtin = builtins.get(id).or_else(|| {
+                    catalog_defaults
+                        .get(id)
+                        .filter(|_| provider_config.is_none())
+                });
                 summarize_provider(
                     id,
-                    configured.and_then(|table| table.get(id)),
-                    builtins.get(id),
+                    provider_config,
+                    builtin,
                     &effective,
                     &layers,
                     writable_user_layer,
@@ -199,19 +214,23 @@ pub(super) fn summarize_provider(
     };
     let builtin_auth = uses_builtin_auth(display_name);
     let requires_rename = builtin.is_none() && (display_name.trim().is_empty() || builtin_auth);
-    let external_auth = builtin_auth || config.is_some_and(has_external_auth);
+    let external_auth = builtin_auth
+        || config.is_some_and(has_external_auth)
+        || builtin.is_some_and(|provider| provider.env_http_headers.is_some());
     let base_url = if id == OPENAI_PROVIDER_ID {
         effective.get("openai_base_url")
     } else {
         config.and_then(|config| config.get("base_url"))
     }
     .and_then(TomlValue::as_str)
+    .or_else(|| builtin.and_then(|provider| provider.base_url.as_deref()))
     .filter(|url| valid_endpoint(url))
     .map(str::to_owned);
     let settings = match id {
         OPENAI_PROVIDER_ID => ProviderSettings::OpenAi,
         _ => {
-            let env_key = string_field(config, "env_key");
+            let env_key = string_field(config, "env_key")
+                .or_else(|| builtin.and_then(|provider| provider.env_key.clone()));
             let auth = if external_auth {
                 GatewayAuth::ExternallyConfigured { env_key }
             } else if let Some(env_key) = env_key {

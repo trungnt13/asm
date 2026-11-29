@@ -597,6 +597,11 @@ pub struct ConfigToml {
     /// Load bundled external models into the default catalog. Defaults to true.
     pub load_external_models_json: Option<bool>,
 
+    /// Override picker visibility for eligible catalog models by exact slug.
+    /// Explicit selection and resume do not use this setting.
+    #[serde(default)]
+    pub model_picker_visibility: HashMap<String, bool>,
+
     /// Deprecated: `friendly` and `pragmatic` no longer select a style.
     pub personality: Option<Personality>,
 

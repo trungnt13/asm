@@ -724,6 +724,13 @@ impl Session {
             config.model.clone().ok_or_else(|| {
                 CodexErr::InvalidRequest("Native runtimes require an explicit model".to_owned())
             })?
+        } else if config.model.is_none()
+            && config.model_catalog.is_none()
+            && config.model_provider.model_catalog_url.is_none()
+            && let Some(model) =
+                codex_models_manager::default_bundled_provider_model(&config.model_provider_id)
+        {
+            model.to_owned()
         } else {
             models_manager
                 .get_default_model(
@@ -738,6 +745,15 @@ impl Session {
             return Err(CodexErr::InvalidRequest(
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
+        }
+        let canonical = codex_models_manager::canonical_model(&model).unwrap_or(&model);
+        if let Some(provider_id) = codex_models_manager::provider_for_model(canonical) {
+            if config.model_provider_id != provider_id {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model `{model}` requires provider `{provider_id}`; select the model explicitly to use that provider."
+                )));
+            }
+            config.resolve_catalog_model_provider(provider_id)?;
         }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())

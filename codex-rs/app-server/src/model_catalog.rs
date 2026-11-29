@@ -14,6 +14,8 @@ use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::ModelVisibility;
+use codex_protocol::openai_models::NativeRuntime;
 use tokio::sync::Mutex;
 
 use crate::config_manager::ConfigManager;
@@ -27,8 +29,14 @@ pub(crate) struct ModelCatalog {
     state: Mutex<CatalogState>,
 }
 
+#[derive(Clone, Copy)]
+enum CatalogReload {
+    Picker,
+    All,
+}
+
 struct CatalogState {
-    needs_reload: bool,
+    reload: Option<CatalogReload>,
     config: Arc<Config>,
     models_manager: SharedModelsManager,
 }
@@ -46,7 +54,7 @@ impl ModelCatalog {
             thread_manager,
             startup_cwd,
             state: Mutex::new(CatalogState {
-                needs_reload: false,
+                reload: None,
                 config,
                 models_manager,
             }),
@@ -55,13 +63,15 @@ impl ModelCatalog {
 
     /// Reloads catalog configuration on the next read.
     pub(crate) async fn invalidate(&self) {
-        self.state.lock().await.needs_reload = true;
+        self.state.lock().await.reload = Some(CatalogReload::All);
     }
 
-    pub(crate) async fn invalidate_if_current_provider(&self, provider_id: &str) {
+    pub(crate) async fn invalidate_picker(&self, edited_provider: Option<&str>) {
         let mut state = self.state.lock().await;
-        if state.config.model_provider_id == provider_id {
-            state.needs_reload = true;
+        if edited_provider == Some(state.config.model_provider_id.as_str()) {
+            state.reload = Some(CatalogReload::All);
+        } else if state.reload.is_none() {
+            state.reload = Some(CatalogReload::Picker);
         }
     }
 
@@ -71,20 +81,39 @@ impl ModelCatalog {
     )]
     pub(crate) async fn current(&self) -> std::io::Result<(Arc<Config>, SharedModelsManager)> {
         let mut state = self.state.lock().await;
-        if state.needs_reload {
+        if let Some(reload) = state.reload {
             // Keep the large config-loading future off callers' stacks.
-            let config = Box::pin(
+            let loaded = Box::pin(
                 self.config_manager
                     .load_startup_config(self.startup_cwd.clone()),
             )
             .await?;
             let StartupConfig {
-                config,
+                config: fresh,
                 used_defaults,
-            } = config;
+            } = loaded;
+            let config = match reload {
+                CatalogReload::Picker if used_defaults => {
+                    return Ok((Arc::clone(&state.config), Arc::clone(&state.models_manager)));
+                }
+                CatalogReload::Picker => {
+                    // A picker edit must not adopt unrelated active endpoint or auth changes.
+                    let mut config = state.config.as_ref().clone();
+                    config.model_providers = fresh.model_providers;
+                    config.model_providers.insert(
+                        config.model_provider_id.clone(),
+                        config.model_provider.clone(),
+                    );
+                    config.model_picker_visibility = fresh.model_picker_visibility;
+                    config.load_external_models_json = fresh.load_external_models_json;
+                    config
+                }
+                CatalogReload::All => fresh,
+            };
             if config.model_provider_id != state.config.model_provider_id
                 || config.model_provider != state.config.model_provider
                 || config.model_catalog != state.config.model_catalog
+                || config.load_external_models_json != state.config.load_external_models_json
                 || config.features.enabled(Feature::RuntimeAgentInstances)
                     != state
                         .config
@@ -99,7 +128,7 @@ impl ModelCatalog {
             );
             state.config = Arc::new(config);
             // Try again on the next access so a temporary fallback cannot pin the provider.
-            state.needs_reload = used_defaults;
+            state.reload = used_defaults.then_some(reload);
         }
         Ok((Arc::clone(&state.config), Arc::clone(&state.models_manager)))
     }
@@ -114,6 +143,7 @@ impl ModelCatalog {
                 Arc::clone(&config),
                 Arc::clone(&models_manager),
                 refresh_strategy,
+                /*provider_scope*/ None,
             )
             .await?;
         // The periodic worker also refreshes retained Work catalogs. Picker RPCs use
@@ -131,15 +161,61 @@ impl ModelCatalog {
         config: Arc<Config>,
         models_manager: SharedModelsManager,
         refresh_strategy: RefreshStrategy,
+        provider_scope: Option<&str>,
     ) -> std::io::Result<Vec<ModelPreset>> {
         // Keep the existing policy check even for a warm catalog. A policy
         // edit alone must not make the retained provider silently permissible.
-        self.config_manager
+        let requirements = self
+            .config_manager
             .check_thread_model_provider(&config)
             .await?;
-        let catalog = models_manager
+        let previous = config.config_layer_stack.requirements_toml();
+        let route_config = if requirements.model_provider != previous.model_provider
+            || requirements.model_providers != previous.model_providers
+        {
+            self.invalidate().await;
+            Arc::new(
+                self.config_manager
+                    .load_latest_config(self.startup_cwd.clone())
+                    .await?,
+            )
+        } else {
+            Arc::clone(&config)
+        };
+        let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
+        let active_has_bindings =
+            codex_models_manager::provider_has_model_bindings(&config.model_provider_id);
+        // OpenAI's picker also exposes external routes. A bound provider selected
+        // explicitly supplies only its own routes, not the OpenAI/global picker.
+        let bound_scope =
+            provider_scope.filter(|id| codex_models_manager::provider_has_model_bindings(id));
+        catalog.retain(|entry| {
+            let model = codex_models_manager::canonical_model(&entry.slug).unwrap_or(&entry.slug);
+            if NativeRuntime::for_model(model).is_some() {
+                return bound_scope.is_none();
+            }
+            let provider = if let Some(id) = codex_models_manager::provider_for_model(model) {
+                if bound_scope.is_some_and(|scope| scope != id) {
+                    return false;
+                }
+                let Ok(provider) = route_config.resolve_catalog_model_provider(id) else {
+                    return false;
+                };
+                provider
+            } else {
+                // A generic bundled fallback is not a catalog for a bound third-party provider.
+                if active_has_bindings && entry.origin == ModelOrigin::Bundled {
+                    return false;
+                }
+                &config.model_provider
+            };
+            !provider.is_removed_cloud_provider()
+                && provider.api_key().is_ok()
+                && (provider.wire_api != WireApi::GeminiInteractions
+                    || provider.build_header_map().is_ok())
+        });
         // Preserve first-party display order ahead of bundled entries, which keep
         // the manager's priority order. Configured and third-party catalogs use priority.
         let use_catalog_order = config.model_provider_id == OPENAI_PROVIDER_ID
@@ -155,7 +231,17 @@ impl ModelCatalog {
         });
         let models = catalog
             .into_iter()
-            .map(|entry| Arc::unwrap_or_clone(entry.model))
+            .map(|entry| {
+                let mut model = Arc::unwrap_or_clone(entry.model);
+                if let Some(visible) = route_config.model_picker_visibility.get(&model.slug) {
+                    model.visibility = if *visible {
+                        ModelVisibility::List
+                    } else {
+                        ModelVisibility::Hide
+                    };
+                }
+                model
+            })
             .collect();
         let mut presets = models_manager.build_available_models(models);
         if config.model_provider.wire_api != WireApi::Responses {

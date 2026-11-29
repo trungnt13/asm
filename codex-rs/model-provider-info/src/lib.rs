@@ -835,6 +835,38 @@ pub fn built_in_model_providers(
     .collect()
 }
 
+/// Defaults for bundled model routes, used only when no complete provider definition is configured.
+pub fn catalog_model_provider_defaults() -> &'static HashMap<&'static str, ModelProviderInfo> {
+    static DEFAULTS: std::sync::LazyLock<HashMap<&str, ModelProviderInfo>> =
+        std::sync::LazyLock::new(|| {
+            HashMap::from([
+                (
+                    "fireworks",
+                    ModelProviderInfo {
+                        name: "Fireworks".into(),
+                        base_url: Some("https://api.fireworks.ai/inference/v1".into()),
+                        env_key: Some("FIREWORKS_API_KEY".into()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    GEMINI_PROVIDER_ID,
+                    ModelProviderInfo {
+                        name: "Gemini".into(),
+                        base_url: Some("https://generativelanguage.googleapis.com/v1beta".into()),
+                        wire_api: WireApi::GeminiInteractions,
+                        env_http_headers: Some(HashMap::from([(
+                            GEMINI_API_KEY_HEADER.into(),
+                            "GEMINI_API_KEY".into(),
+                        )])),
+                        ..Default::default()
+                    },
+                ),
+            ])
+        });
+    &DEFAULTS
+}
+
 /// Merge configured providers into the built-in provider catalog.
 ///
 /// Configured providers extend the built-in set. Built-in providers are not

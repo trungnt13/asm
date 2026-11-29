@@ -174,9 +174,13 @@ impl ConfigRequestProcessor {
         &self,
         params: ConfigValueWriteParams,
     ) -> Result<ClientResponsePayload, JSONRPCErrorError> {
-        self.handle_config_mutation_result(self.write_value(params).await)
-            .await
-            .map(ClientResponsePayload::ConfigValueWrite)
+        let response = self
+            .handle_config_mutation_result(self.write_value(params).await)
+            .await?;
+        self.model_catalog
+            .invalidate_picker(/*edited_provider*/ None)
+            .await;
+        Ok(ClientResponsePayload::ConfigValueWrite(response))
     }
 
     pub(crate) async fn batch_write(
@@ -198,6 +202,9 @@ impl ConfigRequestProcessor {
         let response = self.batch_write_inner(params).await?;
         if !session_defaults_only {
             self.handle_config_mutation().await;
+            self.model_catalog
+                .invalidate_picker(/*edited_provider*/ None)
+                .await;
             if should_reload {
                 reload_user_config(&self.config_manager, &self.thread_manager).await;
             }
@@ -247,7 +254,7 @@ impl ConfigRequestProcessor {
             .map_err(map_error);
         let response = self.handle_config_mutation_result(result).await?;
         self.model_catalog
-            .invalidate_if_current_provider(&response.provider.id)
+            .invalidate_picker(Some(&response.provider.id))
             .await;
         Ok(response)
     }

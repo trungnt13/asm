@@ -1,5 +1,6 @@
 use super::Config;
 use codex_model_provider_info::GEMINI_PROVIDER_ID;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::WireApi;
 use std::io;
 
@@ -38,27 +39,7 @@ impl Config {
         else {
             return Ok(());
         };
-        if self
-            .config_layer_stack
-            .required_model_provider()
-            .is_some_and(|required| required != provider_id)
-        {
-            return Err(io::Error::other(
-                "Selected model conflicts with the required model provider",
-            ));
-        }
-        let provider = self
-            .model_providers
-            .get(provider_id)
-            .ok_or_else(|| {
-                io::Error::other(format!("Model provider `{provider_id}` is not configured"))
-            })?
-            .clone();
-        if provider_id == GEMINI_PROVIDER_ID && provider.wire_api != WireApi::GeminiInteractions {
-            return Err(io::Error::other(format!(
-                "Model provider `{provider_id}` must use `wire_api = \"gemini_interactions\"` for this model"
-            )));
-        }
+        let provider = self.resolve_catalog_model_provider(provider_id)?.clone();
         let projected = toml::toml! {
             model = (self.model.as_deref().unwrap_or_default())
             model_provider = provider_id
@@ -95,5 +76,30 @@ impl Config {
         self.model_provider_id = provider_id.to_owned();
         self.model_provider = provider;
         Ok(())
+    }
+
+    /// Resolves the provider of a bundled model using the same rules as model selection.
+    pub fn resolve_catalog_model_provider(
+        &self,
+        provider_id: &str,
+    ) -> io::Result<&ModelProviderInfo> {
+        if self
+            .config_layer_stack
+            .required_model_provider()
+            .is_some_and(|required| required != provider_id)
+        {
+            return Err(io::Error::other(
+                "Selected model conflicts with the required model provider",
+            ));
+        }
+        let provider = self.model_providers.get(provider_id).ok_or_else(|| {
+            io::Error::other(format!("Model provider `{provider_id}` is not configured"))
+        })?;
+        if provider_id == GEMINI_PROVIDER_ID && provider.wire_api != WireApi::GeminiInteractions {
+            return Err(io::Error::other(format!(
+                "Model provider `{provider_id}` must use `wire_api = \"gemini_interactions\"` for this model"
+            )));
+        }
+        Ok(provider)
     }
 }

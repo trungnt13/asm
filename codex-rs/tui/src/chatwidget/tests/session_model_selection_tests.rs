@@ -149,7 +149,7 @@ async fn session_model_selection_notifies_the_original_task_after_each_final_ast
 }
 
 #[tokio::test]
-async fn model_settings_only_command_accepts_the_current_hidden_model() {
+async fn model_command_accepts_explicitly_named_hidden_models() {
     let (mut chat, mut events, _ops) =
         make_chatwidget_manual(/*model_override*/ Some("gpt-5.5")).await;
     chat.thread_id = Some(ThreadId::new());
@@ -167,12 +167,11 @@ async fn model_settings_only_command_accepts_the_current_hidden_model() {
 
     while events.try_recv().is_ok() {}
     chat.handle_model_command_args("gpt-5.5 --reasoning=high");
-    assert!(
-        std::iter::from_fn(|| events.try_recv().ok()).all(|event| !matches!(
-            event,
-            AppEvent::SelectSessionModel { .. } | AppEvent::AstraSelectedFromModelPicker { .. }
-        ))
-    );
+    assert_matches!(events.try_recv(), Ok(AppEvent::SelectSessionModel {
+        model,
+        effort: Some(ReasoningEffortConfig::High),
+        service_tier: None,
+    }) if model == "gpt-5.5");
 }
 
 #[tokio::test]

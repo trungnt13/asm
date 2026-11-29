@@ -3,6 +3,7 @@ use codex_arg0::Arg0DispatchPaths;
 use codex_cloud_config::managed_config_bundle_loader;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
+use codex_config::ConfigRequirementsToml;
 use codex_config::ConfigServerResolution;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
@@ -19,6 +20,7 @@ use codex_login::AuthManager;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -386,11 +388,11 @@ impl ConfigManager {
         Ok(config)
     }
 
-    /// Checks the retained session route against current managed provider requirements.
+    /// Validates the retained route and returns the current managed requirements.
     pub(crate) async fn check_thread_model_provider(
         &self,
         current: &Config,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<ConfigRequirementsToml> {
         if current.model_provider.is_removed_cloud_provider() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
@@ -449,7 +451,7 @@ impl ConfigManager {
                 },
             ));
         }
-        Ok(())
+        Ok(requirements)
     }
 
     /// Load local policy before auth, then fetch the account's cloud configuration.
@@ -639,6 +641,7 @@ impl ConfigManager {
                         ));
                     }
                     if !config.model_providers.contains_key(provider)
+                        && !catalog_model_provider_defaults().contains_key(provider)
                         && !built_in_model_providers(config.openai_base_url.clone())
                             .contains_key(provider)
                     {
