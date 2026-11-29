@@ -111,7 +111,7 @@ impl LocalSettings {
                 session_picker_view: Some(config.tui_session_picker_view),
                 agents_overview_grouping: config.tui_agents_overview_grouping,
                 resume_cwd: config.tui_resume_cwd,
-                keymap: config.tui_keymap.clone(),
+                keymap: (*config.tui_keymap).clone(),
                 quick_dials: config.tui_quick_dials.clone(),
                 model_availability_nux: config.model_availability_nux.clone(),
                 terminal_resize_reflow_max_rows: match config.terminal_resize_reflow.max_rows {

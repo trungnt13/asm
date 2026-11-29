@@ -2648,7 +2648,7 @@ async fn copy_shortcut_can_be_remapped() {
         chat.bottom_pane
             .set_composer_text(String::new(), Vec::new(), Vec::new());
     }
-    let mut keymap_config = chat.config_ref().tui_keymap.clone();
+    let mut keymap_config = (*chat.config_ref().tui_keymap).clone();
     keymap_config.global.copy = Some(codex_config::types::KeybindingsSpec::One(
         codex_config::types::KeybindingSpec("alt-v".to_string()),
     ));

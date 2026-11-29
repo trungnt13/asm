@@ -1,6 +1,7 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use crate::config::TokenBudgetConfig;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::openai_models::ModelInfo;
 
@@ -30,6 +31,7 @@ pub(crate) async fn context_window_token_status(
     context_window_token_status_with_config(
         sess,
         turn_context.config.as_ref(),
+        turn_context.config.token_budget.as_ref(),
         turn_context.model_info().as_ref(),
     )
     .await
@@ -41,17 +43,19 @@ pub(crate) async fn context_window_token_status_for_model(
     actor_turn: Option<&TurnContext>,
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
-    let Some(actor_turn) = actor_turn else {
-        return context_window_token_status_with_config(sess, config, model_info).await;
+    let model_token_budget =
+        actor_turn.map(|actor_turn| actor_turn.token_budget_for_model(model_info));
+    let token_budget = match model_token_budget.as_ref() {
+        Some(token_budget) => token_budget.as_ref(),
+        None => config.token_budget.as_ref(),
     };
-    let mut config = config.clone();
-    config.token_budget = actor_turn.token_budget_for_model(model_info);
-    context_window_token_status_with_config(sess, &config, model_info).await
+    context_window_token_status_with_config(sess, config, token_budget, model_info).await
 }
 
 async fn context_window_token_status_with_config(
     sess: &Session,
     config: &Config,
+    token_budget: Option<&TokenBudgetConfig>,
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let active_context_tokens = sess.get_total_token_usage().await;
@@ -94,10 +98,8 @@ async fn context_window_token_status_with_config(
     .min();
 
     // Only reserve the fallback buffer when there is a fallback prompt to use it.
-    let auto_compact_fallback_buffer_tokens = config
-        .token_budget
-        .as_ref()
-        .map_or(0, crate::config::TokenBudgetConfig::fallback_buffer_tokens);
+    let auto_compact_fallback_buffer_tokens =
+        token_budget.map_or(0, TokenBudgetConfig::fallback_buffer_tokens);
     let buffered_auto_compact_limit = auto_compact_scope_limit
         .map(|limit| limit.saturating_add(auto_compact_fallback_buffer_tokens));
 
