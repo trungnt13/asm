@@ -1,11 +1,13 @@
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, realpath, mkdir } from "node:fs/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { register } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 
-const sdkVersion = "1.5.2";
+const minSdkMinor = 5;
+const minSdkPatch = 2;
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -16,7 +18,7 @@ const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
 const sdkRoot = process.env.ASM_CURSOR_SDK_ROOT ?? join(homedir(), ".local/share/asm/cursor-sdk");
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let agent, active, bridge, baseInstructions;
+let agent, active, bridge, baseInstructions, sdkVersion;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
 
@@ -118,6 +120,44 @@ async function toolDefinitions(activeTurn) {
   return customTools;
 }
 
+const incompatibleResolutionErrors = new Set([
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "ERR_INVALID_PACKAGE_CONFIG",
+  "ERR_INVALID_PACKAGE_TARGET",
+  "ERR_INVALID_MODULE_SPECIFIER",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+]);
+
+function isSupportedSdkVersion(version) {
+  if (typeof version !== "string") return false;
+  const match = /^1\.(\d+)\.(\d+)$/.exec(version);
+  if (!match) return false;
+  const minor = Number(match[1]);
+  const patch = Number(match[2]);
+  return minor > minSdkMinor || (minor === minSdkMinor && patch >= minSdkPatch);
+}
+
+function resolveSdkModuleUrl(realSdkRoot) {
+  const hook =
+    "let parentURL;" +
+    "export function initialize(data) { parentURL = data.parentURL; }" +
+    'export function resolve(specifier, context, nextResolve) { return specifier === "asm:cursor-sdk" ? nextResolve("@cursor/sdk", { ...context, parentURL }) : nextResolve(specifier, context); }';
+  register("data:text/javascript," + encodeURIComponent(hook), import.meta.url, {
+    data: { parentURL: pathToFileURL(join(realSdkRoot, "package.json")).href },
+  });
+  try {
+    return import.meta.resolve("asm:cursor-sdk");
+  } catch (error) {
+    if (incompatibleResolutionErrors.has(error?.code)) throw new Rejection("sdk_version");
+    throw error;
+  }
+}
+
+function isPathWithinDirectory(root, target) {
+  const rel = relative(root, target);
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 async function init(frame) {
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
@@ -125,8 +165,24 @@ async function init(frame) {
   let sdk;
   try {
     const metadata = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
-    if (metadata.name !== "@cursor/sdk" || metadata.version !== sdkVersion) throw new Rejection("sdk_version");
-    sdk = await import(pathToFileURL(join(packageDir, "dist/esm/index.js")).href);
+    if (!metadata || typeof metadata !== "object" || metadata.name !== "@cursor/sdk" || !isSupportedSdkVersion(metadata.version)) {
+      throw new Rejection("sdk_version");
+    }
+    const [realSdkRoot, realPackageDir] = await Promise.all([realpath(sdkRoot), realpath(packageDir)]);
+    const resolvedUrl = resolveSdkModuleUrl(realSdkRoot);
+    if (!resolvedUrl.startsWith("file:")) throw new Rejection("sdk_version");
+    const entryPath = await realpath(fileURLToPath(resolvedUrl));
+    if (!isPathWithinDirectory(realPackageDir, entryPath)) throw new Rejection("sdk_version");
+    sdk = await import(pathToFileURL(entryPath).href);
+    if (
+      typeof sdk?.Cursor?.models?.list !== "function" ||
+      typeof sdk?.Agent?.create !== "function" ||
+      typeof sdk?.emptyFs !== "function" ||
+      typeof sdk?.JsonlLocalAgentStore !== "function"
+    ) {
+      throw new Rejection("sdk_version");
+    }
+    sdkVersion = metadata.version;
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("sdk_missing");
   }
