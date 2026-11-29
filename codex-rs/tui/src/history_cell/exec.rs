@@ -21,6 +21,10 @@ impl UnifiedExecInteractionCell {
             stdin,
         }
     }
+
+    pub(crate) fn is_poll(&self) -> bool {
+        self.stdin.is_empty()
+    }
 }
 
 impl HistoryCell for UnifiedExecInteractionCell {

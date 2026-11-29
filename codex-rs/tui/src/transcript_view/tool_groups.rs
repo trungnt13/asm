@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use std::sync::Weak;
 
 use crate::history_cell::ToolCallSummary;
+use crate::history_cell::UnifiedExecInteractionCell;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
+use crate::thread_transcript::is_hidden_activity_detail;
 
 use super::*;
 
@@ -75,22 +77,57 @@ impl TranscriptView {
         })
     }
 
+    fn is_tool_group_member(&self, cells: &[Arc<dyn HistoryCell>], index: usize) -> bool {
+        self.groups_tools()
+            && cells
+                .get(index)
+                .is_some_and(|cell| self.collapsed_tools.summary(cell).is_some())
+    }
+
+    fn previous_tool_group_member(
+        &self,
+        cells: &[Arc<dyn HistoryCell>],
+        index: usize,
+    ) -> Option<usize> {
+        if self.pinned_tool_group(cells, index) {
+            return None;
+        }
+        cells[..index]
+            .iter()
+            .rposition(|cell| !is_hidden_tool_group_detail(cell))
+            .filter(|&previous| self.collapsed_tools.summary(&cells[previous]).is_some())
+    }
+
     pub(super) fn tool_group_start(
         &self,
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<usize> {
-        if !self.groups_tools() || self.collapsed_tools.summary(cells.get(index)?).is_none() {
+        if !self.is_tool_group_member(cells, index) {
             return None;
         }
         let mut start = index;
-        while start > 0
-            && !self.pinned_tool_group(cells, start)
-            && self.collapsed_tools.summary(&cells[start - 1]).is_some()
-        {
-            start -= 1;
+        while let Some(previous) = self.previous_tool_group_member(cells, start) {
+            start = previous;
         }
         Some(start)
+    }
+
+    fn tool_group_members<'a>(
+        &self,
+        cells: &'a [Arc<dyn HistoryCell>],
+        start: usize,
+    ) -> &'a [Arc<dyn HistoryCell>] {
+        let len = cells[start..]
+            .iter()
+            .enumerate()
+            .take_while(|(offset, cell)| {
+                (*offset == 0 || !self.pinned_tool_group(cells, start + offset))
+                    && (is_hidden_tool_group_detail(cell)
+                        || self.collapsed_tools.summary(cell).is_some())
+            })
+            .count();
+        &cells[start..start + len]
     }
 
     pub(super) fn tool_group_ids(
@@ -98,25 +135,16 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Vec<String>> {
-        if !self.groups_tools() || self.collapsed_tools.summary(cells.get(index)?).is_none() {
+        if !self.is_tool_group_member(cells, index) {
             return None;
         }
-        let start = index;
-        if index > 0
-            && !self.pinned_tool_group(cells, index)
-            && self.collapsed_tools.summary(&cells[index - 1]).is_some()
-        {
+        if self.previous_tool_group_member(cells, index).is_some() {
             return Some(Vec::new());
         }
         Some(
-            cells[start..]
+            self.tool_group_members(cells, index)
                 .iter()
-                .enumerate()
-                .take_while(|(offset, cell)| {
-                    (*offset == 0 || !self.pinned_tool_group(cells, start + offset))
-                        && self.collapsed_tools.summary(cell).is_some()
-                })
-                .flat_map(|(_, cell)| cell.activity_ids())
+                .flat_map(|cell| cell.activity_ids())
                 .collect(),
         )
     }
@@ -126,31 +154,19 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Arc<TextLayout>> {
-        if !self.groups_tools() || self.collapsed_tools.summary(cells.get(index)?).is_none() {
+        if !self.is_tool_group_member(cells, index) {
             return None;
         }
         let width = self.area.width.max(/*other*/ 1);
         // Followers stay in canonical history for full transcripts, search, and pagination.
-        if index > 0
-            && !self.pinned_tool_group(cells, index)
-            && self.collapsed_tools.summary(&cells[index - 1]).is_some()
-        {
+        if self.previous_tool_group_member(cells, index).is_some() {
             return Some(Arc::new(TextLayout::new(Vec::new(), width)));
         }
         let key = (cells.as_ptr() as usize, cells.len(), index);
         if let Some(layout) = self.collapsed_tools.layouts.get(&key) {
             return Some(Arc::clone(layout));
         }
-        let end = index
-            + cells[index..]
-                .iter()
-                .enumerate()
-                .take_while(|(offset, cell)| {
-                    (*offset == 0 || !self.pinned_tool_group(cells, index + offset))
-                        && self.collapsed_tools.summary(cell).is_some()
-                })
-                .count();
-        let members = &cells[index..end];
+        let members = self.tool_group_members(cells, index);
         let ids = members
             .iter()
             .flat_map(|cell| cell.activity_ids())
@@ -194,6 +210,14 @@ impl TranscriptView {
             .insert(key, Arc::clone(&layout));
         Some(layout)
     }
+}
+
+fn is_hidden_tool_group_detail(cell: &Arc<dyn HistoryCell>) -> bool {
+    is_hidden_activity_detail(cell)
+        || cell
+            .as_any()
+            .downcast_ref::<UnifiedExecInteractionCell>()
+            .is_some_and(UnifiedExecInteractionCell::is_poll)
 }
 
 pub(crate) fn summary_lines(
