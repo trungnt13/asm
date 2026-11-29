@@ -5,6 +5,7 @@ set -eu
 RELEASE="${CODEX_RELEASE:-latest}"
 NON_INTERACTIVE="${CODEX_NON_INTERACTIVE:-false}"
 DAEMON_ONLY="${CODEX_INSTALL_DAEMON_ONLY:-0}"
+INSTALL_VOICE="${CODEX_INSTALL_VOICE:-0}"
 
 voice_root="codex-resources/voice"
 voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreamer-1.0 $voice_root/licenses"
@@ -35,6 +36,17 @@ step() {
 
 warn() {
   printf 'WARNING: %s\n' "$1" >&2
+}
+
+install_voice_enabled() {
+  case "$INSTALL_VOICE" in
+    1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss])
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 normalize_version() {
@@ -75,14 +87,21 @@ parse_args() {
         RELEASE="$2"
         shift
         ;;
+      --with-voice)
+        INSTALL_VOICE="1"
+        ;;
       --help | -h)
         cat <<EOF
-Usage: install.sh [--release VERSION]
+Usage: install.sh [--release VERSION] [--with-voice]
 
-On Linux, the selected release must provide a musl package.
+On Linux, the selected release must provide a musl package. Linux voice
+resources are skipped by default unless --with-voice or CODEX_INSTALL_VOICE
+is enabled.
 
 Environment:
   CODEX_RELEASE          Version to install; overridden by --release.
+  CODEX_INSTALL_VOICE    Set to 1, true, or yes to install Linux voice resources;
+                         overridden by --with-voice.
   CODEX_NON_INTERACTIVE  Set to 1, true, or yes to skip prompts.
   CODEX_HOME             Root for ASM's standalone package state.
   CODEX_INSTALL_DIR      Directory for the codex and helper command links.
@@ -879,21 +898,26 @@ package_files_are_complete() {
   done
   executable_paths="bin/codex bin/codex-code-mode-host codex-path/rg"
   if [ "$os" = linux ]; then
-    executable_paths="$executable_paths codex-resources/bwrap $voice_root/bin/codex-voice-host"
-    for directory in $voice_dirs; do
-      [ -d "$package_dir/$directory" ] && [ ! -L "$package_dir/$directory" ] || return 1
-    done
-    # The sealed runtime receipt lists every packaged library and plugin.
-    voice_libraries=$(LC_ALL=C awk '
-      /^[[:space:]]*"path": "lib\/(gstreamer-1\.0\/)?[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*",$/ {
-        print substr($2, 2, length($2) - 3)
-      }
-    ' "$package_dir/$voice_root/runtime.json") || return 1
-    [ -n "$voice_libraries" ] || return 1
-    for voice_file in $voice_files $voice_libraries; do
-      path="$package_dir/$voice_root/$voice_file"
-      [ -f "$path" ] && [ ! -L "$path" ] && [ -s "$path" ] || return 1
-    done
+    executable_paths="$executable_paths codex-resources/bwrap"
+    if install_voice_enabled; then
+      executable_paths="$executable_paths $voice_root/bin/codex-voice-host"
+      for directory in $voice_dirs; do
+        [ -d "$package_dir/$directory" ] && [ ! -L "$package_dir/$directory" ] || return 1
+      done
+      # The sealed runtime receipt lists every packaged library and plugin.
+      voice_libraries=$(LC_ALL=C awk '
+        /^[[:space:]]*"path": "lib\/(gstreamer-1\.0\/)?[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*",$/ {
+          print substr($2, 2, length($2) - 3)
+        }
+      ' "$package_dir/$voice_root/runtime.json") || return 1
+      [ -n "$voice_libraries" ] || return 1
+      for voice_file in $voice_files $voice_libraries; do
+        path="$package_dir/$voice_root/$voice_file"
+        [ -f "$path" ] && [ ! -L "$path" ] && [ -s "$path" ] || return 1
+      done
+    elif [ -e "$package_dir/$voice_root" ] || [ -L "$package_dir/$voice_root" ]; then
+      return 1
+    fi
   fi
   for executable in $executable_paths; do
     [ -f "$package_dir/$executable" ] &&
@@ -969,6 +993,9 @@ install_fork_release() {
   rm -rf "$stage_release"
   mkdir "$stage_release"
   tar -xzf "$archive_path" -C "$stage_release"
+  if [ "$os" = linux ] && ! install_voice_enabled; then
+    rm -rf "$stage_release/$voice_root"
+  fi
   if ! package_files_are_complete "$stage_release" "$resolved_version" "$vendor_target"; then
     echo "Invalid ASM package metadata or required executables." >&2
     rm -rf "$stage_release"
@@ -1149,6 +1176,10 @@ printf 'ASM CLI %s installed successfully.\n' "$resolved_version"
 step "Use this ASM installer for manual updates; the inherited in-app updater targets OpenAI."
 step "The package includes rg and required platform resources; use a system shell."
 if [ "$os" = linux ]; then
-  step "Voice requires glibc 2.35+ and host audio support; the core CLI does not require glibc."
+  if install_voice_enabled; then
+    step "Voice requires glibc 2.35+ and host audio support; the core CLI does not require glibc."
+  else
+    step "Linux voice resources were skipped by default; rerun with --with-voice (requires glibc 2.35+ and host audio support)."
+  fi
 fi
 maybe_launch_codex_now

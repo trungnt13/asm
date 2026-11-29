@@ -109,7 +109,7 @@ def write_release(
     return archive, manifest, metadata
 
 
-def run_installer(root, release, files):
+def run_installer(root, release, files, *, extra_args=(), extra_env=None):
     shim = root / "shim"
     shim.mkdir(exist_ok=True)
     scripts = {
@@ -154,7 +154,9 @@ if [ -n "$output" ]; then cp "$source" "$output"; else cat "$source"; fi
         TEST_METADATA=str(metadata),
         PATH=f"{shim}:/usr/bin:/bin",
     )
-    command = ["/bin/sh", str(INSTALL_SCRIPT)]
+    if extra_env:
+        env.update(extra_env)
+    command = ["/bin/sh", str(INSTALL_SCRIPT), *extra_args]
     result = subprocess.run(command, env=env, text=True, capture_output=True)
     requests = request_log.read_text().splitlines() if request_log.exists() else []
     return result, requests
@@ -187,13 +189,33 @@ class InstallShTest(unittest.TestCase):
                     )
                 self.assertEqual(marker.read_text(), "upstream-release")
                 self.assertFalse((current.parent / "auto-update-version").exists())
+                voice_dir = current / "codex-resources/voice"
+                self.assertFalse(voice_dir.exists())
+                self.assertIn("--with-voice", result.stdout)
                 if expected_downloads == 1:
-                    library = current / "codex-resources/voice" / VOICE_LIBRARY
+                    with_voice, requests = run_installer(
+                        root, release, files, extra_args=("--with-voice",)
+                    )
+                    self.assertEqual(with_voice.returncode, 0, with_voice.stderr)
+                    self.assertEqual(len(requests), 3)
+                    library = voice_dir / VOICE_LIBRARY
+                    self.assertTrue(library.is_file())
+                    reused_voice, requests = run_installer(
+                        root, release, files, extra_env={"CODEX_INSTALL_VOICE": "1"}
+                    )
+                    self.assertEqual(reused_voice.returncode, 0, reused_voice.stderr)
+                    self.assertEqual(len(requests), 1)
                     library.unlink()
-                    repaired, requests = run_installer(root, release, files)
+                    repaired, requests = run_installer(
+                        root, release, files, extra_args=("--with-voice",)
+                    )
                     self.assertEqual(repaired.returncode, 0, repaired.stderr)
                     self.assertEqual(len(requests), 3)
                     self.assertTrue(library.is_file())
+                    without_voice, requests = run_installer(root, release, files)
+                    self.assertEqual(without_voice.returncode, 0, without_voice.stderr)
+                    self.assertEqual(len(requests), 3)
+                    self.assertFalse(voice_dir.exists())
 
     def test_bad_checksum_and_missing_helper_keep_current_selection(self):
         with tempfile.TemporaryDirectory() as directory:
