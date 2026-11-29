@@ -100,6 +100,33 @@ pub fn parse_shell_script_into_commands(script: &str) -> Option<Vec<Vec<String>>
     try_parse_word_only_commands_sequence(&tree, script)
 }
 
+/// Visits literal command names in source order for display.
+/// A name does not prove that the command ran.
+pub fn for_each_literal_command_name(script: &str, mut visit: impl FnMut(&str)) {
+    let Some(tree) = try_parse_shell(script).filter(|tree| !tree.root_node().has_error()) else {
+        return;
+    };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "command_name"
+            && let Some(word) = node.named_child(0)
+            && is_literal_word_or_number(word, script)
+            && let Ok(name) = word.utf8_text(script.as_bytes())
+        {
+            visit(name);
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
 pub fn extract_bash_command(command: &[String]) -> Option<(&str, &str)> {
     let [shell, flag, script] = command else {
         return None;
