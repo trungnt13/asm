@@ -29,8 +29,14 @@ pub(crate) struct ModelCatalog {
     state: Mutex<CatalogState>,
 }
 
+#[derive(Clone, Copy)]
+enum CatalogReload {
+    Picker,
+    All,
+}
+
 struct CatalogState {
-    needs_reload: bool,
+    reload: Option<CatalogReload>,
     config: Arc<Config>,
     models_manager: SharedModelsManager,
 }
@@ -48,7 +54,7 @@ impl ModelCatalog {
             thread_manager,
             startup_cwd,
             state: Mutex::new(CatalogState {
-                needs_reload: false,
+                reload: None,
                 config,
                 models_manager,
             }),
@@ -57,7 +63,16 @@ impl ModelCatalog {
 
     /// Reloads catalog configuration on the next read.
     pub(crate) async fn invalidate(&self) {
-        self.state.lock().await.needs_reload = true;
+        self.state.lock().await.reload = Some(CatalogReload::All);
+    }
+
+    pub(crate) async fn invalidate_picker(&self, edited_provider: Option<&str>) {
+        let mut state = self.state.lock().await;
+        if edited_provider == Some(state.config.model_provider_id.as_str()) {
+            state.reload = Some(CatalogReload::All);
+        } else if state.reload.is_none() {
+            state.reload = Some(CatalogReload::Picker);
+        }
     }
 
     #[expect(
@@ -66,20 +81,39 @@ impl ModelCatalog {
     )]
     pub(crate) async fn current(&self) -> std::io::Result<(Arc<Config>, SharedModelsManager)> {
         let mut state = self.state.lock().await;
-        if state.needs_reload {
+        if let Some(reload) = state.reload {
             // Keep the large config-loading future off callers' stacks.
-            let config = Box::pin(
+            let loaded = Box::pin(
                 self.config_manager
                     .load_startup_config(self.startup_cwd.clone()),
             )
             .await?;
             let StartupConfig {
-                config,
+                config: fresh,
                 used_defaults,
-            } = config;
+            } = loaded;
+            let config = match reload {
+                CatalogReload::Picker if used_defaults => {
+                    return Ok((Arc::clone(&state.config), Arc::clone(&state.models_manager)));
+                }
+                CatalogReload::Picker => {
+                    // A picker edit must not adopt unrelated active endpoint or auth changes.
+                    let mut config = state.config.as_ref().clone();
+                    config.model_providers = fresh.model_providers;
+                    config.model_providers.insert(
+                        config.model_provider_id.clone(),
+                        config.model_provider.clone(),
+                    );
+                    config.model_picker_visibility = fresh.model_picker_visibility;
+                    config.load_external_models_json = fresh.load_external_models_json;
+                    config
+                }
+                CatalogReload::All => fresh,
+            };
             if config.model_provider_id != state.config.model_provider_id
                 || config.model_provider != state.config.model_provider
                 || config.model_catalog != state.config.model_catalog
+                || config.load_external_models_json != state.config.load_external_models_json
                 || config.features.enabled(Feature::RuntimeAgentInstances)
                     != state
                         .config
@@ -94,7 +128,7 @@ impl ModelCatalog {
             );
             state.config = Arc::new(config);
             // Try again on the next access so a temporary fallback cannot pin the provider.
-            state.needs_reload = used_defaults;
+            state.reload = used_defaults.then_some(reload);
         }
         Ok((Arc::clone(&state.config), Arc::clone(&state.models_manager)))
     }

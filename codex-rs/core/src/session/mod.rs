@@ -746,6 +746,15 @@ impl Session {
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
         }
+        let canonical = codex_models_manager::canonical_model(&model).unwrap_or(&model);
+        if let Some(provider_id) = codex_models_manager::provider_for_model(canonical) {
+            if config.model_provider_id != provider_id {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model `{model}` requires provider `{provider_id}`; select the model explicitly to use that provider."
+                )));
+            }
+            config.resolve_catalog_model_provider(provider_id)?;
+        }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())
             .await;
