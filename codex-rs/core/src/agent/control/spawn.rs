@@ -971,7 +971,7 @@ impl LocalAgentControl {
         let fork_context = match (session_source, options.fork_mode.as_ref()) {
             (Some(session_source), Some(_)) => {
                 let fork_context_started_at = Instant::now();
-                let (initial_history, history_mode, portable) = prepare_forked_history(
+                let forked = prepare_forked_history(
                     &state,
                     &session_source,
                     &options,
@@ -980,10 +980,13 @@ impl LocalAgentControl {
                 )
                 .await
                 .map_err(|err| err.with_agent_context(AgentErrorContext::ForkHistory))?;
-                start_options.initial_history = initial_history;
-                start_options.history_mode = history_mode;
-                if let Some(portable) = portable {
+                start_options.initial_history = forked.initial_history;
+                start_options.history_mode = forked.history_mode;
+                if let Some(portable) = forked.portable {
                     start_options.thread_extension_init.insert(portable);
+                }
+                if let Some(limit) = forked.limit {
+                    start_options.thread_extension_init.insert(limit);
                 }
                 Some(fork_context_started_at.elapsed())
             }

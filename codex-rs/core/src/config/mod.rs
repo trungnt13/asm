@@ -175,6 +175,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::ErrorKind;
+use std::num::NonZeroU8;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -690,6 +691,9 @@ pub struct Config {
     /// Effective service tier request id preference for new turns.
     /// `default` means the user explicitly selected standard routing.
     pub service_tier: Option<String>,
+
+    /// Caps inherited history at a percentage of the child's usable context window.
+    pub(crate) max_child_fork_percent: Option<NonZeroU8>,
 
     /// Child-only routing overrides, keyed by model and reasoning effort.
     pub subagent_service_tiers: HashMap<String, HashMap<ReasoningEffort, String>>,
@@ -3656,6 +3660,12 @@ impl Config {
         // Keep the large future off small test thread stacks and share its poll code across callers.
         async move {
         config_layer_stack.validate_project_mitm_profiles()?;
+        if cfg.max_child_fork_percent.is_some_and(|percent| percent.get() > 100) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "max_child_fork_percent must be between 1 and 100",
+            ));
+        }
         if cfg.experimental_thread_store_endpoint.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -4988,6 +4998,7 @@ impl Config {
             model,
             daybreak_enabled: cfg.daybreak.unwrap_or(false),
             service_tier,
+            max_child_fork_percent: cfg.max_child_fork_percent,
             subagent_service_tiers: cfg.subagent_service_tiers,
             subagent_default_reasoning: cfg.subagent_default_reasoning,
             subagent_tools: cfg.subagent_tools,

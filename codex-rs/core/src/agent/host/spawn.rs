@@ -55,17 +55,24 @@ async fn prepare_spawn_inputs(
     let snapshot = options.environments.as_ref().ok_or_else(|| {
         CodexErr::InvalidRequest("prepared spawn requires captured environments".into())
     })?;
-    let (initial_history, history_mode, portable, dynamic_tools) = if options.fork_mode.is_some() {
-        let (history, mode, portable) =
-            prepare_forked_history(&state, &source, &options, &config, MultiAgentVersion::V2)
-                .await
-                .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
-        (history, mode, portable, Vec::new())
-    } else {
-        let (mode, tools) =
-            fresh_child_history_and_tools(parent, &config, MultiAgentVersion::V2).await;
-        (InitialHistory::New, mode, None, tools)
-    };
+    let (initial_history, history_mode, portable, limit, dynamic_tools) =
+        if options.fork_mode.is_some() {
+            let forked =
+                prepare_forked_history(&state, &source, &options, &config, MultiAgentVersion::V2)
+                    .await
+                    .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
+            (
+                forked.initial_history,
+                forked.history_mode,
+                forked.portable,
+                forked.limit,
+                Vec::new(),
+            )
+        } else {
+            let (mode, tools) =
+                fresh_child_history_and_tools(parent, &config, MultiAgentVersion::V2).await;
+            (InitialHistory::New, mode, None, None, tools)
+        };
     if !std::ptr::eq(state.get_thread(caller).await?.as_ref(), parent) {
         return Err(CodexErr::ThreadNotFound(caller));
     }
@@ -88,6 +95,9 @@ async fn prepare_spawn_inputs(
     };
     if let Some(portable) = portable {
         thread_options.thread_extension_init.insert(portable);
+    }
+    if let Some(limit) = limit {
+        thread_options.thread_extension_init.insert(limit);
     }
     thread_options
         .thread_extension_init
