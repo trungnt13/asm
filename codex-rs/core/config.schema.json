@@ -9585,6 +9585,13 @@
       "description": "User-level marketplace entries keyed by marketplace name.",
       "type": "object"
     },
+    "max_child_fork_percent": {
+      "description": "Caps inherited history at a percentage of the child's usable context window. The child's model and role settings can change this window. Omit to leave fork history uncapped by this setting.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
     "mcp_enterprise_managed_auth": {
       "allOf": [
         {

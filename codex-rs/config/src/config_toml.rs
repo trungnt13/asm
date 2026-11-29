@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::num::NonZeroU8;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -299,6 +300,11 @@ pub struct ConfigToml {
     pub continue_when_model_at_capacity: Option<bool>,
     /// Default Daybreak preference for new threads and non-interactive turns.
     pub daybreak: Option<bool>,
+    /// Caps inherited history at a percentage of the child's usable context window.
+    /// The child's model and role settings can change this window.
+    /// Omit to leave fork history uncapped by this setting.
+    #[schemars(range(max = 100))]
+    pub max_child_fork_percent: Option<NonZeroU8>,
     /// Selects advertised multi-agent v2 subagent models in the given order without
     /// restricting spawning. Omission uses picker-visible models. An empty list advertises none.
     pub subagent_model_list: Option<Vec<String>>,

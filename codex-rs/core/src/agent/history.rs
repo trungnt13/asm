@@ -18,8 +18,14 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::PersistentModeState;
+use crate::context_manager::ContextManager;
+use crate::context_manager::estimate_item_token_count_with_audio;
+use crate::context_manager::strip_audio_when_unsupported;
+use crate::context_manager::strip_images_when_unsupported;
 use crate::external_runtime::is_native_model;
 use crate::handoff::PortableHistory;
+use crate::session::FileAudioDurations;
+use crate::session::file_audio;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_manager::ForkSnapshot;
@@ -39,6 +45,8 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
@@ -46,6 +54,7 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_thread_store::LoadThreadHistoryParams;
 use std::collections::HashMap;
+use std::num::NonZeroU8;
 use std::sync::Arc;
 
 fn sanitize_forked_rollout_item(
@@ -346,11 +355,67 @@ pub(super) async fn load_agent_model_context(
     }
 }
 
-type ForkedHistory = (
-    InitialHistory,
-    Option<ThreadHistoryMode>,
-    Option<PortableHistory>,
-);
+pub(super) struct ForkedHistory {
+    pub(super) initial_history: InitialHistory,
+    pub(super) history_mode: Option<ThreadHistoryMode>,
+    pub(super) portable: Option<PortableHistory>,
+    pub(super) limit: Option<ChildForkLimit>,
+}
+
+pub(crate) struct ChildForkLimit {
+    percent: NonZeroU8,
+    inherited_item_count: usize,
+    audio_durations: Arc<FileAudioDurations>,
+}
+
+impl ChildForkLimit {
+    pub(crate) fn check(
+        &self,
+        history: &InitialHistory,
+        history_mode: ThreadHistoryMode,
+        model_info: &CatalogModel,
+        configured_window: Option<i64>,
+    ) -> CodexResult<()> {
+        let model = &model_info.slug;
+        if is_native_model(model) {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Child history fork blocked: {model} manages its own context window. Retry with fork_turns=\"none\" and a short handoff."
+            )));
+        }
+        let usable_window = model_info.usable_context_window().filter(|&window| {
+            window > 0
+                && (model_info.origin != ModelOrigin::Synthetic || configured_window.is_some())
+        });
+        let Some(context_window) = usable_window else {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Child history fork blocked: the usable context window for {model} is unknown. Configure the model's context window or retry with fork_turns=\"none\" and a short handoff."
+            )));
+        };
+        // Replay the inherited prefix with the destination's tool truncation policy.
+        let mut reconstructed = ContextManager::reconstruct_rollout(
+            &history.get_rollout_items()[..self.inherited_item_count],
+            history_mode,
+            |ids| ContextManager::new(ids, /*retention*/ None),
+            model_info.truncation_policy.into(),
+        );
+        strip_images_when_unsupported(&model_info.input_modalities, &mut reconstructed.history);
+        strip_audio_when_unsupported(&model_info.input_modalities, &mut reconstructed.history);
+        let tokens = reconstructed.history.iter().fold(0i64, |total, envelope| {
+            total.saturating_add(estimate_item_token_count_with_audio(
+                &envelope.item,
+                &self.audio_durations,
+            ))
+        });
+        let percent = self.percent.get();
+        let limit = i128::from(context_window) * i128::from(percent) / 100;
+        if i128::from(tokens) > limit {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Child history fork blocked: estimated {tokens} inherited tokens exceed {limit} tokens (max_child_fork_percent = {percent}% of the child's {context_window}-token usable context window). Retry with fork_turns=\"none\" and a short handoff, or compact the parent history first."
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Prepare copied history while leaving startup settings and timing with the caller.
 #[tracing::instrument(name = "agent.spawn.prepare_forked_history", skip_all)]
@@ -420,14 +485,17 @@ pub(super) async fn prepare_forked_history(
     let project_rollout = |history: &InitialHistory| {
         crate::handoff::project(history, parent_history_mode, max_history_bytes, retain)
     };
-    let hidden_handoff = |items: Vec<ResponseItemEnvelope>| {
-        let history =
-            InitialHistory::Forked(items.into_iter().map(RolloutItem::ResponseItem).collect());
-        (
-            history,
-            destination_history_mode,
-            Some(PortableHistory::Hidden),
-        )
+    let hidden_handoff = |items: Vec<ResponseItemEnvelope>| ForkedHistory {
+        limit: config.max_child_fork_percent.map(|percent| ChildForkLimit {
+            percent,
+            inherited_item_count: items.len(),
+            audio_durations: Arc::default(),
+        }),
+        initial_history: InitialHistory::Forked(
+            items.into_iter().map(RolloutItem::ResponseItem).collect(),
+        ),
+        history_mode: destination_history_mode,
+        portable: Some(PortableHistory::Hidden),
     };
     if multi_agent_version == MultiAgentVersion::V2 {
         if let Some(cut) = &options.native_fork_cut {
@@ -582,6 +650,15 @@ pub(super) async fn prepare_forked_history(
             |response| retain_forked_item(response, &mut replaced_parent_developer_instructions),
         )
     });
+    let limit = if let Some(percent) = config.max_child_fork_percent {
+        Some(ChildForkLimit {
+            percent,
+            inherited_item_count: forked_rollout_items.len(),
+            audio_durations: file_audio::snapshot(&parent_thread.session).await,
+        })
+    } else {
+        None
+    };
     share_forked_message_bodies(
         &mut forked_rollout_items,
         parent_thread
@@ -641,11 +718,12 @@ pub(super) async fn prepare_forked_history(
             subagent_usage_hint_message.into(),
         ));
     }
-    Ok((
-        InitialHistory::Forked(forked_rollout_items),
-        destination_history_mode,
-        None,
-    ))
+    Ok(ForkedHistory {
+        initial_history: InitialHistory::Forked(forked_rollout_items),
+        history_mode: destination_history_mode,
+        portable: None,
+        limit,
+    })
 }
 
 fn share_forked_message_bodies(

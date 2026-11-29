@@ -17,6 +17,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::RestrictRootCapabilities;
 use crate::agent::AgentStatus;
+use crate::agent::ChildForkLimit;
 use crate::agent::agent_status_from_event;
 use crate::agent::api::AgentConfigUpdate;
 use crate::agent::api::AgentTurnOutcome;
@@ -247,6 +248,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::ResponseIncompleteError;
@@ -1164,16 +1166,21 @@ impl Session {
         let model_info_overrides =
             ModelInfoOverrides::for_session(&config, &session_source, multi_agent_version);
 
-        // Resolve base instructions for the session. Priority order:
-        // 1. config.base_instructions override
-        // 2. conversation history => session_meta.base_instructions
-        // 3. rendered instructions_template for current model
-        let model_info = models_manager
-            .get_model_info(
-                model.as_str(),
-                &model_info_overrides.models_manager_config(&model, config.personality),
-            )
-            .await;
+        let model_config = model_info_overrides.models_manager_config(&model, config.personality);
+        let model_info = models_manager.get_model_info(&model, &model_config).await;
+        let history_mode = conversation_history.get_history_mode(
+            requested_history_mode.unwrap_or_else(|| thread_store.default_history_mode()),
+        );
+        if let Some(limit) = thread_extension_init.remove::<ChildForkLimit>() {
+            limit
+                .check(
+                    &conversation_history,
+                    history_mode,
+                    &model_info,
+                    model_config.model_context_window,
+                )
+                .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
+        }
         if initializes_side_tier
             && config.model_provider_id != OPENAI_PROVIDER_ID
             && service_tier.as_deref().is_some_and(|tier| {
@@ -1223,9 +1230,7 @@ impl Session {
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
-        let history_mode = conversation_history.get_history_mode(
-            requested_history_mode.unwrap_or_else(|| thread_store.default_history_mode()),
-        );
+        // Prefer configured instructions, then the saved session's, then the model default.
         let base_instructions = config
             .base_instructions
             .clone()
