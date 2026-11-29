@@ -1002,7 +1002,7 @@ pub struct Config {
     /// 1. context table (`tui.keymap.chat`, `tui.keymap.composer`, etc.)
     /// 2. `tui.keymap.global`
     /// 3. built-in defaults
-    pub tui_keymap: TuiKeymap,
+    pub tui_keymap: Arc<TuiKeymap>,
 
     /// Saved TUI inputs keyed by a single digit (`0` through `9`).
     pub tui_quick_dials: BTreeMap<String, QuickDial>,
@@ -5343,11 +5343,12 @@ impl Config {
             tui_agents_overview_grouping: cfg.tui.as_ref().map(|t| t.agents_overview_grouping).unwrap_or_default(),
             tui_resume_cwd: cfg.tui.as_ref().and_then(|t| t.resume_cwd),
             terminal_resize_reflow,
-            tui_keymap: cfg
-                .tui
-                .as_ref()
-                .map(|t| t.keymap.clone())
-                .unwrap_or_default(),
+            tui_keymap: Arc::new(
+                cfg.tui
+                    .as_mut()
+                    .map(|t| std::mem::take(&mut t.keymap))
+                    .unwrap_or_default(),
+            ),
             tui_quick_dials: cfg
                 .tui
                 .as_ref()

@@ -1139,7 +1139,6 @@ impl Session {
         session_configuration
             .apply_permission_profile_to_permissions(&mut per_turn_config.permissions);
         Self::apply_effective_web_search_mode(session_configuration, &mut per_turn_config);
-        per_turn_config.features = config.features.clone();
         per_turn_config
     }
 
