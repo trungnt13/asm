@@ -227,7 +227,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/asm`](https://github.com/trungnt13/asm). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `065e18b04021008e2e7d504db8dc50275f589f73`, 2026-11-28. Subject: Keep MCP guardian elicitation fixtures local in remote tests (#64425).
+Last incorporated commit: `4999d8167b3c3c3204e3fd2c32779740952c5e9c`, 2026-11-29. Subject: Make Ctrl+C quit the startup folder trust prompt (#64629).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
