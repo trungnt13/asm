@@ -271,6 +271,16 @@ impl HttpClientFactory {
         self.outbound_proxy_policy
     }
 
+    /// Returns true when pooling a `RouteAwareClientPool` built from this factory would retain
+    /// OS system proxy settings read once by reqwest at client construction.
+    pub const fn retains_untracked_os_default_proxy(&self) -> bool {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+            && matches!(
+                self.outbound_proxy_policy,
+                OutboundProxyPolicy::ReqwestDefault
+            )
+    }
+
     /// Resolves the proxy route for a concrete destination.
     ///
     /// WebSocket schemes are resolved through their HTTP equivalents so platform PAC and system

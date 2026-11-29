@@ -3,6 +3,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use crate::GatewayAuthManager;
@@ -17,13 +18,19 @@ use codex_features::RuntimeAuthMode;
 use codex_feedback::FeedbackRequestTags;
 use codex_feedback::emit_feedback_request_tags_with_auth_env;
 use codex_http_client::ClientRouteClass;
+use codex_http_client::CustomCaCacheFingerprint;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::custom_ca_cache_fingerprint_async;
 use codex_login::AuthEnvTelemetry;
 use codex_login::AuthManager;
+use codex_login::AuthOwner;
 use codex_login::CodexAuth;
 use codex_login::collect_auth_env_telemetry;
 use codex_login::default_client::ClientRedirectPolicy;
-use codex_login::default_client::create_client_for_route_async;
+use codex_login::default_client::ClientRequestLogging;
+use codex_login::default_client::create_client_pool_for_route_policy;
+use codex_login::default_client::default_headers;
+use codex_login::default_client::route_policy_pool_supports_caching;
 use codex_model_provider_info::CHATGPT_CODEX_BASE_URL;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
@@ -111,7 +118,10 @@ impl OpenAiModelsEndpoint {
             provider_info,
             auth_manager,
             gateway_auth_manager,
-            transport_builder: Arc::new(RouteAwareModelsTransportBuilder { redirect_policy }),
+            transport_builder: Arc::new(RouteAwareModelsTransportBuilder {
+                redirect_policy,
+                cache: StdMutex::new(/*t*/ None),
+            }),
         }
     }
 
@@ -176,6 +186,19 @@ impl OpenAiModelsEndpoint {
         )
         .await?;
         let auth = resolved.credential.clone();
+        let auth_owner = resolved
+            .runtime
+            .as_ref()
+            .map(|selected| selected.auth_owner().clone())
+            .or_else(|| {
+                self.auth_manager
+                    .as_ref()
+                    .map(|manager| manager.auth_owner())
+            });
+        let runtime_id = resolved
+            .runtime
+            .as_ref()
+            .map(|selected| selected.runtime().id().to_owned());
         let metric_auth_mode = if self.has_provider_api_key()
             || auth.as_ref().is_some_and(CodexAuth::is_api_key_auth)
         {
@@ -244,7 +267,12 @@ impl OpenAiModelsEndpoint {
         let (models, etag) = {
             let transport = self
                 .transport_builder
-                .build(http_client_factory, request_url.clone())
+                .build(
+                    http_client_factory,
+                    request_url.clone(),
+                    auth_owner,
+                    runtime_id,
+                )
                 .await?;
             let client = ModelsClient::new(transport, api_provider, api_auth)
                 .with_telemetry(Some(request_telemetry));
@@ -389,12 +417,39 @@ trait ModelsTransportBuilder: fmt::Debug + Send + Sync {
         &self,
         http_client_factory: HttpClientFactory,
         request_url: String,
+        auth_owner: Option<AuthOwner>,
+        runtime_id: Option<String>,
     ) -> ModelsTransportFuture<'_>;
+}
+
+#[derive(PartialEq, Eq)]
+struct ModelsTransportKey {
+    factory: HttpClientFactory,
+    url: String,
+    redirect_policy: ClientRedirectPolicy,
+    auth_owner: Option<AuthOwner>,
+    runtime_id: Option<String>,
+    headers: HeaderMap,
+    ca_fingerprint: CustomCaCacheFingerprint,
+}
+
+struct CachedModelsTransport {
+    key: ModelsTransportKey,
+    transport: ReqwestTransport,
+}
+
+impl fmt::Debug for CachedModelsTransport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CachedModelsTransport")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
 struct RouteAwareModelsTransportBuilder {
     redirect_policy: ClientRedirectPolicy,
+    cache: StdMutex<Option<CachedModelsTransport>>,
 }
 
 impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
@@ -402,21 +457,62 @@ impl ModelsTransportBuilder for RouteAwareModelsTransportBuilder {
         &self,
         http_client_factory: HttpClientFactory,
         request_url: String,
+        auth_owner: Option<AuthOwner>,
+        runtime_id: Option<String>,
     ) -> ModelsTransportFuture<'_> {
         let redirect_policy = self.redirect_policy;
+        let request_logging = match redirect_policy {
+            ClientRedirectPolicy::Default => ClientRequestLogging::Enabled,
+            ClientRedirectPolicy::Reject => ClientRequestLogging::Disabled,
+        };
         Box::pin(async move {
-            let client = create_client_for_route_async(
-                http_client_factory,
-                request_url,
+            let headers = default_headers();
+            let ca_fingerprint = if route_policy_pool_supports_caching(&http_client_factory) {
+                custom_ca_cache_fingerprint_async().await
+            } else {
+                None
+            };
+            let mut cached = self.cache.lock().unwrap_or_else(|error| {
+                panic!("models transport cache lock should not be poisoned: {error}")
+            });
+            let Some(ca_fingerprint) = ca_fingerprint else {
+                *cached = None;
+                let pool = create_client_pool_for_route_policy(
+                    http_client_factory,
+                    ClientRouteClass::Api,
+                    redirect_policy,
+                    request_logging,
+                    headers,
+                );
+                return Ok(ReqwestTransport::from_route_aware_client_pool(pool));
+            };
+            let key = ModelsTransportKey {
+                factory: http_client_factory,
+                url: request_url,
+                redirect_policy,
+                auth_owner,
+                runtime_id,
+                headers,
+                ca_fingerprint,
+            };
+            if let Some(cached) = cached.as_ref()
+                && cached.key == key
+            {
+                return Ok(cached.transport.clone());
+            }
+            let pool = create_client_pool_for_route_policy(
+                key.factory.clone(),
                 ClientRouteClass::Api,
                 redirect_policy,
-            )
-            .await?;
-            let client = match redirect_policy {
-                ClientRedirectPolicy::Default => client,
-                ClientRedirectPolicy::Reject => client.without_request_logging(),
-            };
-            Ok(ReqwestTransport::from_http_client(client))
+                request_logging,
+                key.headers.clone(),
+            );
+            let transport = ReqwestTransport::from_route_aware_client_pool(pool);
+            *cached = Some(CachedModelsTransport {
+                key,
+                transport: transport.clone(),
+            });
+            Ok(transport)
         })
     }
 }

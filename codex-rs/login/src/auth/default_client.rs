@@ -278,6 +278,60 @@ pub fn create_client_for_route(
     )
 }
 
+/// Request-logging setting for pooled route-aware HTTP clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientRequestLogging {
+    Enabled,
+    Disabled,
+}
+
+/// Returns true when a pool from [`create_client_pool_for_route_policy`] does not retain
+/// untracked macOS/Windows system proxy settings across requests.
+pub fn route_policy_pool_supports_caching(http_client_factory: &HttpClientFactory) -> bool {
+    is_sandboxed() || !http_client_factory.retains_untracked_os_default_proxy()
+}
+
+/// Retains routed connections while preserving `create_client_for_route_async`'s redirect,
+/// request-logging, and legacy custom-CA fallback rules.
+/// Route selection and destination policy checks still run for each request.
+pub fn create_client_pool_for_route_policy(
+    http_client_factory: HttpClientFactory,
+    route_class: ClientRouteClass,
+    redirect_policy: ClientRedirectPolicy,
+    request_logging: ClientRequestLogging,
+    headers: HeaderMap,
+) -> RouteAwareClientPool {
+    let legacy_fallback = redirect_policy == ClientRedirectPolicy::Default
+        || !http_client_factory.protects_sensitive_headers();
+    let builder = HttpClientBuilder::new()
+        .default_headers(headers)
+        .with_chatgpt_cloudflare_cookie_store();
+    let builder = match redirect_policy {
+        ClientRedirectPolicy::Default => builder,
+        ClientRedirectPolicy::Reject => builder.without_redirects(),
+    };
+    let builder = match request_logging {
+        ClientRequestLogging::Enabled => builder,
+        ClientRequestLogging::Disabled => builder.without_request_logging(),
+    };
+    let transport_default_proxy = matches!(
+        http_client_factory.outbound_proxy_policy(),
+        OutboundProxyPolicy::ReqwestDefault
+    );
+    let pool = RouteAwareClientPool::with_builder(http_client_factory, route_class, builder);
+    if is_sandboxed() {
+        if legacy_fallback {
+            pool.with_legacy_direct_proxy_and_custom_ca_fallback()
+        } else {
+            pool.with_direct_proxy()
+        }
+    } else if legacy_fallback && transport_default_proxy {
+        pool.with_legacy_custom_ca_fallback()
+    } else {
+        pool
+    }
+}
+
 /// Retains routed connections with the default client’s TLS and custom-CA behavior.
 /// Route selection and destination policy checks still run for each request.
 pub fn create_client_pool_for_routes(

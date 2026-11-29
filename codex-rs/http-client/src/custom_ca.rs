@@ -56,12 +56,15 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::pem::SectionKind;
 use rustls_pki_types::pem::{self};
+use sha2::Digest;
+use sha2::Sha256;
 use thiserror::Error;
 use tracing::info;
 use tracing::warn;
 
 pub const CODEX_CA_CERT_ENV: &str = "CODEX_CA_CERTIFICATE";
 pub const SSL_CERT_FILE_ENV: &str = "SSL_CERT_FILE";
+const SSL_CERT_DIR_ENV: &str = "SSL_CERT_DIR";
 const CA_CERT_HINT: &str = "If you set CODEX_CA_CERTIFICATE or SSL_CERT_FILE, ensure it points to a PEM file containing one or more CERTIFICATE blocks, or unset it to use system roots.";
 type PemSection = (SectionKind, Vec<u8>);
 
@@ -161,6 +164,60 @@ impl From<BuildCustomCaTransportError> for io::Error {
             | BuildCustomCaTransportError::BuildClientWithSystemRoots(_) => io::Error::other(error),
         }
     }
+}
+
+/// Content fingerprint of process-configured custom CA bundle files for transport-pool caching.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomCaCacheFingerprint {
+    codex_ca_certificate: Option<(PathBuf, [u8; 32])>,
+    ssl_cert_file: Option<(PathBuf, [u8; 32])>,
+}
+
+/// Computes a fingerprint of active custom CA file overrides (`CODEX_CA_CERTIFICATE`,
+/// `SSL_CERT_FILE`) so cached transport pools invalidate when a bundle is rotated at the same
+/// path.
+///
+/// Returns `None` when freshness cannot be tracked cheaply (when `SSL_CERT_DIR` is set or a
+/// configured CA file cannot be read), signaling callers to build a fresh transport.
+pub async fn custom_ca_cache_fingerprint_async() -> Option<CustomCaCacheFingerprint> {
+    if env::var_os(SSL_CERT_DIR_ENV).is_some() {
+        return None;
+    }
+    let codex_ca_path = env::var_os(CODEX_CA_CERT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let ssl_cert_path = env::var_os(SSL_CERT_FILE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if codex_ca_path.is_none() && ssl_cert_path.is_none() {
+        return Some(CustomCaCacheFingerprint {
+            codex_ca_certificate: None,
+            ssl_cert_file: None,
+        });
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let hash_file = |path: PathBuf| -> Option<(PathBuf, [u8; 32])> {
+            let bytes = fs::read(&path).ok()?;
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            Some((path, digest))
+        };
+        let codex_ca_certificate = match codex_ca_path {
+            Some(path) => Some(hash_file(path)?),
+            None => None,
+        };
+        let ssl_cert_file = match ssl_cert_path {
+            Some(path) => Some(hash_file(path)?),
+            None => None,
+        };
+        Some(CustomCaCacheFingerprint {
+            codex_ca_certificate,
+            ssl_cert_file,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Builds a reqwest client that honors Codex custom CA environment variables.

@@ -5,6 +5,7 @@ use codex_api::AuthError;
 use codex_api::SharedAuthProvider;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::HttpClientFactory;
+use codex_login::AuthOwner;
 use codex_login::CodexAuth;
 use codex_protocol::error::Result as CodexResult;
 use codex_runtime_agent_instance::RuntimeAuthBinding;
@@ -26,6 +27,7 @@ enum ClientAuthSource {
         manager: Arc<RuntimeAuthBinding>,
         mode: RuntimeAuthMode,
         source_generation: u64,
+        runtime_id: String,
     },
 }
 
@@ -51,10 +53,25 @@ impl ClientAuth {
                 manager: Arc::clone(selected.binding()),
                 mode: *mode,
                 source_generation: selected.change_state().source_generation,
+                runtime_id: selected.runtime().id().to_owned(),
             },
             _ => ClientAuthSource::Provider(resolved.auth),
         };
         Ok((Self { source }, factory))
+    }
+
+    pub fn runtime_auth_owner(&self) -> Option<AuthOwner> {
+        match &self.source {
+            ClientAuthSource::Provider(_) => None,
+            ClientAuthSource::Runtime { manager, .. } => Some(manager.auth_owner()),
+        }
+    }
+
+    pub fn runtime_id(&self) -> Option<&str> {
+        match &self.source {
+            ClientAuthSource::Provider(_) => None,
+            ClientAuthSource::Runtime { runtime_id, .. } => Some(runtime_id.as_str()),
+        }
     }
 
     /// Replace ordinary authentication; reject changes to a runtime-bound client.
@@ -85,6 +102,7 @@ impl ClientAuth {
                     manager,
                     mode,
                     source_generation,
+                    runtime_id: _,
                 } => {
                     let selected =
                         crate::select_runtime_auth_for_source(manager, *source_generation, headers)
