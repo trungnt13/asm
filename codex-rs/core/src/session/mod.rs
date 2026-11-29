@@ -724,6 +724,13 @@ impl Session {
             config.model.clone().ok_or_else(|| {
                 CodexErr::InvalidRequest("Native runtimes require an explicit model".to_owned())
             })?
+        } else if config.model.is_none()
+            && config.model_catalog.is_none()
+            && config.model_provider.model_catalog_url.is_none()
+            && let Some(model) =
+                codex_models_manager::default_bundled_provider_model(&config.model_provider_id)
+        {
+            model.to_owned()
         } else {
             models_manager
                 .get_default_model(

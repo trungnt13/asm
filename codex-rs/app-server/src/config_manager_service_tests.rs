@@ -1331,7 +1331,14 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
     let selected = manager.model_provider_list(list.clone()).await?;
     assert_eq!(selected.default_provider_id, "openai");
     assert!(selected.can_change_default);
-    assert!(selected.data[0].can_edit);
+    assert!(
+        selected
+            .data
+            .iter()
+            .find(|p| p.id == created.provider.id)
+            .unwrap()
+            .can_edit
+    );
 
     let write = ModelProviderConfigWriteParams {
         settings: ProviderSettingsPatch::CustomGateway(CustomGatewaySettingsParams {
@@ -3580,6 +3587,12 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
         assert_eq!(
             serde_json::to_value(response.data)?,
             serde_json::json!([
+                {"id": "fireworks", "name": "Fireworks", "canEdit": false,
+                    "baseUrl": "https://api.fireworks.ai/inference/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"FIREWORKS_API_KEY"}}},
+                {"id": "gemini", "name": "Gemini", "canEdit": false,
+                    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+                    "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}},
                 {"id": "openai", "name": "OpenAI", "canEdit": false, "baseUrl":null, "settings":{"type":"openai"}},
                 {
                     "id": "team", "name": name,

@@ -14,6 +14,7 @@ use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::NativeRuntime;
 use tokio::sync::Mutex;
 
 use crate::config_manager::ConfigManager;
@@ -56,13 +57,6 @@ impl ModelCatalog {
     /// Reloads catalog configuration on the next read.
     pub(crate) async fn invalidate(&self) {
         self.state.lock().await.needs_reload = true;
-    }
-
-    pub(crate) async fn invalidate_if_current_provider(&self, provider_id: &str) {
-        let mut state = self.state.lock().await;
-        if state.config.model_provider_id == provider_id {
-            state.needs_reload = true;
-        }
     }
 
     #[expect(
@@ -114,6 +108,7 @@ impl ModelCatalog {
                 Arc::clone(&config),
                 Arc::clone(&models_manager),
                 refresh_strategy,
+                /*provider_scope*/ None,
             )
             .await?;
         // The periodic worker also refreshes retained Work catalogs. Picker RPCs use
@@ -131,15 +126,61 @@ impl ModelCatalog {
         config: Arc<Config>,
         models_manager: SharedModelsManager,
         refresh_strategy: RefreshStrategy,
+        provider_scope: Option<&str>,
     ) -> std::io::Result<Vec<ModelPreset>> {
         // Keep the existing policy check even for a warm catalog. A policy
         // edit alone must not make the retained provider silently permissible.
-        self.config_manager
+        let requirements = self
+            .config_manager
             .check_thread_model_provider(&config)
             .await?;
-        let catalog = models_manager
+        let previous = config.config_layer_stack.requirements_toml();
+        let route_config = if requirements.model_provider != previous.model_provider
+            || requirements.model_providers != previous.model_providers
+        {
+            self.invalidate().await;
+            Arc::new(
+                self.config_manager
+                    .load_latest_config(self.startup_cwd.clone())
+                    .await?,
+            )
+        } else {
+            Arc::clone(&config)
+        };
+        let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
+        let active_has_bindings =
+            codex_models_manager::provider_has_model_bindings(&config.model_provider_id);
+        // OpenAI's picker also exposes external routes. A bound provider selected
+        // explicitly supplies only its own routes, not the OpenAI/global picker.
+        let bound_scope =
+            provider_scope.filter(|id| codex_models_manager::provider_has_model_bindings(id));
+        catalog.retain(|entry| {
+            let model = codex_models_manager::canonical_model(&entry.slug).unwrap_or(&entry.slug);
+            if NativeRuntime::for_model(model).is_some() {
+                return bound_scope.is_none();
+            }
+            let provider = if let Some(id) = codex_models_manager::provider_for_model(model) {
+                if bound_scope.is_some_and(|scope| scope != id) {
+                    return false;
+                }
+                let Ok(provider) = route_config.resolve_catalog_model_provider(id) else {
+                    return false;
+                };
+                provider
+            } else {
+                // A generic bundled fallback is not a catalog for a bound third-party provider.
+                if active_has_bindings && entry.origin == ModelOrigin::Bundled {
+                    return false;
+                }
+                &config.model_provider
+            };
+            !provider.is_removed_cloud_provider()
+                && provider.api_key().is_ok()
+                && (provider.wire_api != WireApi::GeminiInteractions
+                    || provider.build_header_map().is_ok())
+        });
         // Preserve first-party display order ahead of bundled entries, which keep
         // the manager's priority order. Configured and third-party catalogs use priority.
         let use_catalog_order = config.model_provider_id == OPENAI_PROVIDER_ID

@@ -309,7 +309,7 @@ impl CatalogRequestProcessor {
             limit,
             cursor,
             include_hidden,
-            model_provider: _,
+            model_provider,
         } = params;
         let presets = self
             .model_catalog
@@ -317,6 +317,7 @@ impl CatalogRequestProcessor {
                 config,
                 models_manager,
                 codex_models_manager::manager::RefreshStrategy::OnlineIfUncached,
+                model_provider.as_deref(),
             )
             .await
             .map_err(|err| config_load_error(&err))?;

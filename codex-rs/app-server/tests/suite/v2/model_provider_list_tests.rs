@@ -17,7 +17,7 @@ const CLEARED_AUTH_ENV: &[(&str, Option<&str>)] = &[
 ];
 
 #[tokio::test]
-async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
+async fn list_without_provider_definitions_returns_shipped_providers() -> Result<()> {
     for (config, default_id, base_url) in [
         ("", "openai", None),
         ("model_provider = 'ollama'", "ollama", None),
@@ -46,8 +46,16 @@ async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
         assert_eq!(
             list,
             json!({
-                "data": [{"id":"openai", "name":"OpenAI", "canEdit":false,
-                    "baseUrl":base_url, "settings":{"type":"openai"}}],
+                "data": [
+                    {"id":"fireworks", "name":"Fireworks", "canEdit":false,
+                        "baseUrl":"https://api.fireworks.ai/inference/v1",
+                        "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"FIREWORKS_API_KEY"}}},
+                    {"id":"gemini", "name":"Gemini", "canEdit":false,
+                        "baseUrl":"https://generativelanguage.googleapis.com/v1beta",
+                        "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}},
+                    {"id":"openai", "name":"OpenAI", "canEdit":false,
+                        "baseUrl":base_url, "settings":{"type":"openai"}},
+                ],
                 "defaultProviderId":default_id, "canChangeDefault":true,
             })
         );
@@ -121,6 +129,16 @@ base_url = "https://managed.example.test"
                 {
                     "id":"external", "name":"External gateway", "canEdit":true,
                     "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":"EXTERNAL_KEY"}},
+                },
+                {
+                    "id":"fireworks", "name":"Fireworks", "canEdit":false,
+                    "baseUrl":"https://api.fireworks.ai/inference/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"FIREWORKS_API_KEY"}},
+                },
+                {
+                    "id":"gemini", "name":"Gemini", "canEdit":false,
+                    "baseUrl":"https://generativelanguage.googleapis.com/v1beta",
+                    "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}},
                 },
                 {
                     "id":"openai", "name":"OpenAI", "canEdit":false,

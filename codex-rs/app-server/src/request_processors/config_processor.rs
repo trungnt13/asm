@@ -245,11 +245,7 @@ impl ConfigRequestProcessor {
             .model_provider_config_write(params)
             .await
             .map_err(map_error);
-        let response = self.handle_config_mutation_result(result).await?;
-        self.model_catalog
-            .invalidate_if_current_provider(&response.provider.id)
-            .await;
-        Ok(response)
+        self.handle_config_mutation_result(result).await
     }
 
     pub(crate) fn model_provider_default_set(
@@ -264,9 +260,6 @@ impl ConfigRequestProcessor {
                 .await
                 .map_err(map_error);
             let response = self.handle_config_mutation_result(result).await?;
-            if response.status == codex_app_server_protocol::WriteStatus::Ok {
-                self.model_catalog.invalidate().await;
-            }
             Ok(ClientResponsePayload::ModelProviderDefaultSet(response))
         })
     }
@@ -286,6 +279,7 @@ impl ConfigRequestProcessor {
     pub(crate) async fn handle_config_mutation(&self) {
         self.thread_manager.plugins_manager().clear_cache();
         self.thread_manager.skills_service().clear_cache();
+        self.model_catalog.invalidate().await;
     }
 
     async fn handle_config_mutation_result<T>(
