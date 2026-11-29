@@ -1,8 +1,9 @@
 import { readFile, realpath, mkdir } from "node:fs/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { register } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 
 const minSdkMinor = 5;
@@ -119,6 +120,14 @@ async function toolDefinitions(activeTurn) {
   return customTools;
 }
 
+const incompatibleResolutionErrors = new Set([
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "ERR_INVALID_PACKAGE_CONFIG",
+  "ERR_INVALID_PACKAGE_TARGET",
+  "ERR_INVALID_MODULE_SPECIFIER",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+]);
+
 function isSupportedSdkVersion(version) {
   if (typeof version !== "string") return false;
   const match = /^1\.(\d+)\.(\d+)$/.exec(version);
@@ -128,28 +137,20 @@ function isSupportedSdkVersion(version) {
   return minor > minSdkMinor || (minor === minSdkMinor && patch >= minSdkPatch);
 }
 
-function resolveExportTarget(target) {
-  if (typeof target === "string") return target;
-  if (target && typeof target === "object" && !Array.isArray(target)) {
-    for (const key of ["import", "node", "default"]) {
-      const resolved = resolveExportTarget(target[key]);
-      if (resolved) return resolved;
-    }
+function resolveSdkModuleUrl(realSdkRoot) {
+  const hook =
+    "let parentURL;" +
+    "export function initialize(data) { parentURL = data.parentURL; }" +
+    'export function resolve(specifier, context, nextResolve) { return specifier === "asm:cursor-sdk" ? nextResolve("@cursor/sdk", { ...context, parentURL }) : nextResolve(specifier, context); }';
+  register("data:text/javascript," + encodeURIComponent(hook), import.meta.url, {
+    data: { parentURL: pathToFileURL(join(realSdkRoot, "package.json")).href },
+  });
+  try {
+    return import.meta.resolve("asm:cursor-sdk");
+  } catch (error) {
+    if (incompatibleResolutionErrors.has(error?.code)) throw new Rejection("sdk_version");
+    throw error;
   }
-  return null;
-}
-
-function resolveSdkEntryRelativePath(metadata) {
-  const rootExport =
-    metadata.exports && typeof metadata.exports === "object" && !Array.isArray(metadata.exports) && "." in metadata.exports
-      ? metadata.exports["."]
-      : metadata.exports;
-  return (
-    resolveExportTarget(rootExport) ??
-    (typeof metadata.module === "string" ? metadata.module : null) ??
-    (typeof metadata.main === "string" ? metadata.main : null) ??
-    "./dist/esm/index.js"
-  );
 }
 
 function isPathWithinDirectory(root, target) {
@@ -167,12 +168,10 @@ async function init(frame) {
     if (!metadata || typeof metadata !== "object" || metadata.name !== "@cursor/sdk" || !isSupportedSdkVersion(metadata.version)) {
       throw new Rejection("sdk_version");
     }
-    const entryRelative = resolveSdkEntryRelativePath(metadata);
-    if (!entryRelative || isAbsolute(entryRelative)) throw new Rejection("sdk_version");
-    const realPackageDir = await realpath(packageDir);
-    const candidatePath = resolve(realPackageDir, entryRelative);
-    if (!isPathWithinDirectory(realPackageDir, candidatePath)) throw new Rejection("sdk_version");
-    const entryPath = await realpath(candidatePath);
+    const [realSdkRoot, realPackageDir] = await Promise.all([realpath(sdkRoot), realpath(packageDir)]);
+    const resolvedUrl = resolveSdkModuleUrl(realSdkRoot);
+    if (!resolvedUrl.startsWith("file:")) throw new Rejection("sdk_version");
+    const entryPath = await realpath(fileURLToPath(resolvedUrl));
     if (!isPathWithinDirectory(realPackageDir, entryPath)) throw new Rejection("sdk_version");
     sdk = await import(pathToFileURL(entryPath).href);
     if (
