@@ -14,6 +14,7 @@ use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::NativeRuntime;
 use tokio::sync::Mutex;
 
@@ -196,7 +197,17 @@ impl ModelCatalog {
         });
         let models = catalog
             .into_iter()
-            .map(|entry| Arc::unwrap_or_clone(entry.model))
+            .map(|entry| {
+                let mut model = Arc::unwrap_or_clone(entry.model);
+                if let Some(visible) = route_config.model_picker_visibility.get(&model.slug) {
+                    model.visibility = if *visible {
+                        ModelVisibility::List
+                    } else {
+                        ModelVisibility::Hide
+                    };
+                }
+                model
+            })
             .collect();
         let mut presets = models_manager.build_available_models(models);
         if config.model_provider.wire_api != WireApi::Responses {

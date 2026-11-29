@@ -1204,6 +1204,7 @@ pub struct Config {
     pub model_catalog: Option<ModelsResponse>,
 
     pub load_external_models_json: bool,
+    pub model_picker_visibility: HashMap<String, bool>,
 
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
     pub model_verbosity: Option<Verbosity>,
@@ -5196,6 +5197,7 @@ impl Config {
             model_reasoning_summary: cfg.model_reasoning_summary,
             model_catalog,
             load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
+            model_picker_visibility: cfg.model_picker_visibility,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),
             native_runtimes: cfg.native_runtimes,
             handoff: cfg.handoff,
