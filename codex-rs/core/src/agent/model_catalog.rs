@@ -3,6 +3,7 @@
 use super::child_config::MAX_SPAWN_AGENT_MODEL_OVERRIDES;
 use super::child_config::model_supports_multi_agent_backend;
 use crate::config::Config;
+use crate::config::SubagentModelRoute;
 use codex_models_manager::bundled_model;
 use codex_models_manager::manager::ModelsManager;
 use codex_protocol::openai_models::ModelInfo;
@@ -50,10 +51,11 @@ pub(crate) const CONTEXT_WINDOW_SCOPE: &str = "Context windows in tokens, before
 
 pub(crate) fn turn_model_catalog(
     manager: &dyn ModelsManager,
-    active_models: Vec<ModelInfo>,
+    mut active_models: Vec<ModelInfo>,
     config: &Config,
     version: MultiAgentVersion,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
+    active_models.retain(|info| config.resolve_subagent_model_route(&info.slug).is_ok());
     if !version.uses_v2_runtime()
         || !config.include_model_catalog_in_spawn_agent_list
         || !config.multi_agent_v2.expose_spawn_agent_model_overrides
@@ -108,44 +110,40 @@ fn resolved_context_window_label(
 ) -> String {
     let external = &config.external_models;
     let model = external.canonical_model(id).unwrap_or(id);
-    match NativeRuntime::for_model(model) {
-        Some((NativeRuntime::ClaudeCode, _)) => config
-            .subagent_model_context_windows
-            .get(model)
-            .map_or_else(
-                || "Context: runtime-managed.".to_string(),
-                |tokens| format!("Claude auto-compaction setting: {tokens}."),
-            ),
-        Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
-        None => {
+    match config.resolve_subagent_model_route(model) {
+        Ok(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
+            Some((NativeRuntime::ClaudeCode, _)) => config
+                .subagent_model_context_windows
+                .get(model)
+                .map_or_else(
+                    || "Context: runtime-managed.".to_string(),
+                    |tokens| format!("Claude auto-compaction setting: {tokens}."),
+                ),
+            Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
+            None => "Context: unknown.".to_string(),
+        },
+        Ok(SubagentModelRoute::Provider(provider_id)) => {
             let active_window = active_windows.get(model).copied().flatten();
-            let tokens = if let Some(provider_id) = external.provider_for_model(model) {
-                config
-                    .resolve_catalog_model_provider(provider_id)
-                    .ok()
-                    .and_then(|provider| {
-                        if provider_id == config.model_provider_id || config.model_catalog.is_some()
-                        {
-                            active_window
-                        } else if provider.model_catalog_url.is_none() {
-                            bundled_model(model).and_then(|metadata| {
-                                metadata.usable_context_window_with_override(configured_window(
-                                    config, model,
-                                ))
-                            })
-                        } else {
-                            None
-                        }
-                    })
-            } else if config.has_bound_model_catalog(&config.model_provider_id) {
-                None
-            } else {
+            let tokens = if provider_id == config.model_provider_id
+                || config.model_catalog.is_some()
+                || config.subagent_base_provider_id() == Some(provider_id)
+            {
                 active_window
+            } else if config
+                .resolve_catalog_model_provider(provider_id)
+                .is_ok_and(|provider| provider.model_catalog_url.is_none())
+            {
+                bundled_model(model).and_then(|metadata| {
+                    metadata.usable_context_window_with_override(configured_window(config, model))
+                })
+            } else {
+                None
             };
             tokens.filter(|tokens| *tokens > 0).map_or_else(
                 || "Context: unknown.".to_string(),
                 |tokens| format!("Context: {tokens}."),
             )
         }
+        Err(_) => "Context: unknown.".to_string(),
     }
 }

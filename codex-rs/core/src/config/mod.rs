@@ -198,6 +198,7 @@ use toml_edit::DocumentMut;
 mod auth_keyring;
 pub mod edit;
 mod external_model_provider;
+pub(crate) use external_model_provider::SubagentModelRoute;
 mod guardian_policy;
 mod managed_features;
 mod metrics;

@@ -1612,6 +1612,44 @@ impl Session {
         if let Some(discovery) = skill_discovery {
             turn_context.extension_data.insert(discovery);
         }
+        if let Some(base_id) = turn_context.config.subagent_base_provider_id()
+            && let Some(base_provider) = turn_context.config.model_providers.get(base_id)
+            && let Some(runtime) = self.services.local_agent_runtime.upgrade()
+        {
+            let base_manager = runtime
+                .subagent_base_models_manager(&turn_context.config, base_provider, self)
+                .await;
+            let mut active_models = self
+                .services
+                .models_manager
+                .try_get_remote_models()
+                .unwrap_or_default();
+            let base_models = base_manager
+                .raw_model_catalog(
+                    RefreshStrategy::Offline,
+                    turn_context
+                        .config
+                        .http_client_factory_for_provider(base_provider),
+                )
+                .await
+                .models;
+            for model in base_models {
+                if !active_models
+                    .iter()
+                    .any(|existing| existing.slug == model.slug)
+                {
+                    active_models.push(model);
+                }
+            }
+            let (available_models, subagent_context_windows) = turn_model_catalog(
+                base_manager.as_ref(),
+                active_models,
+                &turn_context.config,
+                multi_agent_version,
+            );
+            turn_context.available_models = available_models;
+            turn_context.subagent_context_windows = subagent_context_windows;
+        }
         turn_context.overridden_direct_only_tool_namespaces =
             overridden_direct_only_tool_namespaces;
         turn_context.code_mode_available = self.services.code_mode_service.is_available();

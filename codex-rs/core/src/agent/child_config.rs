@@ -114,7 +114,7 @@ pub(crate) async fn prepare_agent_spawn_config(
         config.model = Some(model.to_owned());
     }
     config
-        .apply_external_model_provider()
+        .apply_subagent_model_provider()
         .map_err(|err| err.to_string())?;
     config
         .validate_external_subagent_model()
@@ -157,7 +157,7 @@ pub(crate) async fn prepare_agent_spawn_config(
         && config.model_provider.model_catalog_url.is_none();
     if !native_model
         && !catalog_bound_model
-        && (selected_by_request || changed_by_role && bound_model)
+        && (selected_by_request || changed_by_role && (bound_model || changed_provider))
     {
         let refresh_strategy = if changed_provider {
             RefreshStrategy::InMemory
@@ -180,7 +180,8 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     if !has_requested_reasoning_effort
         && role_reasoning_effort.is_none()
-        && (selected_by_request || changed_by_role && (native_model || bound_model))
+        && (selected_by_request
+            || changed_by_role && (native_model || bound_model || changed_provider))
     {
         config.model_reasoning_effort =
             if native_model && model_info.origin == ModelOrigin::Synthetic {

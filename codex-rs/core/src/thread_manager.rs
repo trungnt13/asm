@@ -2237,6 +2237,27 @@ impl ThreadManagerState {
         .await
     }
 
+    pub(crate) async fn subagent_base_models_manager(
+        &self,
+        config: &Config,
+        base_provider: &ModelProviderInfo,
+        session: &Session,
+    ) -> SharedModelsManager {
+        let provider_auth = self.thread_provider_auth(
+            config,
+            &session.services.auth_manager,
+            &session.services.runtime_auth,
+        );
+        let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
+        self.model_catalog.for_thread(
+            config,
+            base_provider,
+            provider_auth,
+            same_owner,
+            &session.originator().await,
+        )
+    }
+
     async fn models_for_thread(
         &self,
         config: &Config,
