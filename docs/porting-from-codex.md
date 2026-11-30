@@ -274,6 +274,8 @@ ASM does not support AWS signing for exec-server or the Direct remote transport 
 
 ### Catalog-bound model providers
 
+See [model-providers.md](model-providers.md) for the model provider, catalog, routing, and picker resolution overview with full `config.toml` examples.
+
 - With `load_external_models_json = true`, supplement custom `model_catalog_json` with bundled entries. Exact IDs already in the custom JSON retain their metadata. With `false`, omit bundled entries from discovery, not routing.
 - User `[external_models."<canonical model ID>"]` tables accept only `model_provider` and `alias`. Omitted fields inherit existing bundled route values. A routing table does not create a catalog row or change its metadata. Allow definitions in user config and user profiles only, not project config or session overrides.
 - For a custom local catalog, use `model_catalog_json` with complete entries to add models or replace metadata. When using `model_catalog_url`, the provider catalog owns discovery, metadata, and admission.
