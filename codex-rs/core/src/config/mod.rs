@@ -4495,8 +4495,8 @@ impl Config {
                 .entry(id.to_owned())
                 .or_insert_with(|| provider.clone());
         }
-        for (slug, route) in &cfg.external_models {
-            if let Some(provider_id) = route.model_provider.as_deref()
+        for slug in cfg.external_models.keys() {
+            if let Some(provider_id) = external_models.provider_for_model(slug)
                 && provider_id != GEMINI_PROVIDER_ID
                 && model_providers
                     .get(provider_id)

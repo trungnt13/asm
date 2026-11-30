@@ -132,6 +132,7 @@ impl ThreadModelCatalog {
     pub(super) fn for_thread(
         &self,
         config: &Config,
+        provider: &ModelProviderInfo,
         auth: ProviderAuthContext,
         same_owner: bool,
         originator: &str,
@@ -139,15 +140,16 @@ impl ThreadModelCatalog {
         let models = config.model_catalog.as_ref().or_else(|| {
             self.catalog
                 .as_ref()
-                .filter(|_| self.matches_catalog_provider(&config.model_provider))
+                .filter(|_| self.matches_catalog_provider(provider))
         });
-        let manager = self.for_config(config, models, auth, same_owner);
+        let manager = self.for_config(config, provider, models, auth, same_owner);
         manager.for_originator(originator).unwrap_or(manager)
     }
 
     pub(super) fn for_config(
         &self,
         config: &Config,
+        provider: &ModelProviderInfo,
         models: Option<&ModelsResponse>,
         auth: ProviderAuthContext,
         same_owner: bool,
@@ -156,7 +158,7 @@ impl ThreadModelCatalog {
             config.features.enabled(Feature::ApiKeyModelDiscovery);
         if same_owner
             && self.runtime_mode == auth.runtime_auth.as_ref().map(|(_, mode)| *mode)
-            && self.matches_catalog_provider(&config.model_provider)
+            && self.matches_catalog_provider(provider)
             && self.catalog.as_ref() == models
             && self.api_key_model_discovery_default == api_key_model_discovery_default
             && self.load_external_models_json == config.load_external_models_json
@@ -165,25 +167,13 @@ impl ThreadModelCatalog {
             return Arc::clone(&self.manager);
         }
         let manager = self.factory.build(
-            auth.model_provider(config.model_provider.clone()),
+            auth.model_provider(provider.clone()),
             models.cloned(),
             api_key_model_discovery_default,
         );
         manager.set_load_external_models_json(config.load_external_models_json);
         manager.set_external_models(Arc::clone(&config.external_models));
         manager
-    }
-
-    pub(super) fn matches_startup_catalog(&self, config: &Config) -> bool {
-        let provider = config
-            .pre_route_model_provider
-            .as_ref()
-            .unwrap_or(&config.model_provider);
-        self.matches_catalog_provider(provider)
-            && config
-                .model_catalog
-                .as_ref()
-                .is_none_or(|catalog| self.catalog.as_ref() == Some(catalog))
     }
 
     fn matches_catalog_provider(&self, provider: &ModelProviderInfo) -> bool {

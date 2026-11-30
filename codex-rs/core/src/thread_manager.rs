@@ -1218,7 +1218,6 @@ impl ThreadManager {
             &options.initial_history,
             &source,
         )?;
-        self.state.check_external_alias_collision(&config).await?;
         let originator = self
             .state
             .effective_originator(
@@ -1236,9 +1235,9 @@ impl ThreadManager {
                 &config,
                 &self.catalog_auth_context(&config),
                 &originator,
-                &source,
+                source.is_non_root_agent(),
             )
-            .await;
+            .await?;
         let (_, info) = Session::resolve_startup_model(
             manager.as_ref(),
             &config,
@@ -2199,35 +2198,6 @@ impl ThreadManager {
 }
 
 impl ThreadManagerState {
-    async fn check_external_alias_collision(&self, config: &Config) -> CodexResult<()> {
-        let Some(alias) = config
-            .model
-            .as_deref()
-            .and_then(|model| config.external_models.model_alias(model))
-        else {
-            return Ok(());
-        };
-        if !self.model_catalog.matches_startup_catalog(config) {
-            return Ok(());
-        }
-        // Preserve any already-loaded snapshot while initializing cold startup catalogs.
-        self.model_catalog
-            .manager
-            .ensure_initialized(config.http_client_factory())
-            .await;
-        if self
-            .model_catalog
-            .manager
-            .catalog_contains_model(alias)
-            .await
-        {
-            return Err(CodexErr::InvalidRequest(format!(
-                "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-            )));
-        }
-        Ok(())
-    }
-
     pub(crate) fn models_manager_for_config(&self, config: &Config) -> SharedModelsManager {
         let credentials = Arc::clone(&self.auth_manager);
         let runtime = crate::runtime_auth::runtime_for_config(
@@ -2238,6 +2208,7 @@ impl ThreadManagerState {
         );
         self.model_catalog.for_config(
             config,
+            &config.model_provider,
             config.model_catalog.as_ref(),
             ProviderAuthContext {
                 credentials,
@@ -2247,20 +2218,64 @@ impl ThreadManagerState {
         )
     }
 
+    pub(crate) async fn models_for_child_config(
+        &self,
+        config: &Config,
+        parent: &Session,
+    ) -> CodexResult<SharedModelsManager> {
+        let provider_auth = self.thread_provider_auth(
+            config,
+            &parent.services.auth_manager,
+            &parent.services.runtime_auth,
+        );
+        self.models_for_thread(
+            config,
+            &provider_auth,
+            &parent.originator().await,
+            /*initialize*/ true,
+        )
+        .await
+    }
+
     async fn models_for_thread(
         &self,
         config: &Config,
         provider_auth: &ProviderAuthContext,
         originator: &str,
-        session_source: &SessionSource,
-    ) -> SharedModelsManager {
+        initialize: bool,
+    ) -> CodexResult<SharedModelsManager> {
+        let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
+        if let Some(provider) = &config.pre_route_model_provider
+            && let Some(alias) = config
+                .model
+                .as_deref()
+                .and_then(|model| config.external_models.model_alias(model))
+        {
+            // Routing may have changed providers before the selector met its original catalog.
+            let source = self.model_catalog.for_thread(
+                config,
+                provider,
+                provider_auth.clone(),
+                same_owner,
+                originator,
+            );
+            source
+                .ensure_initialized(config.http_client_factory_for_provider(provider))
+                .await;
+            if source.catalog_contains_model(alias).await {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+                )));
+            }
+        }
         let manager = self.model_catalog.for_thread(
             config,
+            &config.model_provider,
             provider_auth.clone(),
-            Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager),
+            same_owner,
             originator,
         );
-        if session_source.is_non_root_agent()
+        if initialize
             && !config
                 .model
                 .as_deref()
@@ -2272,7 +2287,7 @@ impl ThreadManagerState {
                 .ensure_initialized(config.http_client_factory())
                 .await;
         }
-        manager
+        Ok(manager)
     }
 
     fn thread_provider_auth(
@@ -3051,7 +3066,6 @@ impl ThreadManagerState {
             &initial_history,
             &session_source,
         )?;
-        self.check_external_alias_collision(&config).await?;
         if matches!(
             &session_source,
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
@@ -3350,10 +3364,7 @@ impl ThreadManagerState {
         let models_manager = tokio::select! {
             biased;
             _ = agent_control.runtime().shutdown.cancelled() => {
-                if let Some(startup_guard) = startup_guard {
-                    startup_guard.cleanup().await;
-                }
-                return Err(CodexErr::TurnAborted);
+                Err(CodexErr::TurnAborted)
             }
             manager = async {
                 let provider_auth = self.thread_provider_auth(&config, &auth_manager, &runtime_auth);
@@ -3386,17 +3397,26 @@ impl ThreadManagerState {
                     ));
                 }
                 if let Some(inference) = inherited_guardian {
-                    Arc::clone(&inference.0.models_manager)
+                    Ok(Arc::clone(&inference.0.models_manager))
                 } else {
                     self.models_for_thread(
                         &config,
                         &provider_auth,
                         &startup_context.originator,
-                        &session_source,
+                        session_source.is_non_root_agent(),
                     )
                     .await
                 }
             } => manager,
+        };
+        let models_manager = match models_manager {
+            Ok(manager) => manager,
+            Err(error) => {
+                if let Some(startup_guard) = startup_guard {
+                    startup_guard.cleanup().await;
+                }
+                return Err(error);
+            }
         };
         let registered = Arc::new(AtomicBool::new(false));
         thread_extension_init.insert(ThreadRegistrationReceipt(Arc::clone(&registered)));

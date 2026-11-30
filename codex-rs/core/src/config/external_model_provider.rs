@@ -1,23 +1,31 @@
 use super::Config;
 use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use std::io;
 
 impl Config {
+    /// OpenAI keeps a global catalog even when a model binds to it.
+    pub fn has_bound_model_catalog(&self, provider: &str) -> bool {
+        provider != OPENAI_PROVIDER_ID
+            && (catalog_model_provider_defaults().contains_key(provider)
+                || self.external_models.provider_has_model_bindings(provider))
+    }
+
     /// An implicit model selection must stay on the provider already selected for the thread.
     pub fn allows_implicit_model(&self, model: &str) -> bool {
-        let canonical = self.external_models.canonical_model(model).unwrap_or(model);
-        !crate::external_runtime::is_native_model(canonical)
+        !crate::external_runtime::is_native_model(model)
             && self
                 .external_models
-                .provider_for_model(canonical)
+                .provider_for_model(model)
                 .is_none_or(|provider| provider == self.model_provider_id)
     }
 
     pub(crate) fn validate_external_subagent_model(&self) -> io::Result<()> {
         let provider = self.model_provider_id.as_str();
-        if self.external_models.provider_has_model_bindings(provider)
+        if self.has_bound_model_catalog(provider)
             && !self.model.as_deref().is_some_and(|model| {
                 crate::external_runtime::is_native_model(model)
                     || self.external_models.provider_for_model(model) == Some(provider)
@@ -112,6 +120,11 @@ impl Config {
         if provider_id == GEMINI_PROVIDER_ID && provider.wire_api != WireApi::GeminiInteractions {
             return Err(io::Error::other(format!(
                 "Model provider `{provider_id}` must use `wire_api = \"gemini_interactions\"` for this model"
+            )));
+        }
+        if provider_id != GEMINI_PROVIDER_ID && provider.wire_api == WireApi::GeminiInteractions {
+            return Err(io::Error::other(format!(
+                "Gemini Interactions model routes must use `model_provider = \"{GEMINI_PROVIDER_ID}\"`"
             )));
         }
         Ok(provider)

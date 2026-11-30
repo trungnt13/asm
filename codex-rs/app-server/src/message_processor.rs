@@ -372,11 +372,22 @@ impl MessageProcessor {
         let sample_responses = Arc::new(crate::thread_sample::SampleResponseRegistry::default());
         let thread_manager = Arc::new_cyclic(|thread_manager| {
             queue_service = queue_store.map(|queue| {
-                Arc::new(QueuedItemService::new(
-                    queue,
-                    thread_manager.clone(),
-                    Arc::clone(&extension_event_sink),
-                ))
+                let config_manager = config_manager.clone();
+                Arc::new(
+                    QueuedItemService::new(
+                        queue,
+                        thread_manager.clone(),
+                        Arc::clone(&extension_event_sink),
+                    )
+                    .with_automatic_dispatch_check(move |thread| {
+                        let config_manager = config_manager.clone();
+                        Box::pin(async move {
+                            config_manager
+                                .check_thread_model_provider_for_input(thread)
+                                .await
+                        })
+                    }),
+                )
             });
             let startup = codex_core::build_startup_models(
                 config.as_ref(),

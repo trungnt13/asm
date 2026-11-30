@@ -495,18 +495,66 @@ impl ConfigManager {
         &self,
         thread: &CodexThread,
     ) -> std::io::Result<()> {
+        self.check_thread_model_provider_for_selection(thread, /*requested_model*/ None)
+            .await
+    }
+
+    #[instrument(level = "trace", skip_all)]
+    pub(crate) async fn check_thread_model_provider_for_selection(
+        &self,
+        thread: &CodexThread,
+        requested_model: Option<&str>,
+    ) -> std::io::Result<()> {
         let requirements = self.load_managed_provider_requirements().await?;
         let (current, model) = thread.config_and_model().await;
         Self::validate_thread_model_provider(&current, requirements)?;
         let model = model.as_str();
-        let provider = &current.model_provider_id;
-        if !is_native_runtime_model(model)
-            && current.external_models.provider_for_model(model).is_none()
-        {
+        let provider = current.model_provider_id.as_str();
+        let requested = requested_model.map(|selector| {
+            let canonical = current
+                .external_models
+                .canonical_model(selector)
+                .unwrap_or(selector);
+            (selector, canonical)
+        });
+        let has_selected_routes = |routes: &ExternalModels| {
+            [Some(model), requested.map(|(_, canonical)| canonical)]
+                .into_iter()
+                .flatten()
+                .any(|model| {
+                    is_native_runtime_model(model) || routes.provider_for_model(model).is_some()
+                })
+        };
+        let validate_routes = |routes: &ExternalModels| -> std::io::Result<()> {
+            validate_saved_model_provider(routes, model, provider)?;
+            if let Some((selector, retained_model)) = requested {
+                let latest_model = routes.canonical_model(selector).unwrap_or(selector);
+                if latest_model != retained_model {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "Requested model `{selector}` resolves to `{retained_model}` in this thread but now resolves to `{latest_model}`. Use a canonical model ID or start a new thread."
+                        ),
+                    ));
+                }
+                if let Some(bound_provider) = routes.provider_for_model(latest_model)
+                    && bound_provider != provider
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "Requested model `{latest_model}` uses provider `{provider}` in this thread but is now bound to `{bound_provider}`. Restore its provider binding or start a new thread."
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        if !has_selected_routes(&current.external_models) {
             // Check user route edits without reloading unrelated system/project defaults.
             let latest_routes = self.load_user_external_models(&current).await?;
-            validate_saved_model_provider(&latest_routes, model, provider)?;
-            if latest_routes.provider_for_model(model).is_none() {
+            validate_routes(&latest_routes)?;
+            if !has_selected_routes(&latest_routes) {
                 return Ok(());
             }
         }
@@ -517,11 +565,11 @@ impl ConfigManager {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 ModelProviderError::ModelProviderNotConfigured {
-                    model_provider: provider.clone(),
+                    model_provider: provider.to_owned(),
                 },
             ));
         }
-        validate_saved_model_provider(&configured.external_models, model, provider)
+        validate_routes(&configured.external_models)
     }
 
     async fn load_user_external_models(&self, current: &Config) -> std::io::Result<ExternalModels> {

@@ -732,7 +732,7 @@ impl ThreadRequestProcessor {
             .await
             .map_err(|_| invalid_request("thread/sample requires a loaded source"))?;
         self.config_manager
-            .check_thread_model_provider_for_input(&parent)
+            .check_thread_model_provider_for_selection(&parent, params.model.as_deref())
             .await
             .map_err(|error| config_load_error(&error))?;
         generate_sample(

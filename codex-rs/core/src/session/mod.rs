@@ -828,11 +828,14 @@ impl Session {
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
         }
-        let canonical = config
-            .external_models
-            .canonical_model(&model)
-            .unwrap_or(&model);
-        if let Some(provider_id) = config.external_models.provider_for_model(canonical) {
+        // The catalog returns canonical IDs, not user selectors. Do not reinterpret a
+        // catalog-selected ID as an alias when the provider adds that ID remotely.
+        if config.external_models.canonical_model(&model).is_some() {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Model selector `{model}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+            )));
+        }
+        if let Some(provider_id) = config.external_models.provider_for_model(&model) {
             if config.model_provider_id != provider_id {
                 return Err(CodexErr::InvalidRequest(format!(
                     "Model `{model}` requires provider `{provider_id}`; select the model explicitly to use that provider."
@@ -840,12 +843,19 @@ impl Session {
             }
             config.resolve_catalog_model_provider(provider_id)?;
         }
-        if let Some(alias) = config.external_models.model_alias(canonical)
-            && models_manager.catalog_contains_model(alias).await
-        {
-            return Err(CodexErr::InvalidRequest(format!(
-                "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-            )));
+        if let Some(alias) = config.external_models.model_alias(&model) {
+            // Native models skip ordinary discovery, but their aliases still share
+            // the active catalog's selector namespace.
+            if uses_native_runtime {
+                models_manager
+                    .ensure_initialized(config.http_client_factory())
+                    .await;
+            }
+            if models_manager.catalog_contains_model(alias).await {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+                )));
+            }
         }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())
@@ -2611,6 +2621,7 @@ impl Session {
         updates: SessionSettingsUpdate,
         should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
+        self.check_settings_model_selector(&updates).await?;
         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
         let windows_sandbox_changed;
         let (
@@ -2754,6 +2765,7 @@ impl Session {
         &self,
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<ThreadConfigSnapshot> {
+        self.check_settings_model_selector(updates).await?;
         let configuration = {
             let state = self.state.lock().await;
             self.apply_session_settings(&state.session_configuration, updates)?
@@ -2761,6 +2773,30 @@ impl Session {
         Ok(self
             .effective_thread_config_snapshot(&configuration, configuration.environments.clone())
             .await)
+    }
+
+    async fn check_settings_model_selector(
+        &self,
+        updates: &SessionSettingsUpdate,
+    ) -> ConstraintResult<()> {
+        if let Some(model) = updates.step_settings.requested_model() {
+            let external_models = Arc::clone(
+                &self
+                    .state
+                    .lock()
+                    .await
+                    .session_configuration
+                    .original_config_do_not_use
+                    .external_models,
+            );
+            step_settings::check_model_alias_collision(
+                model,
+                &external_models,
+                self.services.models_manager.as_ref(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn selected_model_info(&self) -> Arc<ModelInfo> {

@@ -9,7 +9,6 @@ use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
-use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -200,15 +199,10 @@ impl ModelCatalog {
                 ),
             ));
         }
-        let has_bound_catalog = |id: &str| {
-            id != OPENAI_PROVIDER_ID
-                && (catalog_model_provider_defaults().contains_key(id)
-                    || external_models.provider_has_model_bindings(id))
-        };
-        let active_has_bound_catalog = has_bound_catalog(&config.model_provider_id);
+        let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
-        let bound_scope = provider_scope.filter(|id| has_bound_catalog(id));
+        let bound_scope = provider_scope.filter(|id| config.has_bound_model_catalog(id));
         catalog.retain(|entry| {
             let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
