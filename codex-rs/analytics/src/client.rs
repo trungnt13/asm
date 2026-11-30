@@ -582,7 +582,7 @@ impl AnalyticsEventsClient {
         self.consent_enabled
     }
 
-    pub fn is_enabled(&self) -> bool {
+    pub fn has_event_destination(&self) -> bool {
         #[cfg(any(feature = "analytics-export", debug_assertions))]
         {
             self.queue.is_some()
@@ -604,7 +604,7 @@ macro_rules! analytics_methods {
                 pub fn $name(&$self $(, $arg: $ty)*) {
                     #[cfg(any(feature = "analytics-export", debug_assertions))]
                     {
-                        if !$self.is_enabled() {
+                        if !$self.has_event_destination() {
                             return;
                         }
                         $body

@@ -632,7 +632,7 @@ async fn thread_analytics_opt_out_overrides_shared_client() {
                     .session_extension_data
                     .get::<AnalyticsEventsClient>()
                     .expect("analytics client in session store")
-                    .is_enabled(),
+                    .has_event_destination(),
                 enabled,
             );
             let thread_id = started.thread_id.to_string();

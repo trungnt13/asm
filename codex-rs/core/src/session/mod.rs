@@ -3182,7 +3182,10 @@ impl Session {
             &turn_context.session_source,
             SessionSource::SubAgent(SubAgentSource::Other(name))
                 if name == crate::guardian::GUARDIAN_REVIEWER_NAME
-        ) && self.services.analytics_events_client.is_enabled()
+        ) && self
+            .services
+            .analytics_events_client
+            .has_event_destination()
             && turn_context.parent_thread_id.is_some()
             && self
                 .state
