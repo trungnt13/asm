@@ -9,6 +9,7 @@ use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -186,12 +187,11 @@ impl ModelCatalog {
         let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
-        if let Some(entry) = catalog.iter().find(|entry| {
-            config
-                .external_models
-                .canonical_model(&entry.slug)
-                .is_some()
-        }) {
+        let external_models = &config.external_models;
+        if let Some(entry) = catalog
+            .iter()
+            .find(|entry| external_models.canonical_model(&entry.slug).is_some())
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
@@ -200,18 +200,21 @@ impl ModelCatalog {
                 ),
             ));
         }
-        let active_has_bindings =
-            route_config.external_models.provider_has_model_bindings(&config.model_provider_id);
+        let has_bound_catalog = |id: &str| {
+            id != OPENAI_PROVIDER_ID
+                && (catalog_model_provider_defaults().contains_key(id)
+                    || external_models.provider_has_model_bindings(id))
+        };
+        let active_has_bound_catalog = has_bound_catalog(&config.model_provider_id);
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
-        let bound_scope =
-            provider_scope.filter(|id| route_config.external_models.provider_has_model_bindings(id));
+        let bound_scope = provider_scope.filter(|id| has_bound_catalog(id));
         catalog.retain(|entry| {
-            let model = route_config.external_models.canonical_model(&entry.slug).unwrap_or(&entry.slug);
+            let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
                 return bound_scope.is_none();
             }
-            let provider = if let Some(id) = route_config.external_models.provider_for_model(model) {
+            let provider = if let Some(id) = external_models.provider_for_model(model) {
                 if bound_scope.is_some_and(|scope| scope != id) {
                     return false;
                 }
@@ -221,7 +224,7 @@ impl ModelCatalog {
                 provider
             } else {
                 // A generic bundled fallback is not a catalog for a bound third-party provider.
-                if active_has_bindings && entry.origin == ModelOrigin::Bundled {
+                if active_has_bound_catalog && entry.origin == ModelOrigin::Bundled {
                     return false;
                 }
                 &config.model_provider

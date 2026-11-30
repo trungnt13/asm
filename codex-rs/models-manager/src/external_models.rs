@@ -105,6 +105,16 @@ impl ExternalModels {
             .any(|route| route.model_provider.as_deref() == Some(provider))
     }
 
+    pub fn default_bundled_provider_model(&self, provider: &str) -> Option<&'static str> {
+        models()
+            .filter(|model| {
+                self.provider_for_model(&model.slug) == Some(provider)
+                    && model.visibility == codex_protocol::openai_models::ModelVisibility::List
+            })
+            .min_by_key(|model| model.priority)
+            .map(|model| model.slug.as_str())
+    }
+
     pub fn model_alias(&self, model: &str) -> Option<&str> {
         self.routes.get(model)?.alias.as_deref()
     }
@@ -163,19 +173,6 @@ static DEFAULT_EXTERNAL_MODELS: LazyLock<ExternalModels> = LazyLock::new(Externa
 
 pub fn provider_for_model(model: &str) -> Option<&'static str> {
     DEFAULT_EXTERNAL_MODELS.provider_for_model(model)
-}
-
-/// Selects the best-ranked picker-visible bundled model bound to the provider.
-pub fn default_bundled_provider_model(provider: &str) -> Option<&'static str> {
-    CATALOG
-        .models
-        .iter()
-        .filter(|entry| {
-            entry.model_provider.as_deref() == Some(provider)
-                && entry.model.visibility == codex_protocol::openai_models::ModelVisibility::List
-        })
-        .min_by_key(|entry| entry.model.priority)
-        .map(|entry| entry.model.slug.as_str())
 }
 
 pub fn provider_has_model_bindings(provider: &str) -> bool {

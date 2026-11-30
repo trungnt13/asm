@@ -248,6 +248,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -782,10 +783,13 @@ impl Session {
         } else if config.model.is_none()
             && config.model_catalog.is_none()
             && config.model_provider.model_catalog_url.is_none()
-            && let Some(model) =
-                codex_models_manager::default_bundled_provider_model(&config.model_provider_id)
+            && catalog_model_provider_defaults().contains_key(config.model_provider_id.as_str())
         {
-            model.to_owned()
+            config
+                .external_models
+                .default_bundled_provider_model(&config.model_provider_id)
+                .unwrap_or_default()
+                .to_owned()
         } else {
             models_manager
                 .get_default_model(
@@ -815,8 +819,11 @@ impl Session {
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
         }
-        let canonical = codex_models_manager::canonical_model(&model).unwrap_or(&model);
-        if let Some(provider_id) = codex_models_manager::provider_for_model(canonical) {
+        let canonical = config
+            .external_models
+            .canonical_model(&model)
+            .unwrap_or(&model);
+        if let Some(provider_id) = config.external_models.provider_for_model(canonical) {
             if config.model_provider_id != provider_id {
                 return Err(CodexErr::InvalidRequest(format!(
                     "Model `{model}` requires provider `{provider_id}`; select the model explicitly to use that provider."
