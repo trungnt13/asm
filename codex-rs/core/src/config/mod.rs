@@ -744,6 +744,8 @@ pub struct Config {
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
+    // Keep the configured default separate from the provider assigned to a thread.
+    base_model_provider_id: String,
 
     /// Info needed to make an API request to the model.
     pub model_provider: ModelProviderInfo,
@@ -4512,10 +4514,12 @@ impl Config {
             }
         }
 
+        let base_model_provider_id = cfg
+            .model_provider
+            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
-            .or(cfg.model_provider)
-            .unwrap_or_else(|| "openai".to_string());
+            .unwrap_or_else(|| base_model_provider_id.clone());
         // Preserve retired selections for config reads and resume without registering a runnable
         // provider or silently selecting OpenAI when loading an old config.
         let retired_provider_name = match model_provider_id.as_str() {
@@ -5138,6 +5142,7 @@ impl Config {
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
             model_provider_id,
+            base_model_provider_id,
             model_provider,
             guardian_model_provider: None,
             cwd: resolved_cwd,

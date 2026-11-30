@@ -13,6 +13,8 @@ pub(crate) enum SubagentModelRoute<'a> {
     NativeRuntime,
     /// HTTP model routed to a concrete configured provider ID.
     Provider(&'a str),
+    /// Unbound model routed from a catalog-bound provider to the configured default.
+    BaseProvider(&'a str),
 }
 
 impl Config {
@@ -23,40 +25,19 @@ impl Config {
                 || self.external_models.provider_has_model_bindings(provider))
     }
 
-    /// Configured default HTTP provider before per-session route projections.
-    pub(crate) fn base_model_provider_id(&self) -> &str {
-        if let Some(required) = self.config_layer_stack.required_model_provider() {
-            return required;
-        }
-        self.config_layer_stack
-            .layers_high_to_low()
-            .find_map(|layer| {
-                (!matches!(layer.name, codex_config::ConfigLayerSource::SessionFlags))
-                    .then(|| {
-                        layer
-                            .config
-                            .get("model_provider")
-                            .and_then(toml::Value::as_str)
-                            .filter(|id| !id.is_empty())
-                    })
-                    .flatten()
-            })
-            .unwrap_or(OPENAI_PROVIDER_ID)
-    }
-
-    /// Fallback HTTP provider for unbound subagent models when the parent runs on a
-    /// catalog-bound third-party provider (e.g. Gemini or Fireworks alongside OpenAI).
-    pub(crate) fn subagent_base_provider_id(&self) -> Option<&str> {
+    pub(crate) fn subagent_base_provider(&self) -> Option<(&str, &ModelProviderInfo)> {
         if !self.has_bound_model_catalog(&self.model_provider_id) {
             return None;
         }
-        let base_id = self.base_model_provider_id();
-        (base_id != self.model_provider_id
-            && !self.has_bound_model_catalog(base_id)
-            && self
-                .resolve_catalog_model_provider(base_id)
-                .is_ok_and(|provider| !provider.is_removed_cloud_provider()))
-        .then_some(base_id)
+        let base_id = self
+            .config_layer_stack
+            .required_model_provider()
+            .unwrap_or(&self.base_model_provider_id);
+        if self.has_bound_model_catalog(base_id) {
+            return None;
+        }
+        let provider = self.resolve_catalog_model_provider(base_id).ok()?;
+        (!provider.is_removed_cloud_provider()).then_some((base_id, provider))
     }
 
     /// Resolves how a subagent model reaches an execution target from this parent config.
@@ -78,6 +59,15 @@ impl Config {
             return Ok(SubagentModelRoute::Provider(provider_id));
         }
         if !self.has_bound_model_catalog(&self.model_provider_id) {
+            if self
+                .config_layer_stack
+                .required_model_provider()
+                .is_some_and(|required| required != self.model_provider_id)
+            {
+                return Err(io::Error::other(
+                    "Selected model conflicts with the required model provider",
+                ));
+            }
             if self.model_provider.is_removed_cloud_provider() {
                 return Err(io::Error::other(format!(
                     "Model provider `{}` is no longer supported. Configure a different model provider.",
@@ -88,8 +78,8 @@ impl Config {
                 self.model_provider_id.as_str(),
             ));
         }
-        if let Some(base_id) = self.subagent_base_provider_id() {
-            return Ok(SubagentModelRoute::Provider(base_id));
+        if let Some((base_id, _)) = self.subagent_base_provider() {
+            return Ok(SubagentModelRoute::BaseProvider(base_id));
         }
         Err(io::Error::other(format!(
             "Model `{canonical}` has no binding to provider `{}`; subagents using this catalog-bound provider require a bound model or native runtime. Use a separately configured provider ID for unbound models.",
@@ -147,21 +137,21 @@ impl Config {
     /// Applies explicit external routes, and routes unbound subagent models back to
     /// the configured base HTTP provider when the parent runs on a catalog-bound provider.
     pub(crate) fn apply_subagent_model_provider(&mut self) -> io::Result<()> {
-        self.apply_external_model_provider()?;
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
         }
         let Some(model) = self.model.as_deref() else {
             return Ok(());
         };
-        if let SubagentModelRoute::Provider(provider_id) =
-            self.resolve_subagent_model_route(model)?
-            && provider_id != self.model_provider_id
-        {
-            let provider_id = provider_id.to_owned();
-            self.switch_routed_model_provider(&provider_id)?;
+        match self.resolve_subagent_model_route(model)? {
+            SubagentModelRoute::BaseProvider(provider_id) => {
+                let provider_id = provider_id.to_owned();
+                self.switch_routed_model_provider(&provider_id)
+            }
+            SubagentModelRoute::NativeRuntime | SubagentModelRoute::Provider(_) => {
+                self.apply_external_model_provider()
+            }
         }
-        Ok(())
     }
 
     fn switch_routed_model_provider(&mut self, provider_id: &str) -> io::Result<()> {

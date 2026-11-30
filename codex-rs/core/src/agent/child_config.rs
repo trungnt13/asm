@@ -113,9 +113,13 @@ pub(crate) async fn prepare_agent_spawn_config(
     {
         config.model = Some(model.to_owned());
     }
-    config
-        .apply_subagent_model_provider()
-        .map_err(|err| err.to_string())?;
+    let changed_by_role = options.model.is_none() && config.model != model_before_role;
+    if requested_model.is_some() || changed_by_role {
+        config.apply_subagent_model_provider()
+    } else {
+        config.apply_external_model_provider()
+    }
+    .map_err(|err| err.to_string())?;
     config
         .validate_external_subagent_model()
         .map_err(|err| err.to_string())?;
@@ -151,7 +155,6 @@ pub(crate) async fn prepare_agent_spawn_config(
     let native_model = crate::external_runtime::is_native_model(model);
     let bound_model = config.external_models.provider_for_model(model).is_some();
     let selected_by_request = requested_model.as_deref() == Some(model);
-    let changed_by_role = options.model.is_none() && config.model != model_before_role;
     let catalog_bound_model = bound_model
         && config.model_catalog.is_none()
         && config.model_provider.model_catalog_url.is_none();

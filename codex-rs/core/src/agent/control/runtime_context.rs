@@ -3,8 +3,11 @@
 
 use super::LocalAgentRuntime;
 use crate::agent::types::AgentMetadata;
+use crate::config::Config;
+use crate::session::session::Session;
 use crate::session_prefix::format_subagent_context_line;
 use crate::thread_manager::ThreadManagerState;
+use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::ThreadId;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
@@ -13,6 +16,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 impl LocalAgentRuntime {
+    pub(crate) async fn subagent_base_models_manager(
+        &self,
+        config: &Config,
+        session: &Session,
+    ) -> Option<SharedModelsManager> {
+        let (_, provider) = config.subagent_base_provider()?;
+        let runtime = self.upgrade().ok()?;
+        Some(
+            runtime
+                .subagent_base_models_manager(config, provider, session)
+                .await,
+        )
+    }
+
     pub(crate) fn register_session_root(
         &self,
         current_thread_id: ThreadId,

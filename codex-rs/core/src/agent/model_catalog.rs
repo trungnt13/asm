@@ -49,31 +49,61 @@ pub(crate) fn advertised_models<'a>(
 
 pub(crate) const CONTEXT_WINDOW_SCOPE: &str = "Context windows in tokens, before role overrides.";
 
+pub(crate) fn subagent_catalog_enabled(config: &Config, version: MultiAgentVersion) -> bool {
+    version.uses_v2_runtime()
+        && (config.include_model_catalog_in_spawn_agent_list
+            || config.multi_agent_v2.subagent_model_list.is_some())
+        && config.multi_agent_v2.expose_spawn_agent_model_overrides
+        && !config.multi_agent_v2.disable_native_tools
+}
+
 pub(crate) fn turn_model_catalog(
     manager: &dyn ModelsManager,
     mut active_models: Vec<ModelInfo>,
+    base_catalog: Option<(&dyn ModelsManager, Vec<ModelInfo>)>,
     config: &Config,
     version: MultiAgentVersion,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
-    active_models.retain(|info| config.resolve_subagent_model_route(&info.slug).is_ok());
-    if !version.uses_v2_runtime()
-        || !config.include_model_catalog_in_spawn_agent_list
-        || !config.multi_agent_v2.expose_spawn_agent_model_overrides
-        || config.multi_agent_v2.disable_native_tools
-    {
+    active_models.retain(|info| {
+        matches!(
+            config.resolve_subagent_model_route(&info.slug),
+            Ok(SubagentModelRoute::NativeRuntime | SubagentModelRoute::Provider(_))
+        )
+    });
+    if !subagent_catalog_enabled(config, version) {
         return (
             manager.build_available_models(active_models),
             Arc::default(),
         );
     }
 
-    let mut active_windows = HashMap::with_capacity(active_models.len());
-    for info in &active_models {
-        active_windows.entry(info.slug.clone()).or_insert_with(|| {
-            info.usable_context_window_with_override(configured_window(config, &info.slug))
+    let mut base_catalog = base_catalog;
+    if let Some((_, base_models)) = &mut base_catalog {
+        base_models.retain(|info| {
+            matches!(
+                config.resolve_subagent_model_route(&info.slug),
+                Ok(SubagentModelRoute::BaseProvider(_))
+            )
         });
     }
-    let presets = manager.build_available_models(active_models);
+    let metadata = active_models
+        .iter()
+        .chain(base_catalog.iter().flat_map(|(_, models)| models))
+        .map(|info| {
+            let window =
+                info.usable_context_window_with_override(configured_window(config, &info.slug));
+            (info.slug.clone(), (info.priority, window))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut presets = manager.build_available_models(active_models);
+    if let Some((base_manager, base_models)) = base_catalog {
+        presets.extend(base_manager.build_available_models(base_models));
+        presets.sort_by_key(|model| metadata.get(&model.model).map(|(priority, _)| *priority));
+        ModelPreset::mark_default_by_picker_visibility(&mut presets);
+    }
+    if !config.include_model_catalog_in_spawn_agent_list {
+        return (presets, Arc::default());
+    }
     let windows = advertised_models(
         &presets,
         version,
@@ -84,7 +114,11 @@ pub(crate) fn turn_model_catalog(
     .map(|model| {
         (
             model.model.clone(),
-            resolved_context_window_label(config, &model.model, &active_windows),
+            resolved_context_window_label(
+                config,
+                &model.model,
+                metadata.get(&model.model).and_then(|(_, window)| *window),
+            ),
         )
     })
     .collect();
@@ -103,11 +137,7 @@ pub(crate) fn context_window_label<'a>(windows: &'a HashMap<String, String>, id:
     windows.get(id).map_or("Context: unknown.", String::as_str)
 }
 
-fn resolved_context_window_label(
-    config: &Config,
-    id: &str,
-    active_windows: &HashMap<String, Option<i64>>,
-) -> String {
+fn resolved_context_window_label(config: &Config, id: &str, active_window: Option<i64>) -> String {
     let external = &config.external_models;
     let model = external.canonical_model(id).unwrap_or(id);
     match config.resolve_subagent_model_route(model) {
@@ -122,14 +152,10 @@ fn resolved_context_window_label(
             Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
             None => "Context: unknown.".to_string(),
         },
-        Ok(SubagentModelRoute::Provider(provider_id)) => {
-            let active_window = active_windows.get(model).copied().flatten();
-            let tokens = if provider_id == config.model_provider_id
-                || config.model_catalog.is_some()
-                || config.subagent_base_provider_id() == Some(provider_id)
-            {
-                active_window
-            } else if config
+        Ok(SubagentModelRoute::Provider(provider_id))
+            if provider_id != config.model_provider_id && config.model_catalog.is_none() =>
+        {
+            let tokens = if config
                 .resolve_catalog_model_provider(provider_id)
                 .is_ok_and(|provider| provider.model_catalog_url.is_none())
             {
@@ -139,11 +165,18 @@ fn resolved_context_window_label(
             } else {
                 None
             };
-            tokens.filter(|tokens| *tokens > 0).map_or_else(
-                || "Context: unknown.".to_string(),
-                |tokens| format!("Context: {tokens}."),
-            )
+            context_window_text(tokens)
+        }
+        Ok(SubagentModelRoute::Provider(_) | SubagentModelRoute::BaseProvider(_)) => {
+            context_window_text(active_window)
         }
         Err(_) => "Context: unknown.".to_string(),
     }
+}
+
+fn context_window_text(tokens: Option<i64>) -> String {
+    tokens.filter(|tokens| *tokens > 0).map_or_else(
+        || "Context: unknown.".to_string(),
+        |tokens| format!("Context: {tokens}."),
+    )
 }
