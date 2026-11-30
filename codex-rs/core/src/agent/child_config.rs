@@ -80,8 +80,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     if let Some(model) = &requested_model {
         config.model = Some(model.clone());
     }
-    let model_before_role = config.model.clone();
-    let mut role_reasoning_effort = None;
+    let mut applied_role = super::role::AppliedRole::default();
     let shares_service_tier = match &session.agent_runtime {
         AgentRuntimeServices::Controller => true,
         AgentRuntimeServices::Host(services) => services.service_tier.is_some(),
@@ -96,7 +95,7 @@ pub(crate) async fn prepare_agent_spawn_config(
         config.service_tier = session.thread_settings_snapshot().await.service_tier;
     }
     if !options.full_history_fork || options.role_name.is_some() {
-        role_reasoning_effort = apply_role_to_config(&mut config, options.role_name).await?;
+        applied_role = apply_role_to_config(&mut config, options.role_name).await?;
         if options.full_history_fork && config.developer_instructions.is_none() {
             config
                 .developer_instructions
@@ -113,8 +112,8 @@ pub(crate) async fn prepare_agent_spawn_config(
     {
         config.model = Some(model.to_owned());
     }
-    let changed_by_role = options.model.is_none() && config.model != model_before_role;
-    if requested_model.is_some() || changed_by_role {
+    let selected_by_role = options.model.is_none() && applied_role.selected_model;
+    if requested_model.is_some() || selected_by_role {
         config.apply_subagent_model_provider()
     } else {
         config.apply_external_model_provider()
@@ -160,7 +159,7 @@ pub(crate) async fn prepare_agent_spawn_config(
         && config.model_provider.model_catalog_url.is_none();
     if !native_model
         && !catalog_bound_model
-        && (selected_by_request || changed_by_role && (bound_model || changed_provider))
+        && (selected_by_request || selected_by_role && (bound_model || changed_provider))
     {
         let refresh_strategy = if changed_provider {
             RefreshStrategy::InMemory
@@ -182,9 +181,9 @@ pub(crate) async fn prepare_agent_spawn_config(
         return Err(format!("Model `{model}` does not support spawning."));
     }
     if !has_requested_reasoning_effort
-        && role_reasoning_effort.is_none()
+        && applied_role.reasoning_effort.is_none()
         && (selected_by_request
-            || changed_by_role && (native_model || bound_model || changed_provider))
+            || selected_by_role && (native_model || bound_model || changed_provider))
     {
         config.model_reasoning_effort =
             if native_model && model_info.origin == ModelOrigin::Synthetic {
@@ -195,7 +194,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     if turn.multi_agent_version.uses_v2_runtime()
         && !has_explicit_reasoning_effort
-        && role_reasoning_effort.is_none()
+        && applied_role.reasoning_effort.is_none()
         && let Some(reasoning_effort) = config
             .model
             .as_deref()

@@ -947,6 +947,13 @@ impl ConfigManager {
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut request_overrides = request_overrides.unwrap_or_default();
+        // Both request forms select a thread route, not a new configured default.
+        if let Some(serde_json::Value::String(provider)) = request_overrides.get("model_provider") {
+            typesafe_overrides
+                .model_provider
+                .get_or_insert_with(|| provider.clone());
+            request_overrides.remove("model_provider");
+        }
         if let Some(value) = request_overrides.remove("bypass_hook_trust") {
             typesafe_overrides.bypass_hook_trust = Some(value.as_bool().ok_or_else(|| {
                 std::io::Error::new(

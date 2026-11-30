@@ -11,6 +11,7 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub(crate) fn advertised_models<'a>(
@@ -64,12 +65,17 @@ pub(crate) fn turn_model_catalog(
     config: &Config,
     version: MultiAgentVersion,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
-    active_models.retain(|info| {
-        matches!(
-            config.resolve_subagent_model_route(&info.slug),
-            Ok(SubagentModelRoute::NativeRuntime | SubagentModelRoute::Provider(_))
-        )
-    });
+    let base_provider = base_catalog
+        .as_ref()
+        .and_then(|_| config.subagent_base_provider())
+        .map(|(id, _)| id);
+    active_models.retain(
+        |info| match config.resolve_subagent_model_route(&info.slug) {
+            Ok(SubagentModelRoute::Provider(id)) => Some(id) != base_provider,
+            Ok(SubagentModelRoute::NativeRuntime) => true,
+            Ok(SubagentModelRoute::BaseProvider(_)) | Err(_) => false,
+        },
+    );
     if !subagent_catalog_enabled(config, version) {
         return (
             manager.build_available_models(active_models),
@@ -79,12 +85,18 @@ pub(crate) fn turn_model_catalog(
 
     let mut base_catalog = base_catalog;
     if let Some((_, base_models)) = &mut base_catalog {
-        base_models.retain(|info| {
-            matches!(
-                config.resolve_subagent_model_route(&info.slug),
-                Ok(SubagentModelRoute::BaseProvider(_))
-            )
-        });
+        let active_ids: HashSet<_> = active_models
+            .iter()
+            .map(|info| info.slug.as_str())
+            .collect();
+        base_models.retain(
+            |info| match config.resolve_subagent_model_route(&info.slug) {
+                Ok(SubagentModelRoute::BaseProvider(_)) => true,
+                Ok(SubagentModelRoute::Provider(id)) => Some(id) == base_provider,
+                Ok(SubagentModelRoute::NativeRuntime) => !active_ids.contains(info.slug.as_str()),
+                Err(_) => false,
+            },
+        );
     }
     let metadata = active_models
         .iter()
@@ -118,6 +130,7 @@ pub(crate) fn turn_model_catalog(
                 config,
                 &model.model,
                 metadata.get(&model.model).and_then(|(_, window)| *window),
+                base_provider,
             ),
         )
     })
@@ -137,7 +150,12 @@ pub(crate) fn context_window_label<'a>(windows: &'a HashMap<String, String>, id:
     windows.get(id).map_or("Context: unknown.", String::as_str)
 }
 
-fn resolved_context_window_label(config: &Config, id: &str, active_window: Option<i64>) -> String {
+fn resolved_context_window_label(
+    config: &Config,
+    id: &str,
+    active_window: Option<i64>,
+    base_provider: Option<&str>,
+) -> String {
     let external = &config.external_models;
     let model = external.canonical_model(id).unwrap_or(id);
     match config.resolve_subagent_model_route(model) {
@@ -153,7 +171,9 @@ fn resolved_context_window_label(config: &Config, id: &str, active_window: Optio
             None => "Context: unknown.".to_string(),
         },
         Ok(SubagentModelRoute::Provider(provider_id))
-            if provider_id != config.model_provider_id && config.model_catalog.is_none() =>
+            if provider_id != config.model_provider_id
+                && Some(provider_id) != base_provider
+                && config.model_catalog.is_none() =>
         {
             let tokens = if config
                 .resolve_catalog_model_provider(provider_id)
