@@ -63,7 +63,6 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
         model.tool_mode = Some(ToolMode::CodeModeOnly);
     }
     if config.gemini_interactions {
-        model.apply_patch_tool_type = None;
         model.node_repl_disabled = true;
         model.supports_experimental_context = false;
         model.supports_reasoning_summary_parameter = false;
