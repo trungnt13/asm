@@ -54,7 +54,11 @@ pub(super) struct RemoteCompactV2Attempt {
 
 pub(super) enum RemoteCompactV2AttemptInput<'a> {
     Foreground(Option<&'a mut ModelClientSession>),
-    Background(BackgroundCompactionInput),
+    Background(
+        BackgroundCompactionInput,
+        &'a CancellationToken,
+        super::BackgroundCompactionAdmission,
+    ),
 }
 
 pub(crate) struct BackgroundCompactionCandidate {
@@ -62,6 +66,12 @@ pub(crate) struct BackgroundCompactionCandidate {
     pub(super) model_info: Arc<CatalogModel>,
     pub(super) cutoff_world_state: Arc<WorldState>,
     pub(super) attempt: RemoteCompactV2Attempt,
+}
+
+impl BackgroundCompactionCandidate {
+    pub(super) fn matches_model(&self, model: &CatalogModel) -> bool {
+        self.model_info.slug == model.slug && self.model_info.comp_hash == model.comp_hash
+    }
 }
 
 pub(crate) struct BackgroundCompactionInput {
@@ -160,14 +170,19 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 None,
             )
         }
-        RemoteCompactV2AttemptInput::Background(input) => (
+        RemoteCompactV2AttemptInput::Background(input, cancellation, admission) => (
             &step_context.settings.model_info,
             UserGoalUpdate::message_ids(input.input.iter().map(Arc::as_ref)),
             None,
             input.base_instructions,
             input.input,
             input.metadata,
-            CompactionRequestTransport::Background(input.turn_state, input.prefix.auth_owner),
+            CompactionRequestTransport::Background {
+                turn_state: input.turn_state,
+                auth_owner: input.prefix.auth_owner,
+                cancellation,
+                admission,
+            },
             Some(input.window),
         ),
     };
@@ -365,10 +380,11 @@ pub(crate) async fn run_background_compaction(
     cutoff_world_state: Arc<WorldState>,
     phase: CompactionPhase,
     mut prepared_input: BackgroundCompactionInput,
-    shutdown_cancellation: &CancellationToken,
+    cancellation: &CancellationToken,
+    admission: super::BackgroundCompactionAdmission,
 ) -> CodexResult<BackgroundCompactionCandidate> {
     tokio::select! {
-        _ = shutdown_cancellation.cancelled() => return Err(CodexErr::TurnAborted),
+        _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
         () = replace_unresolvable_media_files(
             prepared_input.input.iter_mut(),
             sess.services.image_store.as_ref(),
@@ -391,7 +407,7 @@ pub(crate) async fn run_background_compaction(
         &CompactionTraceContext::disabled(),
         metadata,
         &mut CompactionAnalyticsDetails::default(),
-        RemoteCompactV2AttemptInput::Background(prepared_input),
+        RemoteCompactV2AttemptInput::Background(prepared_input, cancellation, admission),
     )
     .await?;
     Ok(BackgroundCompactionCandidate {

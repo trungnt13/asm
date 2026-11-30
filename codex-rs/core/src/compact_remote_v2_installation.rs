@@ -29,8 +29,7 @@ pub(super) async fn run_compaction(
     candidate: Option<BackgroundCompactionCandidate>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
-    let mut installed_prefix = false;
-    if let Some(candidate) = candidate {
+    let installed_prefix = if let Some(candidate) = candidate {
         let installed = build_and_install_compaction(
             sess,
             step_context,
@@ -43,8 +42,12 @@ pub(super) async fn run_compaction(
             Some(candidate),
         )
         .await?;
+        if fallback == CompactionFallback::CandidateOnly
+            || (!installed && fallback == CompactionFallback::Skip)
+        {
+            return Ok(installed);
+        }
         if installed {
-            installed_prefix = true;
             let status = crate::session::context_window::context_window_token_status(
                 sess,
                 &replacement_step_context.turn,
@@ -56,10 +59,13 @@ pub(super) async fn run_compaction(
             // The live suffix can leave an adopted prefix over budget. Try the existing
             // foreground path once, with a new item: adoption already completed its item.
             started_item = None;
-        } else if fallback == CompactionFallback::Skip {
-            return Ok(false);
         }
-    }
+        installed
+    } else if fallback == CompactionFallback::CandidateOnly {
+        return Ok(false);
+    } else {
+        false
+    };
     let foreground = build_and_install_compaction(
         sess,
         step_context,
@@ -92,8 +98,7 @@ async fn build_and_install_compaction(
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
     if let Some(candidate) = &candidate
-        && (candidate.model_info.slug != step_context.settings.model_info.slug
-            || candidate.model_info.comp_hash != step_context.settings.model_info.comp_hash)
+        && !candidate.matches_model(&step_context.settings.model_info)
     {
         return Ok(false);
     }

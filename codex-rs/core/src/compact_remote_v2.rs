@@ -106,9 +106,20 @@ enum CompactionRequestKind<'a> {
     Background(&'a CancellationToken),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackgroundCompactionAdmission {
+    DuringTurn,
+    WhileIdle,
+}
+
 enum CompactionRequestTransport<'a> {
     Foreground(&'a mut ModelClientSession),
-    Background(Option<String>, Option<AuthOwner>),
+    Background {
+        turn_state: Option<String>,
+        auth_owner: Option<AuthOwner>,
+        cancellation: &'a CancellationToken,
+        admission: BackgroundCompactionAdmission,
+    },
 }
 
 /// The caller decides whether a declined prepared result needs a foreground request.
@@ -117,6 +128,7 @@ pub(crate) enum CompactionFallback {
     Foreground,
     ForegroundOnly,
     Skip,
+    CandidateOnly,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -186,6 +198,13 @@ async fn run_remote_compact_task_inner(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
+    if fallback == CompactionFallback::CandidateOnly
+        && candidate
+            .as_ref()
+            .is_none_or(|candidate| !candidate.matches_model(&step_context.settings.model_info))
+    {
+        return Ok(false);
+    }
     let turn_context = &step_context.turn;
     let trigger = compaction_metadata.trigger();
     let reason = compaction_metadata.reason();
@@ -247,7 +266,8 @@ async fn run_remote_compact_task_inner(
     ))
     .await;
     // Keep the registration through installation, not just through receiving the summary.
-    let interrupted = SamplingInterrupt::enabled(turn_context)
+    let interrupted = fallback != CompactionFallback::CandidateOnly
+        && SamplingInterrupt::enabled(turn_context)
         && SamplingInterrupt::unregister(sess, turn_context).await;
     if matches!(result, Ok(false)) && !interrupted {
         if let Some(item) = started_item {
@@ -314,9 +334,14 @@ async fn run_remote_compaction_request_v2(
 ) -> CodexResult<RemoteCompactionV2Output> {
     let turn_context = &step_context.turn;
     let client_session = match transport {
-        CompactionRequestTransport::Background(turn_state, auth_owner) => {
+        CompactionRequestTransport::Background {
+            turn_state,
+            auth_owner,
+            cancellation,
+            admission,
+        } => {
             let settings = &step_context.settings;
-            let cancellation = crate::session::async_compaction::shutdown_cancellation(sess).await;
+            let cancellation = *cancellation;
             let effort = sess
                 .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
                 .await;
@@ -339,16 +364,26 @@ async fn run_remote_compaction_request_v2(
                 responses_metadata,
                 &trace,
             );
+            let send = async {
+                if *admission == BackgroundCompactionAdmission::WhileIdle {
+                    let active = sess.active_turn.lock().await;
+                    if active.is_some() || cancellation.is_cancelled() {
+                        return Err(CodexErr::TurnAborted);
+                    }
+                    // Authorize dispatch with admission locked; never hold it over HTTP.
+                }
+                send.await
+            };
             let stream = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
-                stream = request.open(sess, step_context, &settings.model_info.slug, &cancellation, send) => stream?,
+                stream = request.open(sess, step_context, &settings.model_info.slug, cancellation, send) => stream?,
             };
             return collect_compaction_output(
                 sess,
                 turn_context,
                 stream,
-                CompactionRequestKind::Background(&cancellation),
+                CompactionRequestKind::Background(cancellation),
             )
             .await;
         }

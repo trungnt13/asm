@@ -267,6 +267,7 @@ pub use windows_sandbox_config::windows_mxc_allowed_by_config;
 const DEFAULT_IGNORE_LARGE_UNTRACKED_DIRS: i64 = 200;
 const DEFAULT_IGNORE_LARGE_UNTRACKED_FILES: i64 = 10 * 1024 * 1024;
 pub(crate) const DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT: u8 = 65;
+const DEFAULT_IDLE_COMPACTION_DELAY_SECS: u64 = 1_500;
 
 /// Signals that a public config selected the retired `untrusted` approval policy.
 #[derive(Debug, thiserror::Error)]
@@ -740,6 +741,12 @@ pub struct Config {
 
     /// Percentage of the model's full context window at which background compaction starts.
     pub async_compaction_threshold_percent: u8,
+
+    /// Minimum percentage of usable context for idle compaction. Omission disables it.
+    pub idle_compaction_min_percent: Option<u8>,
+
+    /// Seconds to wait after a completed root turn before attempting idle compaction.
+    pub idle_compaction_delay_secs: u64,
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
@@ -5136,6 +5143,10 @@ impl Config {
                 .model_post_turn_compact_threshold_percent
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
+            idle_compaction_min_percent: cfg.idle_compaction_min_percent,
+            idle_compaction_delay_secs: cfg
+                .idle_compaction_delay_secs
+                .unwrap_or(DEFAULT_IDLE_COMPACTION_DELAY_SECS),
             model_provider_id,
             model_provider,
             guardian_model_provider: None,

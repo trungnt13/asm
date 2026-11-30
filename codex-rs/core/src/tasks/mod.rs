@@ -380,6 +380,9 @@ impl Session {
                     reason: NotSubmittedReason::Superseded,
                 };
             }
+            if active.is_none() {
+                crate::session::async_compaction::freeze_idle_on_admission(self).await;
+            }
             let turn = active.get_or_insert_with(ActiveTurn::default);
             if turn.turn_id.is_some() || turn.task.is_some() || turn.finishing.is_some() {
                 return TurnInputSubmission::NotSubmitted {
@@ -1121,6 +1124,10 @@ impl Session {
                 time_to_first_token_ms,
             })
         };
+        let idle_compaction_eligible = matches!(
+            &event, EventMsg::TurnComplete(completion)
+                if completion.error.is_none() && completion.last_agent_message.is_some()
+        );
         let saved_guardian_completion =
             matches!(event, EventMsg::TurnComplete(_)) && self.is_private_guardian_reviewer().await;
         self.finish_turn_diff(&turn_context, &event).await;
@@ -1149,6 +1156,12 @@ impl Session {
         if cleared_active_turn {
             self.maybe_start_turn_for_pending_work().await;
         }
+        crate::session::async_compaction::idle::finish_turn(
+            self,
+            &turn_context,
+            cleared_active_turn && idle_compaction_eligible && !sampling_interrupted,
+        )
+        .await;
         None
     }
 

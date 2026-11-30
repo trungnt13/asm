@@ -714,6 +714,7 @@ async fn start_if_idle(
         if kind != TurnStartKind::User {
             session.check_rollout_budget()?;
         }
+        super::async_compaction::freeze_idle_on_admission(session).await;
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
     };
@@ -982,6 +983,7 @@ impl Session {
         } else {
             Some(self.services.extensions.admit_turn_start()?)
         };
+        super::async_compaction::freeze_idle_on_admission(self).await;
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         let previous_options = if has_trigger_turn {
             Default::default()

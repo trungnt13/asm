@@ -708,6 +708,8 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        let idle_sampling =
+            super::async_compaction::idle::observe_sampling(&sess, &step_context).await;
         let sampling_request_result: CodexResult<_> = async {
             super::time_reminder::maybe_record_current_time_reminder(
                 sess.as_ref(),
@@ -768,6 +770,22 @@ pub(crate) async fn run_turn(
         match sampling_request_result {
             Ok((sampling_request_output, notify_messages, next)) => {
                 guardian_budget_compacted = false;
+                if let Some(witness) = idle_sampling
+                    && !sampling_request_output.mailbox_preempted
+                    && sampling_request_output
+                        .last_agent_message
+                        .final_answer
+                        .is_some()
+                {
+                    super::async_compaction::idle::record_final_sample(
+                        &sess,
+                        &step_context,
+                        &world_state,
+                        &client_session,
+                        witness,
+                    )
+                    .await;
+                }
 
                 let SamplingRequestResult {
                     needs_follow_up: model_needs_follow_up,
@@ -1904,6 +1922,45 @@ async fn run_pre_sampling_compact(
 ) -> CodexResult<()> {
     maybe_run_previous_model_inline_compact(sess, turn_context, client_session, cancellation_token)
         .await?;
+    let idle_candidate = super::async_compaction::idle::take_ready(sess, turn_context).await;
+    if let Some(candidate) = idle_candidate
+        && !cancellation_token.is_cancelled()
+        && matches!(
+            turn_context.provider.capabilities().remote_compaction,
+            RemoteCompactionSupport::V2
+        )
+    {
+        let result = async {
+            let step = sess
+                .capture_step_context(Arc::clone(turn_context), cancellation_token)
+                .await?;
+            let world_state = Arc::new(
+                sess.build_world_state_for_step(&step, /*new_window*/ true)
+                    .await?,
+            );
+            run_inline_remote_auto_compact_task_v2(
+                Arc::clone(sess),
+                Arc::clone(&step),
+                step,
+                client_session,
+                world_state,
+                CompactionReason::ContextLimit,
+                CompactionPhase::PreTurn,
+                Some(candidate),
+                crate::compact_remote_v2::CompactionFallback::CandidateOnly,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            if crate::tasks::ends_turn_as_interrupted(&error)
+                || matches!(error.details(), CodexErrorDetails::Interrupted)
+            {
+                return Err(error);
+            }
+            tracing::debug!(%error, "idle compaction candidate was not applied normally");
+        }
+    }
     let token_status =
         super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
             .await;

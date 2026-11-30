@@ -9561,6 +9561,22 @@
       ],
       "description": "Lifecycle hooks configured inline in TOML plus user-level overrides."
     },
+    "idle_compaction_delay_secs": {
+      "default": null,
+      "description": "Seconds to wait after a completed root turn before attempting idle compaction. Defaults to 1500 seconds.",
+      "format": "uint64",
+      "maximum": 1740.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
+    "idle_compaction_min_percent": {
+      "default": null,
+      "description": "Minimum percentage of the usable context window for idle compaction. Omit to disable idle compaction.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
     "include_apps_instructions": {
       "description": "Whether to inject the `<apps_instructions>` developer block.",
       "type": "boolean"
