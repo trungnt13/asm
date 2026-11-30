@@ -440,7 +440,7 @@ async fn context_indicator_shows_used_tokens_when_window_unknown() {
 
 #[tokio::test]
 async fn token_usage_update_uses_runtime_context_window() {
-    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
 
     chat.config.model_context_window = Some(1_000_000);
 
@@ -457,21 +457,11 @@ async fn token_usage_update_uses_runtime_context_window() {
     );
     assert_eq!(chat.bottom_pane.context_window_percent(), Some(100));
 
-    chat.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
+    chat.show_status(/*quota_request*/ None);
 
-    let cells = drain_insert_history(&mut rx);
-    let context_line = cells
-        .last()
-        .expect("status output inserted")
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
+    let popup = render_bottom_popup(&chat, /*width*/ 100);
+    let context_line = popup
+        .lines()
         .find(|line| line.contains("Context window"))
         .expect("context window line");
 
@@ -763,14 +753,15 @@ async fn completed_plan_table_tail_skips_provisional_history_insert() {
 async fn configured_pet_load_is_deferred_until_after_construction() {
     let (tx_raw, mut rx) = unbounded_channel::<AppEvent>();
     let tx = AppEventSender::new(tx_raw);
-    let (_codex_home, mut cfg) = test_config().await;
-    cfg.tui_pet = Some(crate::pets::DEFAULT_PET_ID.to_string());
+    let (_codex_home, cfg) = test_config().await;
+    let mut local_settings = crate::test_support::client_settings(&cfg);
+    local_settings.tui.pet = Some(crate::pets::DEFAULT_PET_ID.to_string());
     crate::pets::write_test_pack(&cfg.codex_home);
     let resolved_model = get_model_offline_for_tests(cfg.model.as_deref());
     let session_telemetry = test_session_telemetry(&cfg, resolved_model.as_str());
     let init = ChatWidgetInit {
         requires_openai_auth: true,
-        local_settings: crate::local_settings::LocalSettings::from(&cfg),
+        local_settings,
         config: cfg.clone(),
         frame_requester: FrameRequester::test_dummy(),
         app_event_tx: tx,
@@ -4760,20 +4751,22 @@ async fn status_line_model_with_reasoning_plan_mode_footer_snapshot() {
         .draw(|f| chat.render(f.area(), f.buffer_mut()))
         .expect("draw system1 footer");
     let system1_footer = normalized_backend_snapshot(terminal.backend());
-    chat.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
+    chat.show_status(/*quota_request*/ None);
     let lines = drain_insert_history(&mut rx)
         .into_iter()
         .flatten()
         .map(|line| line.to_string())
         .collect::<Vec<_>>();
-    let status = lines
-        .iter()
-        .filter(|line| line.contains("reasoning low"))
-        .cloned()
+    let status = chat
+        .active_status
+        .upgrade()
+        .expect("status report")
+        .copy_text()
+        .lines()
+        .filter(|line| line.contains("low (system1; baseline medium)"))
         .collect::<Vec<_>>()
         .join("\n");
+    chat.dismiss_status_view();
     chat.handle_server_notification(
         ServerNotification::System1Updated(codex_app_server_protocol::System1UpdatedNotification {
             thread_id: thread_id.to_string(),
@@ -4793,9 +4786,17 @@ async fn status_line_model_with_reasoning_plan_mode_footer_snapshot() {
         .draw(|f| chat.render(f.area(), f.buffer_mut()))
         .expect("draw error footer");
     let error_footer = normalized_backend_snapshot(terminal.backend());
-    chat.add_status_output(
-        /*refreshing_rate_limits*/ false, /*request_id*/ None,
-    );
+    chat.show_status(/*quota_request*/ None);
+    let error_status = chat
+        .active_status
+        .upgrade()
+        .expect("error status report")
+        .copy_text()
+        .lines()
+        .find(|line| line.contains("system1 error: configured api key is missing"))
+        .expect("System1 recovery details")
+        .to_owned();
+    chat.dismiss_status_view();
     let error_lines = drain_insert_history(&mut rx)
         .into_iter()
         .flatten()
@@ -4831,7 +4832,7 @@ async fn status_line_model_with_reasoning_plan_mode_footer_snapshot() {
     assert_chatwidget_snapshot!(
         "status_line_model_with_reasoning_plan_mode_footer",
         format!(
-            "{baseline_footer}\n\nCaptured System1 step:\n{system1_footer}\n\nApplied status:\n{status}\n\nError footer:\n{error_footer}\n\nError details:\n{error_lines}\n\nMode transitions:\n{transitions}"
+            "{baseline_footer}\n\nCaptured System1 step:\n{system1_footer}\n\nApplied status:\n{status}\n\nError footer:\n{error_footer}\n\nError details:\n{error_lines}\n{error_status}\n\nMode transitions:\n{transitions}"
         )
     );
 }

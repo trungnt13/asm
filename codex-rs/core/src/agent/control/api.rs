@@ -25,6 +25,7 @@ use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
@@ -157,12 +158,33 @@ impl AgentControl for LocalAgentControl {
                             "target agent is missing an agent_path".to_string(),
                         )
                     })?;
+                    let state = self.runtime.upgrade()?;
+                    let is_claude = |model: &str| {
+                        matches!(
+                            NativeRuntime::for_model(model),
+                            Some((NativeRuntime::ClaudeCode, _))
+                        )
+                    };
+                    let mode = if mode == MessageDeliveryMode::WakeWorker
+                        && self
+                            .runtime
+                            .registry
+                            .evicted_runtime_state(target)
+                            .and_then(|saved| saved.environments.config.model.clone())
+                            .as_deref()
+                            .is_some_and(is_claude)
+                    {
+                        MessageDeliveryMode::QueueOnly
+                    } else {
+                        mode
+                    };
+                    let mut communication = message.into_communication(author, receiver_path, mode);
                     // Cold-restored children still reload lazily on any message. Only
                     // locally evicted recipients can retain mail without reloading.
                     // Loaded recipients go straight to delivery, which rejects sends
                     // racing an in-progress eviction when it acquires the residency pin.
-                    let _residency_pin = if mode == MessageDeliveryMode::TriggerTurn
-                        || (self.runtime.upgrade()?.get_thread(target).await.is_err()
+                    let _residency_pin = if communication.trigger_turn
+                        || (state.get_thread(target).await.is_err()
                             && self
                                 .runtime
                                 .registry
@@ -174,10 +196,26 @@ impl AgentControl for LocalAgentControl {
                     } else {
                         None
                     };
-                    let communication = message.into_communication(author, receiver_path, mode);
+                    // V3 send_message must remain queue-only for Claude; followup_task
+                    // and explicit user input retain their existing start semantics.
+                    if mode == MessageDeliveryMode::WakeWorker
+                        && communication.trigger_turn
+                        && is_claude(
+                            &state
+                                .get_thread(target)
+                                .await?
+                                .config_snapshot()
+                                .await
+                                .model,
+                        )
+                    {
+                        communication.trigger_turn = false;
+                    }
+                    if !communication.trigger_turn {
+                        start_options.parent_turn_id = None;
+                    }
                     let kind = match mode {
-                        MessageDeliveryMode::QueueOnly => {
-                            start_options.parent_turn_id = None;
+                        MessageDeliveryMode::QueueOnly | MessageDeliveryMode::WakeWorker => {
                             AgentCommunicationKind::Message
                         }
                         MessageDeliveryMode::TriggerTurn => AgentCommunicationKind::Followup,
@@ -237,7 +275,9 @@ impl AgentControl for LocalAgentControl {
                     self.interrupt_agent(target, Op::Interrupt).await?;
                     Ok(snapshot)
                 }
-                MultiAgentVersion::V2 => self.interrupt_spawned_agent(caller, target).await,
+                MultiAgentVersion::V2 | MultiAgentVersion::V3 => {
+                    self.interrupt_spawned_agent(caller, target).await
+                }
             }
         })
     }

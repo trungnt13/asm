@@ -16,7 +16,6 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 
@@ -89,7 +88,7 @@ pub(crate) fn remove_collaboration_role_instructions(input: &mut Vec<Arc<Respons
 
 pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRoleInstructions> {
     let turn_context = step_context.turn.as_ref();
-    if turn_context.multi_agent_version != MultiAgentVersion::V2
+    if !turn_context.multi_agent_version.uses_v2_runtime()
         || turn_context
             .config
             .subagent_collaboration_disabled(&turn_context.session_source)
@@ -97,8 +96,10 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         return None;
     }
 
-    let multi_agent_messages =
-        ResolvedModelMessages::from_model(&step_context.settings.model_info).multi_agent();
+    let multi_agent_messages = ResolvedMultiAgentMessages::for_roles(
+        turn_context.multi_agent_version,
+        Some(&step_context.settings.model_info),
+    );
     let snapshot = resolve_usage_hints(
         &turn_context.config.multi_agent_v2,
         multi_agent_messages,
@@ -138,6 +139,7 @@ pub(crate) fn resolve_usage_hints(
             ));
         }
         Some(MultiAgentRoleInstructions::Composed {
+            version: multi_agent_messages.role_version,
             base: base.to_owned(),
             omit_update_plan_instructions,
             max_concurrency: config.max_concurrent_threads_per_session,
@@ -162,7 +164,7 @@ pub(crate) fn resolve_usage_hints(
 pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<MultiAgentMode> {
     let turn_context = step_context.turn.as_ref();
     let settings = &step_context.settings;
-    if turn_context.multi_agent_version != MultiAgentVersion::V2 {
+    if !turn_context.multi_agent_version.uses_v2_runtime() {
         return None;
     }
     if turn_context

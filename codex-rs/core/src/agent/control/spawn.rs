@@ -107,7 +107,7 @@ pub(in crate::agent) async fn inherited_dynamic_tools(
     config: &Config,
     version: MultiAgentVersion,
 ) -> Vec<DynamicToolSpec> {
-    if version == MultiAgentVersion::V2
+    if version.uses_v2_runtime()
         && config.subagent_tools.dynamic_tools
         && config.features.enabled(Feature::MultiAgentV2DynamicTools)
     {
@@ -235,7 +235,9 @@ impl LocalAgentControl {
         parent_thread_id: ThreadId,
     ) -> CodexResult<()> {
         if thread.is_running()
-            && thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+            && thread
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
             && thread.session_source.parent_thread_id() == Some(parent_thread_id)
             && Arc::ptr_eq(
                 &self.runtime.registry,
@@ -268,7 +270,9 @@ impl LocalAgentControl {
                 .as_ref()
                 .is_some_and(|registered| Arc::ptr_eq(registered, parent))
                 || !parent.is_running()
-                || parent.multi_agent_version() != Some(MultiAgentVersion::V2)
+                || !parent
+                    .multi_agent_version()
+                    .is_some_and(MultiAgentVersion::uses_v2_runtime)
                 || !Arc::ptr_eq(
                     &self.runtime.registry,
                     &parent.session.services.local_agent_runtime.registry,
@@ -333,7 +337,10 @@ impl LocalAgentControl {
             history: Arc::new(history.items),
             rollout_path: stored_thread.rollout_path,
         });
-        if initial_history.get_multi_agent_version() != Some(MultiAgentVersion::V2) {
+        if !initial_history
+            .get_multi_agent_version()
+            .is_some_and(MultiAgentVersion::uses_v2_runtime)
+        {
             return Err(CodexErr::ThreadNotFound(thread_id));
         }
         let (session_source, _) = initial_history
@@ -795,7 +802,7 @@ impl LocalAgentControl {
             self.ensure_execution_capacity(multi_agent_version, session_source)?;
         }
         let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
-        let spawn_uses_v2_residency = multi_agent_version == MultiAgentVersion::V2
+        let spawn_uses_v2_residency = multi_agent_version.uses_v2_runtime()
             && session_source
                 .as_ref()
                 .is_some_and(is_v2_resident_session_source);
@@ -1081,7 +1088,7 @@ impl LocalAgentControl {
         let durability_wait = edge_write + durability_wait_started_at.elapsed();
 
         // Capture startup settings before the child can publish metadata for a later turn.
-        let spawn_config = if multi_agent_version == MultiAgentVersion::V2 {
+        let spawn_config = if multi_agent_version.uses_v2_runtime() {
             Some(effective_spawn_config(&new_thread.thread).await?)
         } else {
             None
@@ -1153,7 +1160,7 @@ impl LocalAgentControl {
         // to subscribe or drain this newly created thread.
         // TODO(jif) add helper for drain
         state.notify_thread_created(new_thread.thread_id);
-        if multi_agent_version != MultiAgentVersion::V2 {
+        if !multi_agent_version.uses_v2_runtime() {
             let child_reference = agent_metadata
                 .agent_path
                 .as_ref()

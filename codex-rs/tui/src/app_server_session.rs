@@ -183,6 +183,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Semaphore;
@@ -426,7 +428,7 @@ pub(crate) struct AppServerSession {
     request_handle: AppServerRequestHandle,
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
-    automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
+    automatic_name_writes: Mutex<HashMap<ThreadId, Arc<Semaphore>>>,
     /// Inherited names displayed as unnamed until a side chat is directly named.
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
@@ -694,7 +696,7 @@ impl AppServerSession {
             request_handle,
             request_id_namespace: None,
             next_request_id: 1,
-            automatic_name_writes: HashMap::new(),
+            automatic_name_writes: Mutex::default(),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
@@ -1200,7 +1202,12 @@ impl AppServerSession {
                 codex_app_server_protocol::ServerNotification::ThreadNameUpdated(change) => {
                     if let Ok(id) = ThreadId::from_string(&change.thread_id) {
                         self.side_chat_fork_names.remove(&id);
-                        if let Some(gate) = self.automatic_name_writes.remove(&id) {
+                        if let Some(gate) = self
+                            .automatic_name_writes
+                            .get_mut()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&id)
+                        {
                             gate.close();
                         }
                     }
@@ -1217,7 +1224,7 @@ impl AppServerSession {
     #[cfg(test)]
     pub(crate) async fn start_thread(&mut self, config: &Config) -> Result<AppServerStartedThread> {
         self.start_thread_with_session_start_source(
-            &LocalSettings::from(config),
+            &crate::test_support::client_settings(config),
             config,
             /*session_start_source*/ None,
             /*remote_cwd_override*/ None,
@@ -1779,11 +1786,10 @@ impl AppServerSession {
         let Some(model) = config.model.as_deref().or(self.default_model.as_deref()) else {
             return config.clone();
         };
-        let local_settings = LocalSettings::from(config);
         let mut session_config = config.clone();
         match service_tier_resolution::service_tier_update_for_core(
             config,
-            &local_settings.notices,
+            &config.notices,
             model,
             &self.available_models,
         ) {
@@ -2200,21 +2206,26 @@ impl AppServerSession {
     }
 
     pub(crate) fn automatic_thread_name_writer(
-        &mut self,
+        &self,
         thread_id: ThreadId,
         expected_name: Option<String>,
     ) -> AutomaticThreadName {
-        self.automatic_name_writes
-            .retain(|_, gate| Arc::strong_count(gate) > 1);
-        let session = self.request_view();
-        let gate = self
-            .automatic_name_writes
-            .entry(thread_id)
-            .or_insert_with(|| Arc::new(Semaphore::new(/*permits*/ 1)));
+        let gate = {
+            let mut writes = self
+                .automatic_name_writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            writes.retain(|_, gate| Arc::strong_count(gate) > 1);
+            Arc::clone(
+                writes
+                    .entry(thread_id)
+                    .or_insert_with(|| Arc::new(Semaphore::new(/*permits*/ 1))),
+            )
+        };
         AutomaticThreadName {
-            session,
+            session: self.request_view(),
             thread_id,
-            gate: Arc::clone(gate),
+            gate,
             expected_name,
         }
     }
@@ -2224,7 +2235,12 @@ impl AppServerSession {
         thread_id: ThreadId,
         name: String,
     ) -> Result<()> {
-        let gate = self.automatic_name_writes.get(&thread_id).cloned();
+        let gate = self
+            .automatic_name_writes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&thread_id)
+            .cloned();
         let _permit = match &gate {
             // The UI awaits manual renames. Never hold it up behind a native Cloud RPC.
             Some(gate) if matches!(&self.request_handle, AppServerRequestHandle::Cloud(_)) => {
@@ -2250,7 +2266,10 @@ impl AppServerSession {
         self.side_chat_fork_names.remove(&thread_id);
         if let Some(gate) = gate.as_ref() {
             gate.close();
-            self.automatic_name_writes.remove(&thread_id);
+            self.automatic_name_writes
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&thread_id);
         }
         Ok(())
     }
@@ -2815,9 +2834,8 @@ fn remove_permission_config_overrides(config: &mut Option<HashMap<String, serde_
 }
 
 fn service_tier_override_from_config(config: &Config) -> Option<Option<String>> {
-    let local_settings = LocalSettings::from(config);
     config.service_tier.clone().map(Some).or_else(|| {
-        (local_settings.notices.fast_default_opt_out == Some(true))
+        (config.notices.fast_default_opt_out == Some(true))
             .then(|| Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string()))
     })
 }
@@ -4115,7 +4133,7 @@ mod tests {
         let mut launch_choices = StartupLaunchChoices::default();
         launch_choices.model = Some("local-model".to_string());
         launch_choices.effort = Some(serde_json::json!("high"));
-        let local_settings = LocalSettings::from(&config);
+        let local_settings = crate::test_support::client_settings(&config);
 
         let (start, sent_params) = tokio::join!(
             start_thread_with_request_handle(
@@ -5066,7 +5084,7 @@ mod tests {
         app_server.available_models = vec![preset];
 
         let resumed = Box::pin(app_server.resume_thread(
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config.clone(),
             thread_id,
             ResumeModelSettings::RestoreFromThread,
@@ -5076,9 +5094,12 @@ mod tests {
         assert_eq!(resumed.session.service_tier, None);
 
         config.service_tier = Some("priority".to_string());
-        let forked =
-            Box::pin(app_server.fork_thread(&LocalSettings::from(&config), config, thread_id))
-                .await?;
+        let forked = Box::pin(app_server.fork_thread(
+            &crate::test_support::client_settings(&config),
+            config,
+            thread_id,
+        ))
+        .await?;
         let fork_id = forked.session.thread_id;
         assert_eq!(forked.session.service_tier.as_deref(), Some("priority"));
         app_server.shutdown().await?;
@@ -5091,7 +5112,7 @@ mod tests {
         let config = build_config(&codex_home).await;
         let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
         let resumed = Box::pin(app_server.resume_thread(
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             fork_id,
             ResumeModelSettings::RestoreFromThread,
@@ -5119,7 +5140,7 @@ mod tests {
             .await?;
         let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&config)).await?;
         let resumed = Box::pin(app_server.resume_thread(
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             config,
             fork_id,
             ResumeModelSettings::RestoreFromThread,
@@ -5146,10 +5167,11 @@ mod tests {
             )
             .expect("create source rollout"),
         )?;
+        let local_settings = crate::test_support::client_settings(&config);
         let mut app_server = crate::start_embedded_app_server_for_picker(&config).await?;
         app_server
             .resume_thread(
-                &LocalSettings::from(&config),
+                &local_settings,
                 config.clone(),
                 source_thread_id,
                 ResumeModelSettings::RestoreFromThread,
@@ -5162,16 +5184,12 @@ mod tests {
         let mut ephemeral_config = config;
         ephemeral_config.ephemeral = true;
         let normal_ephemeral_fork = app_server
-            .fork_thread(
-                &LocalSettings::from(&ephemeral_config),
-                ephemeral_config.clone(),
-                source_thread_id,
-            )
+            .fork_thread(&local_settings, ephemeral_config.clone(), source_thread_id)
             .await?;
         ephemeral_config.model_reasoning_effort = Some(ReasoningEffort::Low);
         let side_fork = app_server
             .fork_side_thread(
-                &LocalSettings::from(&ephemeral_config),
+                &local_settings,
                 ephemeral_config,
                 /*workspace_roots*/ None,
                 source_thread_id,
@@ -5216,7 +5234,7 @@ mod tests {
 
         let fork = app_server
             .fork_thread(
-                &LocalSettings::from(&ephemeral_config),
+                &crate::test_support::client_settings(&ephemeral_config),
                 ephemeral_config,
                 source_thread_id,
             )
@@ -5231,9 +5249,9 @@ mod tests {
     #[tokio::test]
     async fn side_fork_uses_one_request_for_long_paginated_history() -> Result<()> {
         let codex_home = tempfile::tempdir().expect("tempdir");
-        let mut config = build_config(&codex_home).await;
-        config.terminal_resize_reflow.max_rows =
-            crate::legacy_core::config::TerminalResizeReflowMaxRows::Limit(100);
+        let config = build_config(&codex_home).await;
+        let mut local_settings = crate::test_support::client_settings(&config);
+        local_settings.tui.terminal_resize_reflow_max_rows = Some(100);
         let filename_ts = "2025-01-05T12-00-00";
         let source_id = create_fake_paginated_rollout(
             codex_home.path(),
@@ -5289,7 +5307,7 @@ mod tests {
         let mut app_server = crate::start_embedded_app_server_for_picker(&config).await?;
         let resumed = app_server
             .resume_thread(
-                &LocalSettings::from(&config),
+                &local_settings,
                 config.clone(),
                 source_thread_id,
                 ResumeModelSettings::RestoreFromThread,
@@ -5304,7 +5322,7 @@ mod tests {
         let next_request_id = app_server.next_request_id;
         let side = app_server
             .fork_side_thread(
-                &LocalSettings::from(&side_config),
+                &local_settings,
                 side_config,
                 /*workspace_roots*/ None,
                 source_thread_id,
@@ -5375,7 +5393,11 @@ mod tests {
         );
 
         let error = app_server
-            .fork_thread(&LocalSettings::from(&config), config, ThreadId::new())
+            .fork_thread(
+                &crate::test_support::client_settings(&config),
+                config,
+                ThreadId::new(),
+            )
             .await
             .expect_err("cloud fork should be unavailable");
 
@@ -5402,14 +5424,15 @@ mod tests {
             )
             .expect("create rollout"),
         )?;
+        let local_settings = crate::test_support::client_settings(&config);
         let mut app_server = crate::start_embedded_app_server_for_picker(&config).await?;
 
         let regular = app_server
-            .fork_thread(&LocalSettings::from(&config), config.clone(), thread_id)
+            .fork_thread(&local_settings, config.clone(), thread_id)
             .await?;
         let side = app_server
             .fork_side_thread(
-                &LocalSettings::from(&config),
+                &local_settings,
                 config,
                 /*workspace_roots*/ None,
                 thread_id,
@@ -5636,7 +5659,7 @@ mod tests {
 
         let started = started_thread_from_resume_response(
             response.clone(),
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             /*cwd_convention*/ None,
         )
         .await
@@ -5706,7 +5729,7 @@ mod tests {
         };
         let started = started_thread_from_resume_response(
             response.clone(),
-            &LocalSettings::from(&embedded_config),
+            &crate::test_support::client_settings(&embedded_config),
             /*cwd_convention*/ None,
         )
         .await
@@ -5721,7 +5744,7 @@ mod tests {
         empty_roots_response.cwd = LegacyAppPathString::from_string(server_cwd);
         let started = started_thread_from_resume_response(
             empty_roots_response,
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
             Some(PathConvention::Posix),
         )
         .await
@@ -5772,7 +5795,7 @@ mod tests {
                 command.response.send(Ok(Ok(reply))).unwrap();
             }
         });
-        let mut settings = LocalSettings::from(&config);
+        let mut settings = crate::test_support::client_settings(&config);
         settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
         settings.tui.terminal_resize_reflow_max_rows = Some(1);
         server
@@ -5892,7 +5915,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             /*reasoning_effort*/ None,
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
         )
         .await
         .expect("session should map");
@@ -5930,7 +5953,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             /*reasoning_effort*/ None,
-            &LocalSettings::from(&config),
+            &crate::test_support::client_settings(&config),
         )
         .await
         .expect("session should map");

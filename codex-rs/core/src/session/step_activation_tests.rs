@@ -789,7 +789,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
         .expect("capture initial step");
     let refresh = session
         .mcp_refresh
-        .acquire()
+        .acquire("test")
         .await
         .expect("MCP refresh lock");
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);

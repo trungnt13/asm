@@ -2,8 +2,6 @@
 source: tui/src/status/tests.rs
 expression: rendered
 ---
-/status
-
   >_ ASM (v<VERSION>)
 
   Model:           gpt-5.6-sol (reasoning none, summaries auto)

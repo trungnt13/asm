@@ -63,7 +63,7 @@ async fn appended_history_is_readable_after_metadata_failure() {
     else {
         panic!("expected appended user message");
     };
-    assert_eq!(saved.item, message);
+    assert_eq!(saved.item.as_ref(), &message);
     live.discard().await.expect("remove writer");
 }
 

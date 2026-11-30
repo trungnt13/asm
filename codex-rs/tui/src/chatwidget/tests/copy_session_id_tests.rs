@@ -28,6 +28,7 @@ async fn slash_copyid_copies_displayed_session_without_status_or_response() {
                 text,
                 label,
                 format,
+                feedback: None,
             } => Some((text.to_string(), label, format)),
             _ => None,
         });

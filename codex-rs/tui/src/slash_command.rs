@@ -226,6 +226,7 @@ impl SlashCommand {
                 | SlashCommand::Sync
                 | SlashCommand::Copy
                 | SlashCommand::CopyId
+                | SlashCommand::Archive
                 | SlashCommand::Agents
                 | SlashCommand::Export
                 | SlashCommand::Raw

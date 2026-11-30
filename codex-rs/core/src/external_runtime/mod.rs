@@ -336,7 +336,7 @@ async fn run_conversation(
     );
     let auto_compact_window = if native_runtime == NativeRuntime::ClaudeCode && thread_spawn_child {
         turn.config.role_model_context_window.or_else(|| {
-            (turn.multi_agent_version == MultiAgentVersion::V2)
+            (turn.multi_agent_version.uses_v2_runtime())
                 .then(|| {
                     turn.config
                         .subagent_model_context_windows

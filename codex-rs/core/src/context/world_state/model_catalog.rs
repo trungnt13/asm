@@ -54,12 +54,12 @@ impl ModelCatalogState {
                 };
             }
         };
-        if multi_agent_version != MultiAgentVersion::V2 || configured.is_none() {
+        if !multi_agent_version.uses_v2_runtime() || configured.is_none() {
             // Preserve stable automatic ordering without reordering explicit choices.
             models.sort_by(|left, right| left.model.cmp(&right.model));
         }
         if models.is_empty() {
-            if multi_agent_version == MultiAgentVersion::V2 && configured.is_some() {
+            if multi_agent_version.uses_v2_runtime() && configured.is_some() {
                 catalog.push_str("No model overrides are advertised by subagent_model_list.\n");
             } else {
                 catalog.push_str("No picker-visible model overrides are currently loaded.\n");

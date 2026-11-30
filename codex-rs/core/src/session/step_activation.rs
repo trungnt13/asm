@@ -348,6 +348,13 @@ impl Session {
                 reason: "Native runtime environments cannot change during a turn".to_string(),
             };
         }
+        if update.service_tier.is_some()
+            && let Some(reason) = crate::agent::host::service_tier_override_rejection(self)
+        {
+            return TurnSettingsUpdateOutcome::Rejected {
+                reason: reason.into(),
+            };
+        }
         if update
             .model
             .as_ref()

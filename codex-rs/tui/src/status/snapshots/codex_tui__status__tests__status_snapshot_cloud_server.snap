@@ -3,8 +3,6 @@ source: tui/src/status/tests.rs
 assertion_line: 1825
 expression: sanitized
 ---
-/status
-
   >_ ASM (v<VERSION>)
 
   Visit https://chatgpt.com/settings/usage for up-to-date

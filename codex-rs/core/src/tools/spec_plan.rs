@@ -718,20 +718,20 @@ pub(crate) fn tool_suggest_enabled(turn_context: &TurnContext) -> bool {
 }
 
 fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
-    turn_context.multi_agent_version == MultiAgentVersion::V2
+    turn_context.multi_agent_version.uses_v2_runtime()
 }
 
 fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled | MultiAgentVersion::V1 => false,
-        MultiAgentVersion::V2 => {
+        MultiAgentVersion::V2 | MultiAgentVersion::V3 => {
             !turn_context.config.multi_agent_v2.disable_native_tools
                 && !turn_context
                     .config
                     .subagent_collaboration_disabled(&turn_context.session_source)
                 && (turn_context.session_source.get_agent_path().is_none()
                     || match model_info.multi_agent_version {
-                        Some(MultiAgentVersion::V2) => true,
+                        Some(MultiAgentVersion::V2 | MultiAgentVersion::V3) => true,
                         Some(MultiAgentVersion::Disabled | MultiAgentVersion::V1) => false,
                         None => matches!(
                             NativeRuntime::for_model(&model_info.slug),
@@ -752,7 +752,7 @@ fn required_child_management_tool_names(
 
     let (namespace, names): (_, &[&str]) = match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled | MultiAgentVersion::V1 => return Vec::new(),
-        MultiAgentVersion::V2 => (
+        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
@@ -1416,7 +1416,7 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
     let turn_context = context.turn_context;
     if collab_tools_enabled(turn_context, context.model_info) {
         let external_model_aliases = if turn_context.config.load_external_models_json {
-            let models = if turn_context.multi_agent_version == MultiAgentVersion::V2
+            let models = if turn_context.multi_agent_version.uses_v2_runtime()
                 && turn_context
                     .config
                     .multi_agent_v2
@@ -1588,11 +1588,19 @@ pub(crate) fn register_multi_agent_v2_communication_tools(
         NativeReview::Disabled
     };
     if !turn_context.config.multi_agent_v2.disable_direct_message {
+        let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
+        let send_message_description = if v3 {
+            Some(
+                "Send a message to an agent. An idle worker starts a new turn in its existing conversation, Claude workers queue messages; use followup_task to start them explicitly. Messages to /root follow its wake policy.",
+            )
+        } else {
+            model_messages.multi_agent_tool_description_override("send_message")
+        };
         registry.register_trusted_with_native_review(
             multi_agent_v2_handler(
                 SendMessageHandlerV2,
                 tool_namespace,
-                model_messages.multi_agent_tool_description_override("send_message"),
+                send_message_description,
                 model_messages.multi_agent_tool_parameters_override("send_message"),
             ),
             exposure,

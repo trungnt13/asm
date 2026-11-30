@@ -188,7 +188,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
     fs::write(
         home.path().join("config.toml"),
         format!(
-            "model = \"gpt-5.6-terra\"\n\
+            "{}\n\
          cli_auth_credentials_store = \"file\"\n\
          suppress_unstable_features_warning = true\nanalytics.enabled = false\n\
          windows.sandbox = \"unelevated\"\n\
@@ -196,6 +196,12 @@ async fn daemon_startup(command: &str) -> Result<()> {
          {}\n\
          notice.model_migrations.\"gpt-5.6-terra\" = \"gpt-6-sol\"\n\
          [projects.{}]\n{}\n",
+            if command == "bedrock-running" {
+                // Let the first thread use the model from the selected provider's catalog.
+                "tui.status_line=[\"provider\"]"
+            } else {
+                "model = \"gpt-5.6-terra\""
+            },
             if command == "discovered" {
                 "tui.status_line=[\"model\",\"thread-id\",\"thread-name\"]\nfeatures.daemon_auto_start=false"
             } else {

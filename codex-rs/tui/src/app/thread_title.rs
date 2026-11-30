@@ -71,7 +71,7 @@ impl App {
     /// Generate a title without blocking the UI loop.
     pub(super) fn generate_thread_title(
         &mut self,
-        app_server: &mut AppServerSession,
+        app_server: &AppServerSession,
         thread_id: ThreadId,
         destination: ThreadTitleDestination,
         prompt: String,

@@ -544,10 +544,7 @@ fn spawn_agent_models_description(
         Ok(models) => models,
         Err(error) => return error,
     };
-    if visible_models.is_empty()
-        && multi_agent_version == MultiAgentVersion::V2
-        && configured.is_some()
-    {
+    if visible_models.is_empty() && multi_agent_version.uses_v2_runtime() && configured.is_some() {
         return "No model overrides are advertised by subagent_model_list.".to_string();
     }
     if visible_models.is_empty() {

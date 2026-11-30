@@ -1318,6 +1318,15 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         record_delivered_additional_context(sess, turn_context, model_info, context).await;
     }
     let initial_input = initial_input.unwrap_or_default();
+    // A forced interrupt can drop the drained batch while a checkpoint is waiting.
+    // Record hosted follow-ups and their injected corrections before that wait.
+    let batch_hosted_mail = persist_context == PersistContext::SteeredUserInput
+        && turn_context.config.multi_agent_v2.disable_native_tools
+        && pending_input.iter().any(|entry| matches!(
+            &entry.input,
+            TurnInput::ResponseItem(item) if matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. })
+        ));
+    let mut checkpoint_agent_mail = false;
     let mut blocked_input = false;
     let mut accepted_user_input = false;
     let mut input_error = None;
@@ -1343,6 +1352,16 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         } else {
             if let Some(context) = additional_context {
                 record_delivered_additional_context(sess, turn_context, model_info, context).await;
+            }
+            if batch_hosted_mail
+                && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref()
+            {
+                sess.record_inter_agent_communication(turn_context, model_info, mail.clone())
+                    .await;
+                record_additional_contexts(sess, turn_context, hook_outcome.additional_contexts)
+                    .await;
+                checkpoint_agent_mail = true;
+                continue;
             }
             // Tool outputs retain their durability barrier, including in mixed input batches.
             let input_persist_context = if persist_context == PersistContext::SteeredUserInput
@@ -1379,6 +1398,9 @@ pub(crate) async fn run_hooks_and_record_input_entries(
                 }
             }
         }
+    }
+    if checkpoint_agent_mail {
+        sess.ensure_rollout_materialized(persist_context).await;
     }
     // The batch has left the input queue. Persist every accepted item before the
     // optional lookup can suspend this task long enough for an interrupt to abort it.
@@ -3311,7 +3333,9 @@ async fn try_run_sampling_request(
     let effort = sess
         .reasoning_effort_for_request(&step_context.settings, super::RequestEffortUsage::Sampling)
         .await;
-    let sampling_timing_guard = turn_context.turn_timing_state.begin_sampling();
+    let sampling_timing_guard = turn_context
+        .turn_timing_state
+        .begin_sampling(&step_context.session_telemetry);
     let mut response_id_for_assessment = None;
     let mut answer_moderation: Option<codex_protocol::protocol::TargetedAnswerModeration> = None;
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;

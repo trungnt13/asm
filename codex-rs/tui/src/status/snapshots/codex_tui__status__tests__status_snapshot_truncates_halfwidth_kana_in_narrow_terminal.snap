@@ -2,8 +2,6 @@
 source: tui/src/status/tests.rs
 expression: sanitized
 ---
-/status
-
   >_ ASM (v<VERSION>)
 
   Visit https://chatgpt.com/settings/usage

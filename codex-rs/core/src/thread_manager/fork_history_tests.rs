@@ -123,6 +123,14 @@ async fn interrupted_snapshot_closes_only_child_pending_calls(kind: &str) {
         .collect();
     let mut history = ContextManager::default();
     history.replace_annotated(envelopes.clone());
+    // Restoration assigns sampling identities to legacy items without altering their content
+    // or other metadata. The closed call must survive prompt normalization unchanged.
+    let mut envelopes = envelopes;
+    for (envelope, sequence) in envelopes.iter_mut().zip(1_u64..) {
+        let metadata = envelope.metadata.get_or_insert_default();
+        metadata.history_sequence = Some(sequence);
+        metadata.sampled_through_sequence = Some(0);
+    }
     assert_eq!(
         history
             .for_prompt_annotated(&[InputModality::Text], &InlineAttachmentStore)

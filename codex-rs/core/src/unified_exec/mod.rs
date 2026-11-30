@@ -98,6 +98,7 @@ fn trace_id(id: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= MAX_TRACE_ID_BYTES).then_some(id)
 }
 
+#[derive(Clone)]
 pub(crate) struct UnifiedExecContext {
     pub session: Arc<Session>,
     pub step_context: Arc<StepContext>,
@@ -174,7 +175,7 @@ impl ProcessStore {
 }
 
 pub(crate) struct UnifiedExecProcessManager {
-    pub(crate) launch_failure_writes: TaskTracker,
+    pub(crate) startup_publications: TaskTracker,
     process_store: Mutex<ProcessStore>,
     background_terminal_timeout_bounds: BackgroundTerminalTimeoutBounds,
 }
@@ -182,7 +183,7 @@ pub(crate) struct UnifiedExecProcessManager {
 impl UnifiedExecProcessManager {
     pub(crate) fn new(background_terminal_timeout_bounds: BackgroundTerminalTimeoutBounds) -> Self {
         Self {
-            launch_failure_writes: TaskTracker::new(),
+            startup_publications: TaskTracker::new(),
             process_store: Mutex::new(ProcessStore::default()),
             background_terminal_timeout_bounds,
         }
