@@ -61,6 +61,11 @@ impl FeedbackRequestProcessor {
                 "sending feedback is disabled by configuration",
             ));
         }
+        if !codex_feedback::SENTRY_UPLOAD_ENABLED {
+            return Err(invalid_request(
+                "Sentry feedback upload is not enabled in this build; use feedback/save to save locally",
+            ));
+        }
         self.feedback_response(params, /*save_path*/ None)
             .await
             .map(|response| Some(response.into()))

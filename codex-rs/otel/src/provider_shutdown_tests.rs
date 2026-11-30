@@ -1,10 +1,10 @@
 use super::Context;
-use super::OTelSdkResult;
 use super::OtelProvider;
 use super::SdkTracerProvider;
-use super::Span;
-use super::SpanData;
-use super::SpanProcessor;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::Span;
+use opentelemetry_sdk::trace::SpanData;
+use opentelemetry_sdk::trace::SpanProcessor;
 use pretty_assertions::assert_eq;
 use std::io::ErrorKind;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -155,6 +155,7 @@ fn test_provider(behavior: ShutdownBehavior) -> TestProvider {
 
     TestProvider {
         provider: OtelProvider {
+            #[cfg(feature = "otlp")]
             headers_helper: None,
             logger: None,
             tracer_provider: Some(tracer_provider),

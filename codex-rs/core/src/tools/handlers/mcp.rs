@@ -255,7 +255,7 @@ impl McpHandler {
             .session
             .services
             .analytics_events_client
-            .is_enabled()
+            .consent_enabled()
             && prepared.is_some_and(codex_mcp::PreparedMcpCall::is_host_owned_apps);
         let mcp_tool = prepared.map(|call| {
             McpToolContext::from_prepared_call(

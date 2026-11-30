@@ -74,6 +74,7 @@ async fn runtime_delivery_signs_each_batch_and_strips_cross_origin_auth() {
         );
         // Inject the selected context at the delivery boundary for the loopback fixture.
         let client = AnalyticsEventsClient {
+            consent_enabled: true,
             queue: Some(AnalyticsEventsQueue::new(
                 credentials,
                 AnalyticsEventsDestination::Http {
@@ -201,8 +202,10 @@ async fn analytics_between_model_calls_keeps_the_selected_api_resources() {
         let destination = AnalyticsEventsDestination::from_base_url(
             server.uri().into(),
             info.build_header_map().unwrap(),
-        );
+        )
+        .expect("analytics destination");
         let analytics = AnalyticsEventsClient {
+            consent_enabled: true,
             queue: Some(AnalyticsEventsQueue::new(
                 Arc::clone(&credentials),
                 destination,

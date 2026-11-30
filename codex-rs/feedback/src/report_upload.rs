@@ -17,29 +17,16 @@ use sentry::types::Dsn;
 use sentry::types::Uuid;
 
 use crate::FeedbackAttachment;
+use crate::FeedbackDelivery;
 use crate::FeedbackSnapshot;
-use crate::MAX_DECODED_UPLOAD_BYTES;
 use crate::MAX_EVENT_BYTES;
-use crate::SENTRY_DSN;
 use crate::upload;
+use crate::upload::MAX_DECODED_UPLOAD_BYTES;
+use crate::upload::SENTRY_DSN;
 
 // Background parts must tolerate slow links without inheriting the interactive
 // upload's ten-second budget. The report API can cancel the request at any time.
 const REPORT_PART_UPLOAD_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 300);
-
-/// The upstream HTTP result, not proof of durable storage in Sentry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FeedbackDelivery {
-    Accepted {
-        retry_after: Option<Duration>,
-    },
-    Rejected {
-        status: u16,
-        retry_after: Option<Duration>,
-    },
-    /// No response was received. The upstream may still have accepted the envelope.
-    Unconfirmed,
-}
 
 /// Sends persisted report parts without retries or request diagnostics.
 pub struct FeedbackTransport {

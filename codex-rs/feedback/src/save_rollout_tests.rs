@@ -1,5 +1,6 @@
 //! Regression coverage for complete, bounded file selection during local saving.
 use crate::*;
+use anyhow::Result;
 use pretty_assertions::assert_eq;
 
 fn rollout_name() -> String {
@@ -90,18 +91,21 @@ fn save_preserves_duplicate_names_and_rejects_missing_selected_files() -> Result
     .unwrap_err();
     assert!(format!("{error:#}").contains("selected attachment"));
     assert_eq!(fs::read_dir(output.path())?.count(), 0);
-    // Upload still uses its existing best-effort aggregation and skips the missing rollout.
-    let snapshot = CodexFeedback::new().snapshot(/*session_id*/ None);
-    let uploaded = snapshot
-        .feedback_attachments(
-            &sentry::protocol::EnvelopeHeaders::default(),
-            /*include_logs*/ false,
-            Vec::new(),
-            &paths,
-            /*logs_override*/ None,
-        )
-        .collect::<Result<Vec<_>>>()?;
-    assert_eq!(uploaded.len(), 1);
-    assert_eq!(uploaded[0].filename, "rollouts.tar.gz");
+    #[cfg(feature = "sentry-upload")]
+    {
+        // Upload still uses its existing best-effort aggregation and skips the missing rollout.
+        let snapshot = CodexFeedback::new().snapshot(/*session_id*/ None);
+        let uploaded = snapshot
+            .feedback_attachments(
+                &sentry::protocol::EnvelopeHeaders::default(),
+                /*include_logs*/ false,
+                Vec::new(),
+                &paths,
+                /*logs_override*/ None,
+            )
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(uploaded.len(), 1);
+        assert_eq!(uploaded[0].filename, "rollouts.tar.gz");
+    }
     Ok(())
 }

@@ -134,6 +134,9 @@ libc = { workspace = true }
 codex-windows-sandbox = { workspace = true }
 
 [dev-dependencies]
+codex-analytics = { workspace = true, features = ["analytics-export"] }
+codex-feedback = { workspace = true, features = ["sentry-upload"] }
+codex-otel = { workspace = true, features = ["otlp"] }
 codex-message-board = { workspace = true }
 codex-message-board-mcp = { workspace = true }
 zip = { workspace = true }

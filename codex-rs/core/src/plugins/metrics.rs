@@ -14,7 +14,12 @@ pub(crate) async fn sidecar_for_command(
     cwd: &PathUri,
     environment: &Environment,
 ) -> Option<PluginMetricsSidecar> {
-    if !ctx.session.services.analytics_events_client.is_enabled() {
+    if !ctx
+        .session
+        .services
+        .analytics_events_client
+        .has_event_destination()
+    {
         return None;
     }
     let resolved = ctx

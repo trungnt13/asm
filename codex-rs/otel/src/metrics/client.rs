@@ -1,6 +1,5 @@
 use crate::config::OtelExporter;
-use crate::config::OtelHttpProtocol;
-use crate::headers_helper::HeadersHelper;
+use crate::config::SERVICE_VERSION_ATTRIBUTE;
 use crate::metrics::MetricsError;
 use crate::metrics::Result;
 use crate::metrics::config::MetricsConfig;
@@ -21,18 +20,6 @@ use opentelemetry::metrics::Gauge;
 use opentelemetry::metrics::Histogram;
 use opentelemetry::metrics::Meter;
 use opentelemetry::metrics::MeterProvider as _;
-use opentelemetry_otlp::Compression;
-use opentelemetry_otlp::OTEL_EXPORTER_OTLP_COMPRESSION;
-use opentelemetry_otlp::OTEL_EXPORTER_OTLP_HEADERS;
-use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_COMPRESSION;
-use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_HEADERS;
-use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_TIMEOUT;
-use opentelemetry_otlp::Protocol;
-use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_otlp::WithHttpConfig;
-use opentelemetry_otlp::WithTonicConfig;
-use opentelemetry_otlp::tonic_types::metadata::MetadataMap;
-use opentelemetry_otlp::tonic_types::transport::ClientTlsConfig;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::InstrumentKind;
 use opentelemetry_sdk::metrics::ManualReader;
@@ -42,7 +29,6 @@ use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::reader::MetricReader;
-use opentelemetry_semantic_conventions as semconv;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -52,6 +38,10 @@ use std::sync::RwLock;
 use std::sync::Weak;
 use std::time::Duration;
 use tracing::debug;
+
+#[cfg(feature = "otlp")]
+#[path = "otlp.rs"]
+mod otlp;
 
 #[cfg(test)]
 #[path = "client_tests.rs"]
@@ -356,7 +346,17 @@ impl MetricsClient {
     }
 
     pub(crate) fn new_with_exporters<E: ExporterScope>(config: MetricsConfig) -> Result<Self> {
+        debug_assert!(E::METRICS);
+        if let MetricsExporter::Otlp(exporter) = &config.exporter {
+            exporter
+                .ensure_available()
+                .map_err(|message| MetricsError::InvalidConfig {
+                    message: message.into(),
+                })?;
+        }
+
         let MetricsConfig {
+            #[cfg(feature = "otlp")]
             headers_helper,
             http_client_factory,
             environment,
@@ -372,10 +372,7 @@ impl MetricsClient {
         validate_tags(&default_tags)?;
 
         let mut resource_attributes = Vec::with_capacity(4);
-        resource_attributes.push(KeyValue::new(
-            semconv::attribute::SERVICE_VERSION,
-            service_version,
-        ));
+        resource_attributes.push(KeyValue::new(SERVICE_VERSION_ATTRIBUTE, service_version));
         resource_attributes.push(KeyValue::new(ENV_ATTRIBUTE, environment));
         resource_attributes.extend(os_resource_attributes());
 
@@ -398,37 +395,28 @@ impl MetricsClient {
             MetricsExporter::InMemory(exporter) => {
                 build_provider(resource, exporter, export_interval, runtime_reader.clone())
             }
-            MetricsExporter::Otlp(exporter) => {
-                if matches!(
-                    crate::config::resolve_exporter(&exporter),
-                    OtelExporter::None
-                ) {
-                    let mut builder = SdkMeterProvider::builder().with_resource(resource);
-                    if let Some(reader) = &runtime_reader {
-                        builder = builder.with_reader(SharedManualReader::new(Arc::clone(reader)));
-                    }
-                    let provider = builder.build();
-                    let meter = provider.meter(METER_NAME);
-                    (provider, meter)
-                } else {
-                    let temporality = otlp_metrics_temporality(
-                        &exporter,
-                        std::env::var("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE")
-                            .ok()
-                            .as_deref(),
-                    );
-                    let exporter = crate::network_policy::PolicyExporter {
-                        exporter: build_otlp_metric_exporter::<E>(
-                            exporter,
-                            temporality,
-                            &http_client_factory,
-                            headers_helper,
-                            /*compression*/ None,
-                        )?,
-                        policy: http_client_factory.network_policy().clone(),
-                    };
-                    build_provider(resource, exporter, export_interval, runtime_reader.clone())
+            MetricsExporter::Otlp(OtelExporter::None | OtelExporter::Statsig) => {
+                let mut builder = SdkMeterProvider::builder().with_resource(resource);
+                if let Some(reader) = &runtime_reader {
+                    builder = builder.with_reader(SharedManualReader::new(Arc::clone(reader)));
                 }
+                let provider = builder.build();
+                let meter = provider.meter(METER_NAME);
+                (provider, meter)
+            }
+            #[cfg(feature = "otlp")]
+            MetricsExporter::Otlp(
+                exporter @ (OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. }),
+            ) => {
+                let exporter =
+                    otlp::metric_exporter::<E>(exporter, &http_client_factory, headers_helper)?;
+                build_provider(resource, exporter, export_interval, runtime_reader.clone())
+            }
+            #[cfg(not(feature = "otlp"))]
+            MetricsExporter::Otlp(
+                OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. },
+            ) => {
+                unreachable!("OTLP availability was checked before setting up metrics")
             }
         };
 
@@ -666,131 +654,4 @@ where
     let provider = provider_builder.with_reader(reader).build();
     let meter = provider.meter(METER_NAME);
     (provider, meter)
-}
-
-fn otlp_metrics_temporality(exporter: &OtelExporter, preference: Option<&str>) -> Temporality {
-    // Select before resolving Statsig to OTLP so its built-in route stays Delta.
-    match exporter {
-        OtelExporter::None | OtelExporter::Statsig => Temporality::Delta,
-        OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. } => match preference {
-            Some(value) if value.eq_ignore_ascii_case("cumulative") => Temporality::Cumulative,
-            Some(value) if value.eq_ignore_ascii_case("lowmemory") => Temporality::LowMemory,
-            // Preserve Codex's existing default for unset, empty, or unknown values.
-            _ => Temporality::Delta,
-        },
-    }
-}
-
-fn build_otlp_metric_exporter<E: ExporterScope>(
-    exporter: OtelExporter,
-    temporality: Temporality,
-    factory: &codex_http_client::HttpClientFactory,
-    headers_helper: Option<Arc<HeadersHelper>>,
-    compression: Option<Compression>,
-) -> Result<opentelemetry_otlp::MetricExporter> {
-    match exporter {
-        OtelExporter::None => Err(MetricsError::ExporterDisabled),
-        OtelExporter::Statsig => {
-            // Leave explicit OTLP overrides to the SDK.
-            let compression = [
-                OTEL_EXPORTER_OTLP_METRICS_COMPRESSION,
-                OTEL_EXPORTER_OTLP_COMPRESSION,
-                OTEL_EXPORTER_OTLP_METRICS_HEADERS,
-                OTEL_EXPORTER_OTLP_HEADERS,
-            ]
-            .into_iter()
-            .all(|key| std::env::var_os(key).is_none())
-            .then_some(Compression::Zstd);
-            build_otlp_metric_exporter::<E>(
-                crate::config::resolve_exporter(&OtelExporter::Statsig),
-                temporality,
-                factory,
-                /*headers_helper*/ None,
-                compression,
-            )
-        }
-        OtelExporter::OtlpGrpc { .. } if !E::ALL => Err(MetricsError::InvalidConfig {
-            message: "this provider requires OTLP/HTTP for metrics".into(),
-        }),
-        OtelExporter::OtlpGrpc {
-            endpoint,
-            headers,
-            tls,
-        } => {
-            debug!("Using OTLP Grpc exporter for metrics: {endpoint}");
-
-            let header_map = crate::otlp::build_header_map(&headers);
-
-            let base_tls_config = ClientTlsConfig::new()
-                .with_enabled_roots()
-                .assume_http2(true);
-
-            let tls_config = match tls.as_ref() {
-                Some(tls) => crate::otlp::build_grpc_tls_config(&endpoint, base_tls_config, tls)
-                    .map_err(|err| MetricsError::InvalidConfig {
-                        message: err.to_string(),
-                    })?,
-                None => base_tls_config,
-            };
-
-            opentelemetry_otlp::MetricExporter::builder()
-                .with_tonic()
-                .with_endpoint(endpoint)
-                .with_temporality(temporality)
-                .with_metadata(MetadataMap::from_headers(header_map))
-                .with_tls_config(tls_config)
-                .build()
-                .map_err(|source| MetricsError::ExporterBuild { source })
-        }
-        OtelExporter::OtlpHttp {
-            endpoint,
-            headers,
-            protocol,
-            tls,
-        } => {
-            debug!("Using OTLP Http exporter for metrics: {endpoint}");
-
-            let protocol = match protocol {
-                OtelHttpProtocol::Binary => Protocol::HttpBinary,
-                OtelHttpProtocol::Json => Protocol::HttpJson,
-            };
-
-            let mut exporter_builder = opentelemetry_otlp::MetricExporter::builder()
-                .with_http()
-                .with_endpoint(endpoint)
-                .with_temporality(temporality)
-                .with_protocol(protocol)
-                .with_headers(headers);
-
-            if let Some(compression) = compression {
-                exporter_builder = exporter_builder.with_compression(compression);
-            }
-
-            if E::CONFIGURE_HTTP_CLIENT {
-                if headers_helper.is_some() || factory.network_policy().is_managed() {
-                    let client = crate::otlp::build_async_http_client(
-                        factory,
-                        tls.as_ref(),
-                        OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
-                        headers_helper,
-                    )
-                    .map_err(|err| MetricsError::InvalidConfig {
-                        message: err.to_string(),
-                    })?;
-                    exporter_builder = exporter_builder.with_http_client(client);
-                } else if let Some(tls) = tls.as_ref() {
-                    let client =
-                        crate::otlp::build_http_client(tls, OTEL_EXPORTER_OTLP_METRICS_TIMEOUT)
-                            .map_err(|err| MetricsError::InvalidConfig {
-                                message: err.to_string(),
-                            })?;
-                    exporter_builder = exporter_builder.with_http_client(client);
-                }
-            }
-
-            exporter_builder
-                .build()
-                .map_err(|source| MetricsError::ExporterBuild { source })
-        }
-    }
 }

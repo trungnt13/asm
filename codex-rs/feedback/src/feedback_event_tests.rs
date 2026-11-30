@@ -2,7 +2,7 @@
 
 use crate::CodexFeedback;
 use crate::FeedbackUploadOptions;
-use crate::UPLOAD_TIMEOUT;
+use crate::upload::UPLOAD_TIMEOUT;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use flate2::read::GzDecoder;

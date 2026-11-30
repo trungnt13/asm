@@ -494,7 +494,7 @@ impl Session {
                 };
                 if task_kind == TaskKind::Regular
                     && session.services.executed_tool_calls.captures_result_bodies()
-                    && session.services.analytics_events_client.is_enabled()
+                    && session.services.analytics_events_client.consent_enabled()
                 {
                     _tool_result_capture = session.services.executed_tool_calls.begin_turn(&ctx);
                 }

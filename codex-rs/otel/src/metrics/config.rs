@@ -1,4 +1,5 @@
 use crate::config::OtelExporter;
+#[cfg(feature = "otlp")]
 use crate::headers_helper::HeadersHelper;
 use crate::metrics::Result;
 use crate::metrics::names::API_CALL_COUNT_METRIC;
@@ -15,6 +16,7 @@ use crate::metrics::validation::validate_tag_key;
 use crate::metrics::validation::validate_tag_value;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use std::collections::BTreeMap;
+#[cfg(feature = "otlp")]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +47,7 @@ pub enum MetricsExporter {
 
 #[derive(Clone, Debug)]
 pub struct MetricsConfig {
+    #[cfg(feature = "otlp")]
     pub(crate) headers_helper: Option<Arc<HeadersHelper>>,
     pub(crate) http_client_factory: codex_http_client::HttpClientFactory,
     pub(crate) environment: String,
@@ -78,6 +81,7 @@ impl MetricsConfig {
             &[]
         };
         Self {
+            #[cfg(feature = "otlp")]
             headers_helper: None,
             http_client_factory: codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
@@ -101,6 +105,7 @@ impl MetricsConfig {
         exporter: InMemoryMetricExporter,
     ) -> Self {
         Self {
+            #[cfg(feature = "otlp")]
             headers_helper: None,
             http_client_factory: codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,

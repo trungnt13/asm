@@ -2,28 +2,56 @@
 
 //! Unit tests for the crate and its related test suites.
 
+#[cfg(feature = "sentry-upload")]
 use std::ffi::OsStr;
+#[cfg(feature = "sentry-upload")]
 use std::fs;
+#[cfg(feature = "sentry-upload")]
 use std::sync::atomic::AtomicUsize;
+#[cfg(feature = "sentry-upload")]
 use std::sync::atomic::Ordering;
+#[cfg(feature = "sentry-upload")]
 use std::time::Duration;
+#[cfg(feature = "sentry-upload")]
+use std::time::Instant;
 
 use super::*;
+#[cfg(feature = "sentry-upload")]
 use crate::FeedbackDiagnostic;
+#[cfg(feature = "sentry-upload")]
+use crate::upload::MAX_DECODED_UPLOAD_BYTES;
+#[cfg(feature = "sentry-upload")]
+use crate::upload::UPLOAD_TIMEOUT;
+#[cfg(feature = "sentry-upload")]
+use anyhow::Result;
+#[cfg(feature = "sentry-upload")]
+use codex_http_client::HttpClientFactory;
+#[cfg(feature = "sentry-upload")]
 use codex_http_client::OutboundProxyPolicy;
+#[cfg(feature = "sentry-upload")]
 use flate2::Compression;
+#[cfg(feature = "sentry-upload")]
 use flate2::read::GzDecoder;
+#[cfg(feature = "sentry-upload")]
 use flate2::write::GzEncoder;
+#[cfg(feature = "sentry-upload")]
 use http::StatusCode;
 use pretty_assertions::assert_eq;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+#[cfg(feature = "sentry-upload")]
 use wiremock::Mock;
+#[cfg(feature = "sentry-upload")]
 use wiremock::MockServer;
+#[cfg(feature = "sentry-upload")]
 use wiremock::ResponseTemplate;
+#[cfg(feature = "sentry-upload")]
 use wiremock::matchers::header;
+#[cfg(feature = "sentry-upload")]
 use wiremock::matchers::header_exists;
+#[cfg(feature = "sentry-upload")]
 use wiremock::matchers::method;
+#[cfg(feature = "sentry-upload")]
 use wiremock::matchers::path;
 
 #[test]
@@ -130,6 +158,7 @@ fn metadata_layer_records_tags_from_feedback_target() {
     pretty_assertions::assert_eq!(snap.tags.get("cached").map(String::as_str), Some("true"));
 }
 
+#[cfg(feature = "sentry-upload")]
 async fn upload_test_feedback(
     feedback: &CodexFeedback,
     dsn: &str,
@@ -156,6 +185,7 @@ async fn upload_test_feedback(
         .await
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_allows_slow_reports() {
     let server = MockServer::start().await;
@@ -179,6 +209,7 @@ async fn feedback_upload_allows_slow_reports() {
         .expect("all three envelopes should finish across twelve seconds of network waits");
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_deadline_stops_retries_and_later_attachments() {
     let server = MockServer::start().await;
@@ -238,6 +269,7 @@ async fn feedback_upload_deadline_stops_retries_and_later_attachments() {
     assert_eq!(requests[1].body, requests[2].body);
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_retries_diagnostics_without_replaying_core() {
     let server = MockServer::start().await;
@@ -297,6 +329,7 @@ async fn feedback_upload_retries_diagnostics_without_replaying_core() {
     assert!(decoded.ends_with("private log contents\n"));
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_delivers_large_files_intact() {
     let suffix = ThreadId::new();
@@ -429,6 +462,7 @@ async fn feedback_upload_delivers_large_files_intact() {
     fs::remove_file(binary_path).unwrap();
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_reports_unreadable_or_oversized_attachments() {
     let oversized_path =
@@ -481,6 +515,7 @@ async fn feedback_upload_reports_unreadable_or_oversized_attachments() {
     fs::remove_file(oversized_path).unwrap();
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_stops_diagnostics_for_sentry_rate_limits() {
     for (accepted_before_limit, rate_limit) in [
@@ -543,6 +578,7 @@ async fn feedback_upload_stops_diagnostics_for_sentry_rate_limits() {
     }
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_reports_rejected_sentry_response_without_exposing_feedback() {
     let server = MockServer::start().await;
@@ -565,6 +601,7 @@ async fn feedback_upload_reports_rejected_sentry_response_without_exposing_feedb
     assert!(!error.contains("private feedback"));
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_does_not_forward_private_data_to_redirect_target() {
     let sentry_server = MockServer::start().await;
@@ -593,6 +630,7 @@ async fn feedback_upload_does_not_forward_private_data_to_redirect_target() {
     );
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_reports_transport_failures() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -614,6 +652,7 @@ async fn feedback_upload_reports_transport_failures() {
     );
 }
 
+#[cfg(feature = "sentry-upload")]
 #[test]
 fn feedback_attachments_gate_connectivity_diagnostics() {
     let extra_filename = format!("codex-feedback-extra-{}.jsonl", ThreadId::new());
@@ -701,6 +740,7 @@ fn feedback_attachments_gate_connectivity_diagnostics() {
     fs::remove_file(extra_path).expect("extra attachment should be removed");
 }
 
+#[cfg(feature = "sentry-upload")]
 #[test]
 fn path_backed_attachments_use_binary_content_types() {
     let suffix = ThreadId::new();
@@ -846,6 +886,7 @@ fn upload_tags_include_client_tags_and_preserve_reserved_fields() {
     );
 }
 
+#[cfg(feature = "sentry-upload")]
 #[path = "feedback_event_tests.rs"]
 mod feedback_event_tests;
 #[path = "metadata_tests.rs"]

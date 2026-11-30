@@ -1,6 +1,8 @@
 //! Exercises lazy feedback attachment reads across rollout representations.
 
 use crate::*;
+#[cfg(feature = "sentry-upload")]
+use anyhow::Result;
 use pretty_assertions::assert_eq;
 
 const JSONL: &[u8] = b"{\"message\":\"old diagnostic\"}\n{\"message\":\"more details\"}\n";
@@ -46,8 +48,13 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(feature = "sentry-upload")]
 #[tokio::test]
 async fn feedback_upload_archives_readable_rollouts_and_undecodable_sources() -> Result<()> {
+    use std::time::Instant;
+
+    use crate::upload::UPLOAD_TIMEOUT;
+    use codex_http_client::HttpClientFactory;
     use codex_http_client::OutboundProxyPolicy;
     use flate2::read::GzDecoder;
     use sentry::protocol::Envelope;

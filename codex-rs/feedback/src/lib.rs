@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
-use std::collections::btree_map::Entry;
 use std::fs;
 use std::io::Read;
 use std::io::Write;
@@ -10,14 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
-use std::time::Instant;
 
-use anyhow::Context;
-use anyhow::Result;
-use anyhow::anyhow;
-use codex_http_client::ClientRouteClass;
-use codex_http_client::HttpClientFactory;
-use codex_http_client::RouteAwareClientPool;
 use codex_login::AuthEnvTelemetry;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
@@ -35,10 +27,18 @@ mod archive;
 mod daemon_logs;
 pub use daemon_logs::daemon_log_attachments;
 pub(crate) mod feedback_diagnostics;
+mod feedback_report;
 mod guardian;
+#[cfg(feature = "sentry-upload")]
+mod interactive_upload;
+#[cfg(feature = "sentry-upload")]
 mod report_upload;
+#[cfg(feature = "sentry-upload")]
 mod rollout_archive;
+#[cfg(feature = "sentry-upload")]
 mod upload;
+#[cfg(not(feature = "sentry-upload"))]
+mod upload_disabled;
 pub use feedback_diagnostics::FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME;
 pub use feedback_diagnostics::FeedbackDiagnostic;
 pub use feedback_diagnostics::FeedbackDiagnostics;
@@ -46,9 +46,14 @@ pub use guardian::GuardianReviewFailures;
 pub use guardian::GuardianReviewRecord;
 pub use guardian::guardian_review_failures;
 pub use guardian::record_guardian_review_failure;
-pub use report_upload::FeedbackDelivery;
+#[cfg(feature = "sentry-upload")]
 pub use report_upload::FeedbackTransport;
+#[cfg(feature = "sentry-upload")]
 pub use report_upload::prepare_report_attachment;
+#[cfg(not(feature = "sentry-upload"))]
+pub use upload_disabled::FeedbackTransport;
+#[cfg(not(feature = "sentry-upload"))]
+pub use upload_disabled::prepare_report_attachment;
 
 /// Filename used for the redacted `codex doctor --json` feedback attachment.
 pub const DOCTOR_REPORT_ATTACHMENT_FILENAME: &str = "codex-doctor-report.json";
@@ -58,18 +63,12 @@ pub const CODEX_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME: &str = "codex-apps-tools-c
 pub const CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME: &str = "codex-app-directory-cache.json";
 /// Filename used for the Windows sandbox log feedback attachment.
 pub const WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME: &str = "windows-sandbox.log";
+/// Whether this build can send feedback to Sentry.
+pub const SENTRY_UPLOAD_ENABLED: bool = cfg!(feature = "sentry-upload");
 const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
-const SENTRY_DSN: &str =
-    "https://ae32ed50620d7a7792c1ce5df38b3e3e@o33249.ingest.us.sentry.io/4510195390611458";
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 300);
 // Raw collection budgets used by the report API, not the interactive upload.
 pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_BYTES: usize = 126 * 1024 * 1024;
-// Bound decoded envelopes, including framing. Do not shorten attachments to fit:
-// they may already be compressed, and callers need an error for incomplete delivery.
-// This bounds the decoded request including framing, not guaranteed attachment storage.
-// https://develop.sentry.dev/sdk/foundations/envelopes/#size-limits
-const MAX_DECODED_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const FEEDBACK_TAGS_TARGET: &str = "feedback_tags";
 // Leave room for every feature, usage settings, and request/auth diagnostics.
@@ -233,7 +232,7 @@ impl CodexFeedback {
         Self::with_capacity(DEFAULT_MAX_BYTES)
     }
 
-    /// Keeps feedback uploads available without retaining diagnostic logs or tags.
+    /// Keeps feedback available without retaining diagnostic logs or tags.
     pub fn disabled() -> Self {
         Self { inner: None }
     }
@@ -555,6 +554,20 @@ pub struct FeedbackUploadOptions<'a> {
     pub logs_override: Option<Vec<u8>>,
 }
 
+/// The upstream HTTP result, not proof of durable storage in Sentry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeedbackDelivery {
+    Accepted {
+        retry_after: Option<Duration>,
+    },
+    Rejected {
+        status: u16,
+        retry_after: Option<Duration>,
+    },
+    /// No response was received. The upstream may still have accepted the envelope.
+    Unconfirmed,
+}
+
 impl FeedbackSnapshot {
     /// Refreshes log bytes while preserving the captured metadata and thread identity.
     pub fn refresh_logs(&mut self, feedback: &CodexFeedback) {
@@ -565,56 +578,6 @@ impl FeedbackSnapshot {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .snapshot_bytes()
         });
-    }
-
-    fn feedback_event(
-        &self,
-        classification: &str,
-        reason: Option<&str>,
-        tags: Option<&BTreeMap<String, String>>,
-        session_source: Option<&SessionSource>,
-    ) -> sentry::protocol::Event<'static> {
-        use sentry::protocol::Event;
-        use sentry::protocol::Exception;
-        use sentry::protocol::Level;
-        use sentry::protocol::Values;
-
-        let level = match classification {
-            "bug" | "bad_result" | "safety_check" => Level::Error,
-            _ => Level::Info,
-        };
-        let custom_title = tags
-            .and_then(|tags| tags.get("feedback_title"))
-            .map(|title| title.trim())
-            .filter(|title| !title.is_empty());
-        let title = custom_title.map_or_else(
-            || {
-                format!(
-                    "[{}]: Codex session {}",
-                    display_classification(classification),
-                    self.thread_id
-                )
-            },
-            str::to_owned,
-        );
-        let mut event = Event {
-            level,
-            message: Some(title.clone()),
-            tags: self.upload_tags(classification, reason, tags, session_source),
-            ..Default::default()
-        };
-        if custom_title.is_some() {
-            // A shared title must not merge independent reports and suppress new-issue alerts.
-            event.fingerprint = vec![event.event_id.to_string().into()].into();
-        }
-        if let Some(reason) = reason {
-            event.exception = Values::from(vec![Exception {
-                ty: title,
-                value: Some(reason.to_string()),
-                ..Default::default()
-            }]);
-        }
-        event
     }
 
     pub fn log_attachment(&self, logs_override: Option<Vec<u8>>) -> FeedbackAttachment {
@@ -640,366 +603,6 @@ impl FeedbackSnapshot {
         }
 
         self.feedback_diagnostics.attachment_text()
-    }
-
-    /// Submit feedback to Sentry with whole attachments within a shared deadline.
-    /// Success means HTTP acceptance, not durable attachment storage. Callers must
-    /// retain their source files; errors can occur after part of a report is accepted.
-    /// https://github.com/getsentry/relay/blob/master/relay-server/src/endpoints/common.rs
-    pub async fn upload_feedback(
-        &self,
-        options: FeedbackUploadOptions<'_>,
-        http_client_factory: &HttpClientFactory,
-    ) -> Result<()> {
-        self.upload_feedback_with_dsn(
-            options,
-            http_client_factory,
-            SENTRY_DSN,
-            Instant::now() + UPLOAD_TIMEOUT,
-        )
-        .await
-    }
-
-    /// Atomically saves the consent-selected report and attachments without uploading.
-    /// Existing paths are rejected and failures never publish a partial archive.
-    pub fn save_feedback(&self, options: FeedbackUploadOptions<'_>, path: &Path) -> Result<()> {
-        let report = serde_json::to_vec(&self.feedback_event(
-            options.classification,
-            options.reason,
-            options.tags,
-            options.session_source.as_ref(),
-        ))?;
-        anyhow::ensure!(
-            report.len() <= MAX_EVENT_BYTES,
-            "feedback event exceeds the size limit"
-        );
-        let logs = options
-            .include_logs
-            .then(|| self.log_attachment(options.logs_override));
-        let diagnostics = self
-            .feedback_diagnostics_attachment_text(options.include_logs)
-            .map(|text| FeedbackAttachment {
-                buffer: text.into_bytes(),
-                filename: FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME.to_string(),
-                content_type: Some("text/plain".to_string()),
-            });
-        archive::save(
-            path,
-            &report,
-            logs.into_iter()
-                .chain(options.extra_attachments)
-                .chain(diagnostics)
-                .map(archive::Input::Owned)
-                .chain(
-                    options
-                        .extra_attachment_paths
-                        .iter()
-                        .map(archive::Input::Path),
-                ),
-            archive::Limits::default(),
-        )
-    }
-
-    async fn upload_feedback_with_dsn(
-        &self,
-        options: FeedbackUploadOptions<'_>,
-        http_client_factory: &HttpClientFactory,
-        dsn: &str,
-        deadline: Instant,
-    ) -> Result<()> {
-        use std::str::FromStr;
-
-        use sentry::protocol::Envelope;
-        use sentry::protocol::EnvelopeItem;
-        use sentry::types::Dsn;
-
-        let started_at = Instant::now();
-        let dsn = Dsn::from_str(dsn).map_err(|error| anyhow!("invalid DSN: {error}"))?;
-
-        let event = self.feedback_event(
-            options.classification,
-            options.reason,
-            options.tags,
-            options.session_source.as_ref(),
-        );
-        let mut envelope = Envelope::new();
-        envelope.add_item(EnvelopeItem::Event(event));
-        let (event_body, event_bytes) =
-            upload::encode_envelope(&envelope).context("failed to serialize feedback event")?;
-        anyhow::ensure!(
-            event_bytes <= MAX_EVENT_BYTES,
-            "feedback event exceeds the size limit"
-        );
-        let headers = envelope.headers().clone();
-        drop(envelope);
-        let client_pool = RouteAwareClientPool::new_without_redirects_or_request_logging(
-            http_client_factory.clone(),
-            ClientRouteClass::Other,
-        );
-        // Accept the report before reading diagnostics; all envelopes share one deadline.
-        let mut rate_limited = false;
-        let status = upload::send_envelope(
-            &client_pool,
-            &dsn,
-            event_body,
-            upload::EnvelopeKind::Event,
-            deadline,
-            &mut rate_limited,
-        )
-        .await?;
-        anyhow::ensure!(
-            status.is_success(),
-            "Sentry rejected feedback upload with HTTP status {status}"
-        );
-
-        let mut attachments = self.feedback_attachments(
-            &headers,
-            options.include_logs,
-            options.extra_attachments,
-            options.extra_attachment_paths,
-            options.logs_override,
-        );
-        let mut uploaded_attachments = 0;
-        let mut attachments_failed = false;
-        // Keep attachments linked to the accepted event, without replaying its contents.
-        // Inspect the upper bound without reading the next file after the deadline.
-        while attachments.size_hint().1 != Some(0) {
-            if rate_limited || Instant::now() >= deadline {
-                attachments_failed = true;
-                tracing::error!(
-                    reason = if rate_limited {
-                        "rate limit"
-                    } else {
-                        "upload deadline"
-                    },
-                    "remaining feedback attachments skipped"
-                );
-                break;
-            }
-            let Some(attachment) = attachments.next() else {
-                break;
-            };
-            if Instant::now() >= deadline {
-                attachments_failed = true;
-                tracing::error!(
-                    "remaining feedback attachments skipped: upload deadline reached while reading attachment"
-                );
-                break;
-            }
-            let mut status = None;
-            let result: Result<()> = async {
-                let body = upload::encode_attachment_envelope(&headers, attachment?)?;
-                let response_status = upload::send_envelope(
-                    &client_pool,
-                    &dsn,
-                    body,
-                    upload::EnvelopeKind::Attachment,
-                    deadline,
-                    &mut rate_limited,
-                )
-                .await
-                .map_err(|error| {
-                    // Transport error strings can contain credential-bearing URLs.
-                    if let Some(cause) = error.downcast_ref::<codex_http_client::RouteAwareRequestError>() {
-                        anyhow!(
-                            "feedback transport failed: class={:?}, timeout={}, connect={}, request={}, body={}",
-                            cause.failure_class(), cause.is_timeout(), cause.is_connect(), cause.is_request(), cause.is_body()
-                        )
-                    } else {
-                        error
-                    }
-                })?;
-
-                status = Some(response_status.as_u16());
-                anyhow::ensure!(response_status.is_success(), "Sentry rejected attachment");
-                Ok(())
-            }
-            .await;
-            if let Err(error) = result {
-                attachments_failed = true;
-                // Keep trying other diagnostics before reporting the partial failure.
-                tracing::error!(status, error = %format!("{error:#}"), "feedback attachment upload failed; continuing");
-            } else {
-                uploaded_attachments += 1;
-            }
-        }
-        tracing::info!(
-            thread_id = %self.thread_id,
-            uploaded_attachments,
-            attachments_failed,
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "feedback event uploaded to Sentry"
-        );
-        anyhow::ensure!(
-            !attachments_failed,
-            "feedback report was accepted, but some attachments failed to upload"
-        );
-        Ok(())
-    }
-
-    fn upload_tags(
-        &self,
-        classification: &str,
-        reason: Option<&str>,
-        client_tags: Option<&BTreeMap<String, String>>,
-        session_source: Option<&SessionSource>,
-    ) -> BTreeMap<String, String> {
-        let cli_version = env!("CARGO_PKG_VERSION");
-        let mut tags = BTreeMap::from([
-            (String::from("thread_id"), self.thread_id.to_string()),
-            (String::from("classification"), classification.to_string()),
-            (String::from("cli_version"), cli_version.to_string()),
-        ]);
-        if let Some(source) = session_source {
-            tags.insert(String::from("session_source"), source.to_string());
-        }
-        if let Some(reason) = reason {
-            // Sentry tags cannot contain newlines or exceed 200 characters. Keep the
-            // full comment in the exception body and a preview for tag consumers.
-            let preview = reason
-                .chars()
-                .take(200)
-                .map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch })
-                .collect();
-            tags.insert(String::from("reason"), preview);
-        }
-
-        let reserved = [
-            "thread_id",
-            "classification",
-            "cli_version",
-            "session_source",
-            "reason",
-        ];
-        if let Some(client_tags) = client_tags {
-            for (key, value) in client_tags {
-                if reserved.contains(&key.as_str()) {
-                    continue;
-                }
-                if let Entry::Vacant(entry) = tags.entry(key.clone()) {
-                    entry.insert(value.clone());
-                }
-            }
-        }
-        for (key, value) in &self.tags {
-            if reserved.contains(&key.as_str()) {
-                continue;
-            }
-            if let Entry::Vacant(entry) = tags.entry(key.clone()) {
-                entry.insert(value.clone());
-            }
-        }
-
-        tags
-    }
-
-    fn feedback_attachments<'a>(
-        &'a self,
-        headers: &'a sentry::protocol::EnvelopeHeaders,
-        include_logs: bool,
-        extra_attachments: Vec<FeedbackAttachment>,
-        extra_attachment_paths: &'a [FeedbackAttachmentPath],
-        logs_override: Option<Vec<u8>>,
-    ) -> impl Iterator<Item = Result<sentry::protocol::Attachment>> + 'a {
-        use sentry::protocol::Attachment;
-
-        // Partition metadata without reading files before the event is accepted. Keep
-        // generated diagnostics first, then rollouts, then remaining files in caller order.
-        let (rollouts, diagnostics_attachments): (Vec<_>, Vec<_>) =
-            extra_attachments.into_iter().partition(|attachment| {
-                codex_rollout::rollout_id_from_path(Path::new(&attachment.filename)).is_some()
-            });
-        let (rollout_paths, diagnostic_paths): (Vec<_>, Vec<_>) =
-            extra_attachment_paths.iter().partition(|attachment| {
-                codex_rollout::rollout_id_from_path(&attachment.path).is_some()
-            });
-        let has_rollouts = !rollouts.is_empty() || !rollout_paths.is_empty();
-        let archive = has_rollouts
-            .then_some((rollout_paths, rollouts))
-            .into_iter()
-            .flat_map(move |(paths, rollouts)| {
-                let archive =
-                    tempfile::tempdir()
-                        .map_err(anyhow::Error::from)
-                        .and_then(|directory| {
-                            let output_path = directory.path().join("rollouts.tar.gz");
-                            let Some(archive) = rollout_archive::archive_rollouts(
-                                &output_path,
-                                paths.iter().copied(),
-                                &rollouts,
-                                MAX_DECODED_UPLOAD_BYTES,
-                            )?
-                            else {
-                                return Ok(None);
-                            };
-                            let attachment = archive
-                                .read_attachment(MAX_DECODED_UPLOAD_BYTES)?
-                                .context("rollout archive is missing or exceeds the size limit")?;
-                            // Measure framing without copying the archive. Account for the extra
-                            // decimal digits when the empty attachment's length becomes nonzero.
-                            let mut envelope =
-                                sentry::protocol::Envelope::new().with_headers(headers.clone());
-                            envelope.add_item(Attachment {
-                                filename: attachment.filename.clone(),
-                                content_type: attachment.content_type.clone(),
-                                ..Default::default()
-                            });
-                            let mut framing = Vec::new();
-                            envelope.to_writer(&mut framing)?;
-                            let archive_bytes = attachment.buffer.len();
-                            let envelope_bytes = framing.len()
-                                + archive_bytes
-                                + archive_bytes.checked_ilog10().unwrap_or(0) as usize;
-                            anyhow::ensure!(
-                                envelope_bytes <= MAX_DECODED_UPLOAD_BYTES,
-                                "rollout archive envelope exceeds the size limit"
-                            );
-                            Ok(Some(attachment))
-                        });
-                rollout_archive::with_individual_fallback(
-                    archive,
-                    paths,
-                    rollouts,
-                    MAX_DECODED_UPLOAD_BYTES,
-                )
-            });
-        let logs = include_logs.then(|| self.log_attachment(logs_override));
-        let diagnostics = self
-            .feedback_diagnostics_attachment_text(include_logs)
-            .map(|text| FeedbackAttachment {
-                buffer: text.into_bytes(),
-                filename: FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME.to_string(),
-                content_type: Some("text/plain".to_string()),
-            });
-
-        logs.into_iter()
-            .chain(diagnostics_attachments)
-            .chain(diagnostics)
-            .map(Ok)
-            .chain(archive)
-            .chain(diagnostic_paths.into_iter().map(|attachment_path| {
-                attachment_path
-                    .read_attachment(MAX_DECODED_UPLOAD_BYTES)?
-                    .context("feedback attachment is not a regular file or exceeds the size limit")
-            }))
-            .map(|attachment| {
-                attachment.map(|attachment| Attachment {
-                    buffer: attachment.buffer,
-                    filename: attachment.filename,
-                    content_type: attachment.content_type,
-                    ty: None,
-                })
-            })
-    }
-}
-
-fn display_classification(classification: &str) -> String {
-    match classification {
-        "bug" => "Bug".to_string(),
-        "bad_result" => "Bad result".to_string(),
-        "good_result" => "Good result".to_string(),
-        "safety_check" => "Safety check".to_string(),
-        _ => "Other".to_string(),
     }
 }
 

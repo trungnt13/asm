@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use codex_http_client::RequestBuilder;
 use codex_http_client::RouteAwareClientPool;
+use codex_protocol::protocol::SessionSource;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use http::HeaderMap;
@@ -18,9 +20,22 @@ use sentry::protocol::Attachment;
 use sentry::protocol::Envelope;
 use sentry::protocol::EnvelopeHeaders;
 use sentry::protocol::EnvelopeItem;
+use sentry::protocol::Event;
+use sentry::protocol::Exception;
+use sentry::protocol::Level;
+use sentry::protocol::Values;
 use sentry::types::Dsn;
 
-use crate::MAX_DECODED_UPLOAD_BYTES;
+use crate::FeedbackSnapshot;
+
+pub(super) const SENTRY_DSN: &str =
+    "https://ae32ed50620d7a7792c1ce5df38b3e3e@o33249.ingest.us.sentry.io/4510195390611458";
+pub(super) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 300);
+// Bound decoded envelopes, including framing. Do not shorten attachments to fit:
+// they may already be compressed, and callers need an error for incomplete delivery.
+// This bounds the decoded request including framing, not guaranteed attachment storage.
+// https://develop.sentry.dev/sdk/foundations/envelopes/#size-limits
+pub(super) const MAX_DECODED_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 
 pub(super) const DEFAULT_RATE_LIMIT: Duration = Duration::from_secs(/*secs*/ 60);
 
@@ -211,5 +226,39 @@ impl<W: Write> Write for CountingWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+impl FeedbackSnapshot {
+    pub(super) fn feedback_event(
+        &self,
+        classification: &str,
+        reason: Option<&str>,
+        tags: Option<&BTreeMap<String, String>>,
+        session_source: Option<&SessionSource>,
+    ) -> Event<'static> {
+        let report = self.feedback_report(classification, reason, tags, session_source);
+        let mut event = Event {
+            level: if report.is_error {
+                Level::Error
+            } else {
+                Level::Info
+            },
+            message: Some(report.title.clone()),
+            tags: report.tags,
+            ..Default::default()
+        };
+        if report.has_custom_title {
+            // A shared title must not merge independent reports and suppress new-issue alerts.
+            event.fingerprint = vec![event.event_id.to_string().into()].into();
+        }
+        if let Some(reason) = report.reason {
+            event.exception = Values::from(vec![Exception {
+                ty: report.title,
+                value: Some(reason.to_string()),
+                ..Default::default()
+            }]);
+        }
+        event
     }
 }
