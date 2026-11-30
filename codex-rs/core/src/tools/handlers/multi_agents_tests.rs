@@ -584,8 +584,15 @@ async fn spawn_agent_service_tier_uses_root_preference_when_root_model_cannot_su
         .expect("root thread should start");
     assert_eq!(root.thread.config_snapshot().await.service_tier, None);
 
-    config.model = Some("gpt-5.5".to_string());
-    apply_spawn_agent_service_tier(root.thread.session.as_ref(), &mut config)
+    let child_model = "gpt-5.5";
+    config.model = Some(child_model.to_string());
+    let root_session = root.thread.session.as_ref();
+    let model_info = root_session
+        .services
+        .models_manager
+        .get_model_info(child_model, &config.to_models_manager_config())
+        .await;
+    apply_spawn_agent_service_tier(root_session, &mut config, &model_info)
         .await
         .expect("root preference should be resolved against the child model");
 

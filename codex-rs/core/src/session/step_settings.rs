@@ -6,6 +6,8 @@ use crate::config::ConstraintError;
 use crate::config::ConstraintResult;
 use codex_config::ConfigRequirements;
 use codex_features::Features;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_models_manager::ExternalModels;
 use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::manager::ModelsManager;
 use codex_otel::SessionTelemetry;
@@ -158,6 +160,9 @@ impl ResolvedStepSettings {
         overrides: &ModelInfoOverrides,
         features: &Features,
     ) -> ConstraintResult<Self> {
+        if let Some(model) = update.requested_model() {
+            check_model_alias_collision(model, constraints.external_models, models_manager).await?;
+        }
         let selected = self.selected.apply(update, constraints)?;
         let model_info =
             if selected.collaboration_mode.model() == self.selected.collaboration_mode.model() {
@@ -291,10 +296,40 @@ pub(crate) struct StepSettingsUpdate {
     pub(crate) approvals_reviewer: Option<ApprovalsReviewer>,
 }
 
+impl StepSettingsUpdate {
+    pub(super) fn requested_model(&self) -> Option<&str> {
+        self.collaboration_mode
+            .as_ref()
+            .map(CollaborationMode::model)
+            .or(self.model.as_deref())
+    }
+}
+
+pub(super) async fn check_model_alias_collision(
+    model: &str,
+    external_models: &ExternalModels,
+    models_manager: &dyn ModelsManager,
+) -> ConstraintResult<()> {
+    if external_models.canonical_model(model).is_some()
+        && models_manager.catalog_contains_model(model).await
+    {
+        return Err(ConstraintError::InvalidValue {
+            field_name: "Model selector (both a configured alias and a catalog model ID)",
+            candidate: model.to_owned(),
+            allowed: "a model ID or an unambiguous alias".to_owned(),
+            requirement_source: codex_config::RequirementSource::Unknown,
+        });
+    }
+    Ok(())
+}
+
 /// Constraints used when applying and validating a candidate settings version.
 /// Each caller supplies the permissions of the target environment selection.
 pub(crate) struct StepSettingsConstraints<'a> {
     pub(crate) requirements: &'a ConfigRequirements,
+    pub(crate) external_models: &'a ExternalModels,
+    pub(crate) model_provider_id: &'a str,
+    pub(crate) session_source: &'a SessionSource,
     pub(crate) guardian_approval_enabled: bool,
     pub(crate) trusted_guardian_reviewer: bool,
     pub(crate) has_full_disk_write_access: bool,
@@ -332,7 +367,9 @@ impl StepSettings {
                 /*developer_instructions*/ None,
             )
         });
-        if let Some(model) = codex_models_manager::canonical_model(next.collaboration_mode.model())
+        if let Some(model) = constraints
+            .external_models
+            .canonical_model(next.collaboration_mode.model())
         {
             next.collaboration_mode.settings.model = model.to_owned();
         }
@@ -376,8 +413,22 @@ impl StepSettings {
                 .can_set(&ApprovalsReviewer::AutoReview)?;
             next.approvals_reviewer = ApprovalsReviewer::AutoReview;
         }
-        if codex_models_manager::provider_for_model(self.collaboration_mode.model())
-            != codex_models_manager::provider_for_model(next.collaboration_mode.model())
+        let current_model = self.collaboration_mode.model();
+        let next_model = next.collaboration_mode.model();
+        let next_binding = constraints.external_models.provider_for_model(next_model);
+        let leaves_bound_child_route = next_binding.is_none()
+            && constraints.model_provider_id != OPENAI_PROVIDER_ID
+            && matches!(
+                constraints.session_source,
+                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+            )
+            && constraints
+                .external_models
+                .provider_for_model(current_model)
+                .is_some();
+        if current_model != next_model
+            && (next_binding.is_some_and(|provider| provider != constraints.model_provider_id)
+                || leaves_bound_child_route)
         {
             return Err(ConstraintError::InvalidValue {
                 field_name: "Model provider (start a fresh thread to change)",

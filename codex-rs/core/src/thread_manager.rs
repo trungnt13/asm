@@ -948,6 +948,7 @@ impl ThreadManager {
                     )),
                     /*api_key_model_discovery_default*/ false,
                     /*load_external_models_json*/ true,
+                    Arc::default(),
                     codex_model_provider::ProviderAuthContext {
                         credentials: Arc::clone(&auth_manager),
                         runtime_auth: None,
@@ -1189,6 +1190,7 @@ impl ThreadManager {
             config.features.enabled(Feature::ApiKeyModelDiscovery),
         );
         manager.set_load_external_models_json(config.load_external_models_json);
+        manager.set_external_models(Arc::clone(&config.external_models));
         manager
     }
 
@@ -1210,6 +1212,12 @@ impl ThreadManager {
             ));
         }
         let (source, _) = options.effective_sources(&self.state.session_source);
+        let mut config = options.config.clone();
+        crate::session::prepare_external_model_route(
+            &mut config,
+            &options.initial_history,
+            &source,
+        )?;
         let originator = self
             .state
             .effective_originator(
@@ -1224,15 +1232,15 @@ impl ThreadManager {
         let manager = self
             .state
             .models_for_thread(
-                &options.config,
-                &self.catalog_auth_context(&options.config),
+                &config,
+                &self.catalog_auth_context(&config),
                 &originator,
-                &source,
+                source.is_non_root_agent(),
             )
-            .await;
+            .await?;
         let (_, info) = Session::resolve_startup_model(
             manager.as_ref(),
-            &options.config,
+            &config,
             &source,
             options.allow_provider_model_fallback,
         )
@@ -1989,6 +1997,29 @@ impl ThreadManager {
                 .filter(|meta| Some(meta.id) == source_thread_id)
                 .and_then(|meta| meta.model_provider.as_deref())
         });
+        options.config.apply_external_model_provider()?;
+        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back() {
+            let catalog = &options.config.external_models;
+            let source_alias = catalog.canonical_model(source_model);
+            let inherits_model = options
+                .config
+                .model
+                .as_deref()
+                .is_none_or(|target| target == source_model || Some(target) == source_alias);
+            if inherits_model
+                && (source_alias.is_some()
+                    || source_provider.is_some_and(|saved| {
+                        catalog
+                            .provider_for_model(source_model)
+                            .is_some_and(|provider| provider != saved)
+                    }))
+            {
+                return Err(CodexErr::InvalidRequest(
+                    "The saved model route has changed; choose a different model or start a fresh thread"
+                        .to_string(),
+                ));
+            }
+        }
         let native_source = crate::session::history_native_model(&history);
         let native_target = options
             .config
@@ -2177,6 +2208,7 @@ impl ThreadManagerState {
         );
         self.model_catalog.for_config(
             config,
+            &config.model_provider,
             config.model_catalog.as_ref(),
             ProviderAuthContext {
                 credentials,
@@ -2186,20 +2218,64 @@ impl ThreadManagerState {
         )
     }
 
+    pub(crate) async fn models_for_child_config(
+        &self,
+        config: &Config,
+        parent: &Session,
+    ) -> CodexResult<SharedModelsManager> {
+        let provider_auth = self.thread_provider_auth(
+            config,
+            &parent.services.auth_manager,
+            &parent.services.runtime_auth,
+        );
+        self.models_for_thread(
+            config,
+            &provider_auth,
+            &parent.originator().await,
+            /*initialize*/ true,
+        )
+        .await
+    }
+
     async fn models_for_thread(
         &self,
         config: &Config,
         provider_auth: &ProviderAuthContext,
         originator: &str,
-        session_source: &SessionSource,
-    ) -> SharedModelsManager {
+        initialize: bool,
+    ) -> CodexResult<SharedModelsManager> {
+        let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
+        if let Some(provider) = &config.pre_route_model_provider
+            && let Some(alias) = config
+                .model
+                .as_deref()
+                .and_then(|model| config.external_models.model_alias(model))
+        {
+            // Routing may have changed providers before the selector met its original catalog.
+            let source = self.model_catalog.for_thread(
+                config,
+                provider,
+                provider_auth.clone(),
+                same_owner,
+                originator,
+            );
+            source
+                .ensure_initialized(config.http_client_factory_for_provider(provider))
+                .await;
+            if source.catalog_contains_model(alias).await {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+                )));
+            }
+        }
         let manager = self.model_catalog.for_thread(
             config,
+            &config.model_provider,
             provider_auth.clone(),
-            Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager),
+            same_owner,
             originator,
         );
-        if session_source.is_non_root_agent()
+        if initialize
             && !config
                 .model
                 .as_deref()
@@ -2211,7 +2287,7 @@ impl ThreadManagerState {
                 .ensure_initialized(config.http_client_factory())
                 .await;
         }
-        manager
+        Ok(manager)
     }
 
     fn thread_provider_auth(
@@ -2832,7 +2908,14 @@ impl ThreadManagerState {
         let native_runtime = config
             .model
             .as_deref()
-            .and_then(NativeRuntime::for_model)
+            .and_then(|model| {
+                NativeRuntime::for_model(
+                    config
+                        .external_models
+                        .canonical_model(model)
+                        .unwrap_or(model),
+                )
+            })
             .map(|(runtime, _)| runtime);
         if native_runtime == Some(NativeRuntime::CursorAgent)
             && (side || config.ephemeral && matches!(initial_history, InitialHistory::Forked(_)))
@@ -2978,6 +3061,11 @@ impl ThreadManagerState {
                 thread.session.services.mcp_runtime.revoke_ema();
             }
         }
+        crate::session::prepare_external_model_route(
+            &mut config,
+            &initial_history,
+            &session_source,
+        )?;
         if matches!(
             &session_source,
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
@@ -3276,10 +3364,7 @@ impl ThreadManagerState {
         let models_manager = tokio::select! {
             biased;
             _ = agent_control.runtime().shutdown.cancelled() => {
-                if let Some(startup_guard) = startup_guard {
-                    startup_guard.cleanup().await;
-                }
-                return Err(CodexErr::TurnAborted);
+                Err(CodexErr::TurnAborted)
             }
             manager = async {
                 let provider_auth = self.thread_provider_auth(&config, &auth_manager, &runtime_auth);
@@ -3312,17 +3397,26 @@ impl ThreadManagerState {
                     ));
                 }
                 if let Some(inference) = inherited_guardian {
-                    Arc::clone(&inference.0.models_manager)
+                    Ok(Arc::clone(&inference.0.models_manager))
                 } else {
                     self.models_for_thread(
                         &config,
                         &provider_auth,
                         &startup_context.originator,
-                        &session_source,
+                        session_source.is_non_root_agent(),
                     )
                     .await
                 }
             } => manager,
+        };
+        let models_manager = match models_manager {
+            Ok(manager) => manager,
+            Err(error) => {
+                if let Some(startup_guard) = startup_guard {
+                    startup_guard.cleanup().await;
+                }
+                return Err(error);
+            }
         };
         let registered = Arc::new(AtomicBool::new(false));
         thread_extension_init.insert(ThreadRegistrationReceipt(Arc::clone(&registered)));

@@ -70,7 +70,11 @@ pub struct QueuedItemService {
     event_sink: Arc<dyn ExtensionEventSink>,
     dispatch_locks: Arc<StdMutex<HashMap<ThreadId, Weak<Mutex<()>>>>>,
     resumed_threads: Arc<StdMutex<HashSet<ThreadId>>>,
+    automatic_dispatch_check: Option<Arc<AutomaticDispatchCheck>>,
 }
+
+type AutomaticDispatchCheck =
+    dyn Fn(&CodexThread) -> ExtensionFuture<'_, std::io::Result<()>> + Send + Sync;
 
 impl QueuedItemService {
     pub fn new(
@@ -84,7 +88,18 @@ impl QueuedItemService {
             event_sink,
             dispatch_locks: Arc::new(StdMutex::new(HashMap::new())),
             resumed_threads: Arc::new(StdMutex::new(HashSet::new())),
+            automatic_dispatch_check: None,
         }
+    }
+
+    /// Applies host admission before automatic dispatch.
+    /// A rejection leaves the item queued.
+    pub fn with_automatic_dispatch_check(
+        mut self,
+        check: impl Fn(&CodexThread) -> ExtensionFuture<'_, std::io::Result<()>> + Send + Sync + 'static,
+    ) -> Self {
+        self.automatic_dispatch_check = Some(Arc::new(check));
+        self
     }
 
     // Check SQLite's inexpensive data version every 10 seconds, then use the
@@ -471,6 +486,12 @@ impl QueuedItemService {
                 continue;
             }
 
+            if let Some(check) = &self.automatic_dispatch_check
+                && let Err(error) = check(thread.as_ref()).await
+            {
+                tracing::warn!(%thread_id, %queued_item_id, %error, "queued user input blocked by admission");
+                return Ok(());
+            }
             match thread
                 .start_turn_if_idle(
                     TurnInputRequest::new(item.input)

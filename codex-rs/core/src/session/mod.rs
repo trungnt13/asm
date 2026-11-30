@@ -248,6 +248,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -634,18 +635,83 @@ pub(crate) fn history_native_runtime(
 pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
-    history.get_rollout_items().iter().find_map(|item| {
-        let model = match item {
-            RolloutItem::TurnContext(context) => &context.model,
+    recorded_history_models(history).find_map(|model| {
+        codex_protocol::openai_models::NativeRuntime::for_model(model)
+            .map(|(runtime, _)| (model, runtime))
+    })
+}
+
+pub(crate) fn recorded_history_models(
+    history: &InitialHistory,
+) -> impl DoubleEndedIterator<Item = &str> {
+    history
+        .get_rollout_items()
+        .iter()
+        .filter_map(|item| match item {
+            RolloutItem::TurnContext(context) => Some(context.model.as_str()),
             RolloutItem::EventMsg {
                 event: EventMsg::ThreadSettingsApplied(event),
                 ..
-            } => &event.thread_settings.model,
-            _ => return None,
-        };
-        codex_protocol::openai_models::NativeRuntime::for_model(model)
-            .map(|(runtime, _)| (model.as_str(), runtime))
-    })
+            } => Some(event.thread_settings.model.as_str()),
+            _ => None,
+        })
+}
+
+pub(crate) fn prepare_external_model_route(
+    config: &mut Config,
+    history: &InitialHistory,
+    session_source: &SessionSource,
+) -> CodexResult<()> {
+    config.apply_external_model_provider()?;
+    let external_models = &config.external_models;
+    let mut saved_models = recorded_history_models(history).rev();
+    let latest_model = saved_models.next();
+    let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
+        && latest_model.is_some_and(|saved| {
+            config.model.as_deref().is_some_and(|target| {
+                target != saved && external_models.canonical_model(saved) != Some(target)
+            })
+        });
+    // A saved canonical model may now be an alias or carry a different binding.
+    // Check it separately unless a same-provider fork explicitly switches away from it.
+    if !forks_to_other_model
+        && latest_model.is_some_and(|model| external_models.canonical_model(model).is_some())
+    {
+        return Err(CodexErr::InvalidRequest(
+            "A saved model ID is now an alias; start a fresh thread".to_string(),
+        ));
+    }
+    if let Some(saved_provider) = history
+        .get_session_meta()
+        .and_then(|meta| meta.model_provider.as_deref())
+    {
+        let saved_binding =
+            latest_model.and_then(|model| external_models.provider_for_model(model));
+        let requested_binding = config
+            .model
+            .as_deref()
+            .and_then(|model| external_models.provider_for_model(model));
+        let changes_provider = saved_provider != config.model_provider_id;
+        let uses_binding = requested_binding.is_some()
+            || saved_binding.is_some()
+            || (changes_provider
+                && saved_models.any(|model| external_models.provider_for_model(model).is_some()));
+        if (!forks_to_other_model
+            && saved_binding.is_some_and(|provider| provider != saved_provider))
+            || changes_provider && uses_binding
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Cross-provider history is not supported; start a fresh thread".to_string(),
+            ));
+        }
+    }
+    if matches!(
+        session_source,
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+    ) {
+        config.validate_external_subagent_model()?;
+    }
+    Ok(())
 }
 
 pub(crate) fn assign_missing_item_id(
@@ -719,17 +785,20 @@ impl Session {
                 .list_models(refresh_strategy, config.http_client_factory())
                 .await;
         }
-        let model = if uses_native_runtime {
+        let mut model = if uses_native_runtime {
             config.model.clone().ok_or_else(|| {
                 CodexErr::InvalidRequest("Native runtimes require an explicit model".to_owned())
             })?
         } else if config.model.is_none()
             && config.model_catalog.is_none()
             && config.model_provider.model_catalog_url.is_none()
-            && let Some(model) =
-                codex_models_manager::default_bundled_provider_model(&config.model_provider_id)
+            && catalog_model_provider_defaults().contains_key(config.model_provider_id.as_str())
         {
-            model.to_owned()
+            config
+                .external_models
+                .default_bundled_provider_model(&config.model_provider_id)
+                .unwrap_or_default()
+                .to_owned()
         } else {
             models_manager
                 .get_default_model(
@@ -740,19 +809,53 @@ impl Session {
                 )
                 .await
         };
+        if !uses_native_runtime && !config.allows_implicit_model(&model) {
+            let models = models_manager
+                .list_models(RefreshStrategy::InMemory, config.http_client_factory())
+                .await;
+            let mut eligible = models
+                .iter()
+                .filter(|preset| config.allows_implicit_model(&preset.model));
+            model = eligible
+                .clone()
+                .find(|preset| preset.show_in_picker)
+                .or_else(|| eligible.next())
+                .map(|preset| preset.model.clone())
+                .unwrap_or_default();
+        }
         if model.trim().is_empty() {
             return Err(CodexErr::InvalidRequest(
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
         }
-        let canonical = codex_models_manager::canonical_model(&model).unwrap_or(&model);
-        if let Some(provider_id) = codex_models_manager::provider_for_model(canonical) {
+        // The catalog returns canonical IDs, not user selectors. Do not reinterpret a
+        // catalog-selected ID as an alias when the provider adds that ID remotely.
+        if config.external_models.canonical_model(&model).is_some() {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Model selector `{model}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+            )));
+        }
+        if let Some(provider_id) = config.external_models.provider_for_model(&model) {
             if config.model_provider_id != provider_id {
                 return Err(CodexErr::InvalidRequest(format!(
                     "Model `{model}` requires provider `{provider_id}`; select the model explicitly to use that provider."
                 )));
             }
             config.resolve_catalog_model_provider(provider_id)?;
+        }
+        if let Some(alias) = config.external_models.model_alias(&model) {
+            // Native models skip ordinary discovery, but their aliases still share
+            // the active catalog's selector namespace.
+            if uses_native_runtime {
+                models_manager
+                    .ensure_initialized(config.http_client_factory())
+                    .await;
+            }
+            if models_manager.catalog_contains_model(alias).await {
+                return Err(CodexErr::InvalidRequest(format!(
+                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+                )));
+            }
         }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())
@@ -805,14 +908,13 @@ impl Session {
     }
 
     async fn initialize(mut args: SessionSpawnArgs) -> CodexResult<(Arc<Self>, SessionIo)> {
-        let bound_model = args
-            .config
-            .model
-            .as_deref()
-            .and_then(codex_models_manager::provider_for_model)
-            .is_some();
-        if bound_model {
-            args.config.apply_external_model_provider()?;
+        let initial_provider = args.config.model_provider_id.clone();
+        prepare_external_model_route(
+            &mut args.config,
+            &args.conversation_history,
+            &args.session_source,
+        )?;
+        if initial_provider != args.config.model_provider_id {
             args.models_manager = crate::thread_manager::build_models_manager(
                 &args.config,
                 args.auth_manager.clone(),
@@ -823,43 +925,6 @@ impl Session {
                     &args.installation_id,
                 ),
             );
-        }
-        if matches!(
-            args.session_source,
-            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-        ) {
-            args.config.validate_external_subagent_model()?;
-        }
-        let history = args.conversation_history.get_rollout_items();
-        let saved_bound_model = history.iter().any(|item| {
-            let model = if let RolloutItem::TurnContext(context) = item {
-                Some(context.model.as_str())
-            } else if let RolloutItem::EventMsg {
-                event: EventMsg::ThreadSettingsApplied(event),
-                ..
-            } = item
-            {
-                Some(event.thread_settings.model.as_str())
-            } else {
-                None
-            };
-            model
-                .and_then(codex_models_manager::provider_for_model)
-                .is_some()
-        });
-        if bound_model || saved_bound_model {
-            let saved_provider = history.iter().find_map(|item| {
-                if let RolloutItem::SessionMeta(meta) = item {
-                    meta.meta.model_provider.as_deref()
-                } else {
-                    None
-                }
-            });
-            if saved_provider.is_some_and(|provider| provider != args.config.model_provider_id) {
-                return Err(CodexErr::InvalidRequest(
-                    "Cross-provider history is not supported; start a fresh thread".to_string(),
-                ));
-            }
         }
         args.config
             .config_layer_stack
@@ -2556,6 +2621,7 @@ impl Session {
         updates: SessionSettingsUpdate,
         should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
+        self.check_settings_model_selector(&updates).await?;
         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
         let windows_sandbox_changed;
         let (
@@ -2699,6 +2765,7 @@ impl Session {
         &self,
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<ThreadConfigSnapshot> {
+        self.check_settings_model_selector(updates).await?;
         let configuration = {
             let state = self.state.lock().await;
             self.apply_session_settings(&state.session_configuration, updates)?
@@ -2706,6 +2773,30 @@ impl Session {
         Ok(self
             .effective_thread_config_snapshot(&configuration, configuration.environments.clone())
             .await)
+    }
+
+    async fn check_settings_model_selector(
+        &self,
+        updates: &SessionSettingsUpdate,
+    ) -> ConstraintResult<()> {
+        if let Some(model) = updates.step_settings.requested_model() {
+            let external_models = Arc::clone(
+                &self
+                    .state
+                    .lock()
+                    .await
+                    .session_configuration
+                    .original_config_do_not_use
+                    .external_models,
+            );
+            step_settings::check_model_alias_collision(
+                model,
+                &external_models,
+                self.services.models_manager.as_ref(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn selected_model_info(&self) -> Arc<ModelInfo> {
@@ -2915,6 +3006,15 @@ impl Session {
             .session_configuration
             .original_config_do_not_use
             .clone()
+    }
+
+    pub(crate) async fn config_and_model(&self) -> (Arc<Config>, String) {
+        let state = self.state.lock().await;
+        let config = &state.session_configuration;
+        (
+            Arc::clone(&config.original_config_do_not_use),
+            config.step_settings.collaboration_mode.model().to_owned(),
+        )
     }
 
     pub(crate) async fn inherited_instructions(&self) -> SessionInstructions {

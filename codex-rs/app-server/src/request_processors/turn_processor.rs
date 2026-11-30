@@ -204,7 +204,7 @@ impl TurnRequestProcessor {
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         self.config_manager
-            .check_thread_model_provider_for_input(thread.config().await.as_ref())
+            .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
         match self
@@ -313,6 +313,12 @@ impl TurnRequestProcessor {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
+        if let Some(model) = params.model.as_deref() {
+            self.config_manager
+                .check_thread_model_provider_for_selection(&thread, Some(model))
+                .await
+                .map_err(|error| config_load_error(&error))?;
+        }
         let environments =
             resolve_turn_environment_requests(self.thread_manager.as_ref(), params.environments)?;
         let (reply, outcome) = oneshot::channel();
@@ -452,7 +458,7 @@ impl TurnRequestProcessor {
             ));
         }
         self.config_manager
-            .check_thread_model_provider_for_input(thread.config().await.as_ref())
+            .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
         let (review_request, display_text) = Self::review_request_from_target(params.target)?;
@@ -639,8 +645,13 @@ impl TurnRequestProcessor {
                 })?;
         self.ensure_direct_input_allowed(&request_id, thread.as_ref())
             .await?;
+        let requested_model = params
+            .collaboration_mode
+            .as_ref()
+            .map(CollaborationMode::model)
+            .or(params.model.as_deref());
         self.config_manager
-            .check_thread_model_provider_for_input(thread.config().await.as_ref())
+            .check_thread_model_provider_for_selection(&thread, requested_model)
             .await
             .map_err(|error| config_load_error(&error))?;
         if let Some(tool_output) = &params.tool_output {
@@ -1109,6 +1120,17 @@ impl TurnRequestProcessor {
         let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
+        if let Some(model) = params
+            .collaboration_mode
+            .as_ref()
+            .map(CollaborationMode::model)
+            .or(params.model.as_deref())
+        {
+            self.config_manager
+                .check_thread_model_provider_for_selection(&thread, Some(model))
+                .await
+                .map_err(|error| config_load_error(&error))?;
+        }
         let picked_effort = params.effort.is_some() || params.collaboration_mode.is_some();
         let picked_tier = params.service_tier.is_some();
         let cwd = resolve_request_cwd(params.cwd)?;
@@ -1387,7 +1409,7 @@ impl TurnRequestProcessor {
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         self.config_manager
-            .check_thread_model_provider_for_input(thread.config().await.as_ref())
+            .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
 

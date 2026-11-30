@@ -113,6 +113,7 @@ impl ModelCatalog {
             if config.model_provider_id != state.config.model_provider_id
                 || config.model_provider != state.config.model_provider
                 || config.model_catalog != state.config.model_catalog
+                || config.external_models != state.config.external_models
                 || config.load_external_models_json != state.config.load_external_models_json
                 || config.features.enabled(Feature::RuntimeAgentInstances)
                     != state
@@ -185,18 +186,29 @@ impl ModelCatalog {
         let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
-        let active_has_bindings =
-            codex_models_manager::provider_has_model_bindings(&config.model_provider_id);
+        let external_models = &config.external_models;
+        if let Some(entry) = catalog
+            .iter()
+            .find(|entry| external_models.canonical_model(&entry.slug).is_some())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Model selector `{}` is both a configured alias and a catalog model ID. Rename the alias in user config.",
+                    entry.slug
+                ),
+            ));
+        }
+        let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
-        let bound_scope =
-            provider_scope.filter(|id| codex_models_manager::provider_has_model_bindings(id));
+        let bound_scope = provider_scope.filter(|id| config.has_bound_model_catalog(id));
         catalog.retain(|entry| {
-            let model = codex_models_manager::canonical_model(&entry.slug).unwrap_or(&entry.slug);
+            let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
                 return bound_scope.is_none();
             }
-            let provider = if let Some(id) = codex_models_manager::provider_for_model(model) {
+            let provider = if let Some(id) = external_models.provider_for_model(model) {
                 if bound_scope.is_some_and(|scope| scope != id) {
                     return false;
                 }
@@ -206,7 +218,7 @@ impl ModelCatalog {
                 provider
             } else {
                 // A generic bundled fallback is not a catalog for a bound third-party provider.
-                if active_has_bindings && entry.origin == ModelOrigin::Bundled {
+                if active_has_bound_catalog && entry.origin == ModelOrigin::Bundled {
                     return false;
                 }
                 &config.model_provider
@@ -244,6 +256,22 @@ impl ModelCatalog {
             })
             .collect();
         let mut presets = models_manager.build_available_models(models);
+        if let Some(default) = presets.iter().find(|preset| preset.is_default)
+            && !config.allows_implicit_model(&default.model)
+        {
+            let mut eligible = presets
+                .iter()
+                .enumerate()
+                .filter(|(_, preset)| config.allows_implicit_model(&preset.model));
+            let default_index = eligible
+                .clone()
+                .find(|(_, preset)| preset.show_in_picker)
+                .or_else(|| eligible.next())
+                .map(|(index, _)| index);
+            for (index, preset) in presets.iter_mut().enumerate() {
+                preset.is_default = Some(index) == default_index;
+            }
+        }
         if config.model_provider.wire_api != WireApi::Responses {
             for preset in &mut presets {
                 preset.input_modalities = vec![InputModality::Text];

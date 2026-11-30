@@ -262,20 +262,15 @@ pub(crate) async fn prepare(
         && turn.multi_agent_version.uses_v2_runtime()
         && config.subagent_tools.collaboration
     {
-        let child_model_info = match config.model.as_deref() {
-            Some(model) if model != turn.model_info().slug => Some(
-                session
-                    .services
-                    .models_manager
-                    .get_model_info(model, &config.to_models_manager_config())
-                    .await,
-            ),
-            _ => None,
+        let child_model_info = if prepared.model_info.slug == turn.model_info().slug
+            && config.model_provider_id == turn.config.model_provider_id
+        {
+            turn.model_info()
+        } else {
+            prepared.model_info.as_ref()
         };
-        let child_multi_agent_messages = ResolvedMultiAgentMessages::for_roles(
-            turn.multi_agent_version,
-            Some(child_model_info.as_ref().unwrap_or(turn.model_info())),
-        );
+        let child_multi_agent_messages =
+            ResolvedMultiAgentMessages::for_roles(turn.multi_agent_version, Some(child_model_info));
         Some(resolve_usage_hints(
             &config.multi_agent_v2,
             child_multi_agent_messages,
