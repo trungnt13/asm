@@ -666,9 +666,17 @@ pub(crate) fn prepare_external_model_route(
     let external_models = &config.external_models;
     let mut saved_models = recorded_history_models(history).rev();
     let latest_model = saved_models.next();
+    let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
+        && latest_model.is_some_and(|saved| {
+            config.model.as_deref().is_some_and(|target| {
+                target != saved && external_models.canonical_model(saved) != Some(target)
+            })
+        });
     // A saved canonical model may now be an alias or carry a different binding.
-    // Check it separately even when an explicit request overrides the model.
-    if latest_model.is_some_and(|model| external_models.canonical_model(model).is_some()) {
+    // Check it separately unless a same-provider fork explicitly switches away from it.
+    if !forks_to_other_model
+        && latest_model.is_some_and(|model| external_models.canonical_model(model).is_some())
+    {
         return Err(CodexErr::InvalidRequest(
             "A saved model ID is now an alias; start a fresh thread".to_string(),
         ));
@@ -688,7 +696,8 @@ pub(crate) fn prepare_external_model_route(
             || saved_binding.is_some()
             || (changes_provider
                 && saved_models.any(|model| external_models.provider_for_model(model).is_some()));
-        if saved_binding.is_some_and(|provider| provider != saved_provider)
+        if (!forks_to_other_model
+            && saved_binding.is_some_and(|provider| provider != saved_provider))
             || changes_provider && uses_binding
         {
             return Err(CodexErr::InvalidRequest(
@@ -830,6 +839,13 @@ impl Session {
                 )));
             }
             config.resolve_catalog_model_provider(provider_id)?;
+        }
+        if let Some(alias) = config.external_models.model_alias(canonical)
+            && models_manager.catalog_contains_model(alias).await
+        {
+            return Err(CodexErr::InvalidRequest(format!(
+                "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
+            )));
         }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())

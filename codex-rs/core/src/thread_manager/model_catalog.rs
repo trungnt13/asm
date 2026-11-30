@@ -174,6 +174,18 @@ impl ThreadModelCatalog {
         manager
     }
 
+    pub(super) fn matches_startup_catalog(&self, config: &Config) -> bool {
+        let provider = config
+            .pre_route_model_provider
+            .as_ref()
+            .unwrap_or(&config.model_provider);
+        self.matches_catalog_provider(provider)
+            && config
+                .model_catalog
+                .as_ref()
+                .is_none_or(|catalog| self.catalog.as_ref() == Some(catalog))
+    }
+
     fn matches_catalog_provider(&self, provider: &ModelProviderInfo) -> bool {
         // Guardian overrides inference transport and retries without changing the catalog.
         // Keep all other provider fields, including routing and headers, in the comparison.

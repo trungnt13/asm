@@ -2207,8 +2207,14 @@ impl ThreadManagerState {
         else {
             return Ok(());
         };
-        // A client may already have normalized the selector. Check the startup catalog's
-        // current snapshot so a refresh can't replace the evidence of a known collision.
+        if !self.model_catalog.matches_startup_catalog(config) {
+            return Ok(());
+        }
+        // Preserve any already-loaded snapshot while initializing cold startup catalogs.
+        self.model_catalog
+            .manager
+            .ensure_initialized(config.http_client_factory())
+            .await;
         if self
             .model_catalog
             .manager

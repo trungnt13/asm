@@ -111,6 +111,7 @@ use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_NAME;
+use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
@@ -1209,6 +1210,9 @@ pub struct Config {
 
     /// Trusted external model routes for this configuration.
     pub external_models: Arc<ExternalModels>,
+
+    /// Provider selected before an external model route rewrote `model_provider`.
+    pub(crate) pre_route_model_provider: Option<ModelProviderInfo>,
 
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
     pub model_verbosity: Option<Verbosity>,
@@ -4491,6 +4495,21 @@ impl Config {
                 .entry(id.to_owned())
                 .or_insert_with(|| provider.clone());
         }
+        for (slug, route) in &cfg.external_models {
+            if let Some(provider_id) = route.model_provider.as_deref()
+                && provider_id != GEMINI_PROVIDER_ID
+                && model_providers
+                    .get(provider_id)
+                    .is_some_and(|provider| provider.wire_api == WireApi::GeminiInteractions)
+            {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!(
+                        "external_models.{slug}: provider `{provider_id}` uses `wire_api = \"gemini_interactions\"`; Gemini Interactions routes must use `model_provider = \"{GEMINI_PROVIDER_ID}\"`"
+                    ),
+                ));
+            }
+        }
 
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
@@ -5292,6 +5311,7 @@ impl Config {
             load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
             model_picker_visibility: cfg.model_picker_visibility,
             external_models,
+            pre_route_model_provider: None,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),
             native_runtimes: cfg.native_runtimes,
             handoff: cfg.handoff,

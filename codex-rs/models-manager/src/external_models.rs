@@ -69,12 +69,27 @@ impl Default for ExternalModels {
     }
 }
 
+const GEMINI_PROVIDER_ID: &str = "gemini";
+
 impl ExternalModels {
     pub fn from_config(config: &BTreeMap<String, ExternalModelRoute>) -> Result<Self, String> {
         let mut models = Self::default();
         if !config.is_empty() {
             let routes = models.routes.to_mut();
             for (slug, route) in config {
+                if BUNDLED_ROUTES
+                    .get(slug)
+                    .and_then(|bundled| bundled.model_provider.as_deref())
+                    == Some(GEMINI_PROVIDER_ID)
+                    && route
+                        .model_provider
+                        .as_deref()
+                        .is_some_and(|provider| provider != GEMINI_PROVIDER_ID)
+                {
+                    return Err(format!(
+                        "external_models.{slug}: bundled Gemini models cannot be rebound to another `model_provider`"
+                    ));
+                }
                 let entry = routes.entry(slug.clone()).or_default();
                 if let Some(provider) = &route.model_provider {
                     entry.model_provider = Some(provider.clone());

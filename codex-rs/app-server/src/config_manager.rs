@@ -1,7 +1,9 @@
 use codex_app_server_protocol::ModelProviderError;
 use codex_arg0::Arg0DispatchPaths;
 use codex_cloud_config::managed_config_bundle_loader;
+use codex_config::CONFIG_TOML_FILE;
 use codex_config::CloudConfigBundleLoader;
+use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
 use codex_config::ConfigRequirementsToml;
 use codex_config::ConfigServerResolution;
@@ -9,6 +11,7 @@ use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::load_managed_requirements_state;
+use codex_config::merge_toml_values;
 use codex_core::CodexThread;
 use codex_core::GuardianPolicyLoader;
 use codex_core::config::Config;
@@ -25,6 +28,7 @@ use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ExternalModels;
+use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::is_native_runtime_model;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_json_to_toml::json_to_toml;
@@ -495,12 +499,17 @@ impl ConfigManager {
         let (current, model) = thread.config_and_model().await;
         Self::validate_thread_model_provider(&current, requirements)?;
         let model = model.as_str();
+        let provider = &current.model_provider_id;
         if !is_native_runtime_model(model)
             && current.external_models.provider_for_model(model).is_none()
         {
-            return Ok(());
+            // Check user route edits without reloading unrelated system/project defaults.
+            let latest_routes = self.load_user_external_models(&current).await?;
+            validate_saved_model_provider(&latest_routes, model, provider)?;
+            if latest_routes.provider_for_model(model).is_none() {
+                return Ok(());
+            }
         }
-        let provider = &current.model_provider_id;
         let configured = self
             .load_latest_config(Some(current.cwd.to_path_buf()))
             .await?;
@@ -513,6 +522,54 @@ impl ConfigManager {
             ));
         }
         validate_saved_model_provider(&configured.external_models, model, provider)
+    }
+
+    async fn load_user_external_models(&self, current: &Config) -> std::io::Result<ExternalModels> {
+        if self.loader_overrides.ignore_user_config {
+            return Ok(ExternalModels::default());
+        }
+        let mut files: Vec<AbsolutePathBuf> = current
+            .config_layer_stack
+            .layers_low_to_high()
+            .filter_map(|layer| match &layer.name {
+                ConfigLayerSource::User { file, .. } => Some(file.clone()),
+                _ => None,
+            })
+            .collect();
+        if files.is_empty() {
+            let base =
+                AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, &self.codex_home);
+            let active = self.user_config_path()?;
+            files.push(base.clone());
+            if active != base {
+                files.push(active);
+            }
+        }
+        let mut merged = TomlValue::Table(toml::map::Map::new());
+        for file in files {
+            let content = match tokio::fs::read_to_string(file.as_path()).await {
+                Ok(content) => content,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let parsed: TomlValue = toml::from_str(&content).map_err(|error| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Error parsing {}: {error}", file.as_path().display()),
+                )
+            })?;
+            if let Some(external_models) = parsed.get("external_models") {
+                merge_toml_values(&mut merged, external_models);
+            }
+        }
+        let routes: BTreeMap<String, ExternalModelRoute> = merged.try_into().map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Error loading external_models: {error}"),
+            )
+        })?;
+        ExternalModels::from_config(&routes)
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))
     }
 
     /// Installs local policy before cloud access; failed policy loads block traffic while

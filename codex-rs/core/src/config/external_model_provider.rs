@@ -83,6 +83,10 @@ impl Config {
                     .ignore_user_and_project_exec_policy_rules(),
             );
         }
+        if self.model_provider_id != provider_id {
+            self.pre_route_model_provider
+                .get_or_insert_with(|| self.model_provider.clone());
+        }
         self.model_provider_id = provider_id.to_owned();
         self.model_provider = provider;
         Ok(())
