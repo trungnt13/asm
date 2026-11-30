@@ -73,7 +73,9 @@ pub(super) fn listen(session: &Arc<Session>, mut receiver: mpsc::Receiver<Claude
                     Some(Arc::clone(&reservation)),
                 )
                 .await;
-            session.clear_reserved_idle_turn(&reservation).await;
+            if session.clear_taskless_turn(&reservation).await {
+                session.external_runtime.turn_finished.notify_waiters();
+            }
             drop(admission);
         }
     });

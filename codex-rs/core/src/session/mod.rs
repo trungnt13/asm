@@ -419,7 +419,6 @@ use codex_protocol::protocol::DeprecationNoticeEvent;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecApprovalRequestEvent;
-use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::ModelRerouteEvent;
 use codex_protocol::protocol::ModelRerouteReason;
 use codex_protocol::protocol::ModelVerification;
@@ -1176,12 +1175,13 @@ impl Session {
             );
         }
 
-        let multi_agent_version = config.multi_agent_version_override().or_else(|| {
-            resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version)
-        });
-        let model_info_overrides =
-            ModelInfoOverrides::for_session(&config, &session_source, multi_agent_version);
-
+        let inherited =
+            resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version);
+        let model_info_overrides = ModelInfoOverrides::for_session(
+            &config,
+            &session_source,
+            config.multi_agent_version_override(inherited).or(inherited),
+        );
         let model_config = model_info_overrides.models_manager_config(&model, config.personality);
         let model_info = models_manager.get_model_info(&model, &model_config).await;
         let history_mode = conversation_history.get_history_mode(
@@ -1246,6 +1246,20 @@ impl Session {
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
+        // The feature selects the shared runtime. A fresh root's first turn selects
+        // its tool version, which may differ from the startup model's preference.
+        let multi_agent_version = if inherited.is_none()
+            && !session_source.is_non_root_agent()
+            && config.features.enabled(Feature::MultiAgentV2)
+        {
+            None
+        } else {
+            config
+                .multi_agent_version_override(inherited.or(
+                    Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
+                ))
+                .or(inherited)
+        };
         // Prefer configured instructions, then the saved session's, then the model default.
         let base_instructions = config
             .base_instructions
@@ -1925,7 +1939,7 @@ impl Session {
     }
 
     pub(crate) fn subscribe_elicitation_pause_state(&self) -> watch::Receiver<bool> {
-        self.services.elicitations.subscribe()
+        self.services.elicitations.tool_results.subscribe()
     }
 
     pub(crate) fn mark_interrupted(&self) {
@@ -3229,7 +3243,7 @@ impl Session {
             return;
         }
 
-        let notify_native_parent = turn_context.multi_agent_version == MultiAgentVersion::V2
+        let notify_native_parent = turn_context.multi_agent_version.uses_v2_runtime()
             && matches!(
                 &turn_context.session_source,
                 SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
@@ -3786,7 +3800,13 @@ impl Session {
     ) -> ReviewDecision {
         let (network_approval_context, turn_binding) = network_approval.unzip();
         let user_wait_owner = self.user_wait_timing_owner(turn_context, timing_call_id);
-        let _elicitation = self.services.elicitations.register();
+        let elicitations = &self.services.elicitations;
+        let _delivery = elicitations.tool_results.register();
+        let pause_timeouts = || elicitations.command_timeouts.register();
+        // An approval for a running process (e.g. network access) can block it
+        // throughout the request. A proposed command only needs the prompt's pause.
+        let proposing_command = command_approval.is_some();
+        let _execution_pause = (!proposing_command).then(pause_timeouts);
         //  command-level approvals use `call_id`.
         // `approval_id` identifies subcommand callbacks and stdin writes.
         let effective_approval_id = approval_id.clone().unwrap_or_else(|| call_id.clone());
@@ -3852,7 +3872,7 @@ impl Session {
             .as_deref_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        let serving_turn = if command_approval.is_some() && request.starts_command() {
+        let serving_turn = if proposing_command && request.starts_command() {
             let Some(state) = self
                 .active_turn
                 .lock()
@@ -3905,6 +3925,7 @@ impl Session {
                             turn_id: turn_context.sub_id.clone(),
                             command,
                         },
+                        proposing_command.then(pause_timeouts),
                     );
                     let prompt = ts.track_prompt(
                         request
@@ -3967,6 +3988,7 @@ impl Session {
                             turn_id: turn_context.sub_id.clone(),
                             command: Default::default(),
                         },
+                        /*timeout_pause*/ None,
                     )
                 }
                 None => None,
@@ -5320,7 +5342,7 @@ impl Session {
 
     /// Builds the same history item whether the recipient is live or has been evicted.
     pub(crate) fn inter_agent_history_item(
-        communication: &InterAgentCommunication,
+        communication: &crate::PendingAgentMessage,
         config: &Config,
     ) -> ResponseItem {
         let mut response_item = communication.to_model_input_item();
@@ -5747,7 +5769,9 @@ impl Session {
             return config.multi_agent_version_for_model(Some(multi_agent_version));
         }
 
-        let selected = config.multi_agent_version_for_model(model_info.multi_agent_version);
+        let selected = config.multi_agent_version_for_model(
+            Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
+        );
 
         self.set_multi_agent_version_if_unset(selected)
     }

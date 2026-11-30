@@ -451,8 +451,9 @@ pub struct TurnContext {
 /// Selects which preparation is needed when building a turn context.
 #[derive(Debug)]
 enum TurnContextBuildMode {
+    InitialContext,
     /// Resolves and stores model/multi-agent metadata and performs normal skill discovery.
-    /// Used for execution and initial context creation.
+    /// Used for execution.
     Full,
 
     /// Prepares startup resources with normal skill discovery, without updating
@@ -1503,12 +1504,12 @@ impl Session {
                     .insert_arc(Arc::clone(&model_info.model));
                 self.resolve_multi_agent_version_for_model(&model_info, &per_turn_config)
             }
-            TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => {
-                per_turn_config.multi_agent_version_for_model(
-                    self.multi_agent_version()
-                        .or(model_info.multi_agent_version),
-                )
-            }
+            TurnContextBuildMode::StartupPrewarm
+            | TurnContextBuildMode::InjectItems
+            | TurnContextBuildMode::InitialContext => per_turn_config
+                .multi_agent_version_for_model(self.multi_agent_version().or(
+                    Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
+                )),
         };
         let plugins_input = per_turn_config.plugins_config_input();
         let plugin_outcome = self
@@ -1699,6 +1700,11 @@ impl Session {
     /// Builds a context without starting work or changing the current environments.
     pub(crate) async fn new_default_turn(&self) -> Arc<TurnContext> {
         self.new_default_turn_for(TurnContextBuildMode::Full).await
+    }
+
+    pub(crate) async fn new_initial_context_turn(&self) -> Arc<TurnContext> {
+        self.new_default_turn_for(TurnContextBuildMode::InitialContext)
+            .await
     }
 
     /// Captures current recording settings without discovering skills.

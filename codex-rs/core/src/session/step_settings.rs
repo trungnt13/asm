@@ -242,7 +242,7 @@ impl ModelInfoOverrides {
         ) {
             if let Some(window) = config.role_model_context_window {
                 overrides.context_window = Some(window);
-            } else if multi_agent_version == Some(MultiAgentVersion::V2) {
+            } else if multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
                 overrides.subagent_context_windows = config.subagent_model_context_windows.clone();
             }
         }

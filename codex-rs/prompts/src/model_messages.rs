@@ -133,6 +133,7 @@ impl<'a> ResolvedModelMessages<'a> {
         ResolvedMultiAgentMessages::new(
             self.catalog_messages
                 .and_then(|messages| messages.multi_agent.as_ref()),
+            codex_protocol::protocol::MultiAgentVersion::V2,
         )
     }
 

@@ -135,7 +135,6 @@ forced_login_method = "api"
 cli_auth_credentials_store = "file"
 suppress_unstable_features_warning = true
 [features]
-gateway_setup_wizard = true
 api_key_model_discovery = false
 [projects.{trusted}]
 trust_level = "trusted"

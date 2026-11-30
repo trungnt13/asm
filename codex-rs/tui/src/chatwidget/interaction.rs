@@ -601,14 +601,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn show_copy_result(&mut self, label: &str, result: CopyResult) {
-        if let Ok(CopyStatus::Pending(id)) = result {
-            self.pending_clipboard = Some(PendingCopy::Message(id, label.into()));
-        }
-        match result {
-            Ok(status) => self.add_info_message(status.message(label), /*hint*/ None),
-            Err(error) => self.add_error_message(format!("Copy failed: {error}")),
-        }
-        self.request_redraw();
+        self.report_copy_result(label, &result, /*feedback*/ None);
     }
 
     #[cfg(test)]
@@ -699,6 +692,10 @@ impl ChatWidget {
 
     pub(crate) fn is_in_paste_burst(&self) -> bool {
         self.bottom_pane.is_in_paste_burst()
+    }
+
+    pub(crate) fn flush_pending_composer_input(&mut self) {
+        self.bottom_pane.flush_pending_composer_input();
     }
 
     // Returns true if caller should skip rendering this frame (a future frame is scheduled).

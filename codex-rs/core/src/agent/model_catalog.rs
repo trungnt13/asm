@@ -18,7 +18,7 @@ pub(crate) fn advertised_models<'a>(
     version: MultiAgentVersion,
     configured: Option<&[String]>,
 ) -> Result<Vec<&'a ModelPreset>, String> {
-    if version == MultiAgentVersion::V2
+    if version.uses_v2_runtime()
         && let Some(configured) = configured
     {
         let mut selected = Vec::new();
@@ -55,7 +55,7 @@ pub(crate) fn turn_model_catalog(
     config: &Config,
     version: MultiAgentVersion,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
-    if version != MultiAgentVersion::V2
+    if !version.uses_v2_runtime()
         || !config.include_model_catalog_in_spawn_agent_list
         || !config.multi_agent_v2.expose_spawn_agent_model_overrides
         || config.multi_agent_v2.disable_native_tools
