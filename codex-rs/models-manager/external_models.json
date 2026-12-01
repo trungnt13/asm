@@ -475,7 +475,7 @@
       "include_plugin_usage_instructions": false,
       "support_verbosity": false,
       "default_verbosity": null,
-      "apply_patch_tool_type": null,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000
@@ -500,6 +500,7 @@
       "priority": 111,
       "include_apps_usage_instructions": false,
       "support_verbosity": false,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000
@@ -553,7 +554,7 @@
       "include_plugin_usage_instructions": false,
       "support_verbosity": false,
       "default_verbosity": null,
-      "apply_patch_tool_type": null,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000
