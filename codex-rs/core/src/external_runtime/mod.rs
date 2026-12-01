@@ -48,7 +48,9 @@ use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::CursorEffortRejected;
+use codex_external_runtime::CursorHelperExited;
 use codex_external_runtime::CursorRunFailed;
+use codex_external_runtime::CursorToolAccess;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_history::RolloutItem;
 use codex_protocol::error::CodexErr;
@@ -393,8 +395,28 @@ async fn run_conversation(
             input::filter_page_context(input, page_context, history.raw_items());
         }
         let original_history = session.clone_history().await;
+        let interrupted_start = original_history.annotated_items().len();
         let messages = input_messages(original_history.raw_items())?;
         let mut lease = RuntimeLease::take(&session.external_runtime)?;
+        if let Some(runtime) = lease.runtime.as_mut()
+            && runtime.foreground_idle
+            && !runtime.checkpoint.in_flight
+            && matches!(runtime.linkage, Linkage::Saved)
+            && let RuntimeProcess::Cursor(process) = &mut runtime.runtime
+            && process.has_exited()?
+        {
+            // Revalidate the clean linkage before admitting the next user message.
+            runtime.runtime.shutdown().await?;
+            runtime.bridge.shutdown().await?;
+            lease.runtime = None;
+        }
+        let recovery_review =
+            native_runtime == NativeRuntime::CursorAgent && lease.cursor_recovery.is_some();
+        let cursor_tool_access = if recovery_review {
+            CursorToolAccess::RecoveryReview
+        } else {
+            CursorToolAccess::Normal
+        };
         let needs_binding = lease.runtime.is_some();
         let input_rejection = |error| {
             if needs_binding && native_runtime == NativeRuntime::CursorAgent {
@@ -461,10 +483,28 @@ async fn run_conversation(
                 (None, Ok(bytes)) => {
                     let checkpoint: Checkpoint = serde_json::from_slice(&bytes)
                         .context("incompatible native session linkage; start a new chat")?;
-                    let resume = SessionStart::Resume {
-                        id: checkpoint.session_id.clone(),
+                    let resume = if let Some(recovery) =
+                        lease.cursor_recovery.as_ref().filter(|_| recovery_review)
+                    {
+                        checkpoint.validate_version()?;
+                        anyhow::ensure!(
+                            checkpoint.in_flight
+                                && checkpoint.input_prefix == recovery.input_prefix,
+                            "Cursor recovery no longer matches the interrupted turn; start a new chat"
+                        );
+                        initial_context = Some(recovery.context.clone());
+                        SessionStart::RecoverCursor {
+                            run_id: recovery.run_id.clone(),
+                        }
+                    } else {
+                        SessionStart::Resume {
+                            id: checkpoint.session_id.clone(),
+                        }
                     };
                     (checkpoint, resume, Linkage::Saved)
+                }
+                (None, Err(error)) if recovery_review => {
+                    return Err(error).context(cursor_resume::MISSING_CHECKPOINT);
                 }
                 (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                     let inherited = portable::inherited_prefix(original_history.annotated_items())?;
@@ -535,13 +575,28 @@ async fn run_conversation(
                 }
                 (None, Err(error)) => return Err(error.into()),
             };
-            checkpoint.validate(
+            if !recovery_review {
+                checkpoint.validate_completed()?;
+            }
+            checkpoint.validate_live(
                 &settings.model_info.slug,
                 bound_auto_compact_window(thread_spawn_child, auto_compact_window, &checkpoint),
                 &cwd,
                 /*messaging*/ true,
                 &messages,
             )?;
+            if native_runtime == NativeRuntime::CursorAgent
+                && matches!(
+                    &session_start,
+                    SessionStart::Resume { .. } | SessionStart::RecoverCursor { .. }
+                )
+            {
+                // The new turn is still in `input`; anything already in history is unsafe to resend.
+                anyhow::ensure!(
+                    checkpoint.input_count == messages.len(),
+                    "Saved history extends beyond the Cursor checkpoint; refusing to replay input. Start a new chat; saved history remains readable."
+                );
+            }
             if input.is_empty()
                 && messages[checkpoint.input_count..]
                     .iter()
@@ -695,12 +750,14 @@ async fn run_conversation(
                             RuntimeProcess::Claude(_) => {
                                 codex_external_runtime::validate_claude_prompt(prompt)
                             }
-                            RuntimeProcess::Cursor(process) => process.validate_prompt(prompt),
+                            RuntimeProcess::Cursor(process) => {
+                                process.validate_prompt(prompt, cursor_tool_access)
+                            }
                         },
                     )
                     .map_err(input_rejection)?;
                     drop(messages);
-                    if first_prompt {
+                    if first_prompt && !recovery_review {
                         let cursor_efforts;
                         let supported = match &runtime.runtime {
                             RuntimeProcess::Claude(process)
@@ -810,7 +867,7 @@ async fn run_conversation(
             prompt = prompt_content(&pending_messages)?;
         }
         drop(pending_messages);
-        if needs_binding || native_runtime == NativeRuntime::CursorAgent {
+        if !recovery_review && (needs_binding || native_runtime == NativeRuntime::CursorAgent) {
             runtime
                 .bridge
                 .set_turn(Arc::clone(session), prepared_step, cancellation.clone())
@@ -837,6 +894,9 @@ async fn run_conversation(
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
         runtime.initial_context = None;
+        if recovery_review {
+            lease.cursor_recovery = None;
+        }
         if native_runtime == NativeRuntime::CursorAgent {
             let mut baseline = session
                 .external_runtime
@@ -880,9 +940,12 @@ async fn run_conversation(
                     steering.then_some(steering_rx),
                 ))
                     as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
-                RuntimeProcess::Cursor(process) => {
-                    Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
-                }
+                RuntimeProcess::Cursor(process) => Box::pin(process.run_turn(
+                    &prompt,
+                    cursor_tool_access,
+                    events_tx,
+                    cancellation.clone(),
+                )),
             };
             loop {
                 tokio::select! {
@@ -930,6 +993,7 @@ async fn run_conversation(
                 result
             }
             Err(error) => {
+                let tools_drained = cleanup.is_ok();
                 if let Err(cleanup_error) = cleanup {
                     tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                 }
@@ -951,6 +1015,24 @@ async fn run_conversation(
                     if let Err(flush_error) = session.flush_rollout().await {
                         tracing::warn!(%flush_error, "Cursor failed-run rollout flush also failed");
                     }
+                }
+                if tools_drained
+                    && !recovery_review
+                    && !cancellation.is_cancelled()
+                    && matches!(runtime.linkage, Linkage::Saved)
+                    && let Some(lost_helper) = error.downcast_ref::<CursorHelperExited>()
+                    && (lost_helper.run_id().is_some()
+                        || runtime.checkpoint.cursor_checkpoint.is_some())
+                {
+                    session.flush_rollout().await?;
+                    let history = session.clone_history().await;
+                    lease.cursor_recovery =
+                        Some(cursor_resume::CursorRecovery::from_interrupted_turn(
+                            &runtime.checkpoint,
+                            lost_helper.run_id(),
+                            history.raw_items().skip(interrupted_start),
+                        ));
+                    return Err(error).context("Cursor stopped during this turn. Tool outcomes may be incomplete. Send a new message here to review recovery without retrying any tools");
                 }
                 return Err(error);
             }

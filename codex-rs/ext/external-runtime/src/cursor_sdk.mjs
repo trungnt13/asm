@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 
 const minSdkMinor = 5;
 const minSdkPatch = 2;
+const terminalRunStatuses = new Set(["finished", "error", "cancelled", "expired"]);
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -162,8 +163,12 @@ function isPathWithinDirectory(root, target) {
   return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+function isId(value) {
+  return typeof value === "string" && value.length > 0;
+}
+
 function isLocalAgentId(id) {
-  return typeof id === "string" && id.length > 0 && !id.startsWith("bc-");
+  return isId(id) && !id.startsWith("bc-");
 }
 
 async function openDurableSession(sdk, root, resume) {
@@ -212,18 +217,43 @@ async function openDurableSession(sdk, root, resume) {
 async function checkpointRoot({ store, cwd }, agentId) {
   try {
     const saved = await store.agents.get({ agentId });
-    const ref = saved?.latestCheckpoint;
     if (saved?.agentId !== agentId || saved.cwd !== cwd || saved.status !== "idle" ||
-        saved.activeRunId != null || ref?.schemaVersion !== 1 ||
-        typeof ref.rootBlobId !== "string" || !ref.rootBlobId) throw new Rejection("checkpoint");
-    const blob = await store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
-    // Schema 1 uses the SHA-256 of the checkpoint bytes as its root blob ID.
-    if (!(blob instanceof Uint8Array) || !blob.byteLength ||
-        createHash("sha256").update(blob).digest("hex") !== ref.rootBlobId) throw new Rejection("checkpoint");
-    return ref.rootBlobId;
+        saved.activeRunId != null) throw new Rejection("checkpoint");
+    return await verifiedRoot(store, agentId, saved.latestCheckpoint);
   } catch {
     throw new Rejection("checkpoint");
   }
+}
+
+// Returns the agent root only while the store still describes the run ASM saw start.
+async function interruptedRunRoot({ store, cwd }, { agentId, runId, startCheckpoint }, { resumed }) {
+  try {
+    const run = await store.runs.get({ agentId, runId });
+    const saved = await store.agents.get({ agentId });
+    const ref = saved?.latestCheckpoint ?? null;
+    const root = ref?.rootBlobId ?? null;
+    const ended = terminalRunStatuses.has(run?.status);
+    const runStateMatches = resumed
+      ? saved?.status === "idle" && saved.activeRunId == null && ended
+      : saved?.activeRunId === runId || (saved?.activeRunId == null && ended);
+    if (run?.runId !== runId || run.agentId !== agentId || saved?.agentId !== agentId ||
+        saved.cwd !== cwd || !runStateMatches ||
+        (run.startCheckpointRef?.rootBlobId ?? null) !== startCheckpoint ||
+        (run.latestCheckpointRef?.rootBlobId ?? null) !== root ||
+        (root === null && startCheckpoint !== null)) throw new Rejection("checkpoint");
+    return ref === null ? null : await verifiedRoot(store, agentId, ref);
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+}
+
+async function verifiedRoot(store, agentId, ref) {
+  if (ref?.schemaVersion !== 1 || !isId(ref.rootBlobId)) throw new Rejection("checkpoint");
+  const blob = await store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
+  // Schema 1 uses the SHA-256 of the checkpoint bytes as its root blob ID.
+  if (!(blob instanceof Uint8Array) || !blob.byteLength ||
+      createHash("sha256").update(blob).digest("hex") !== ref.rootBlobId) throw new Rejection("checkpoint");
+  return ref.rootBlobId;
 }
 
 async function completedCheckpoint(run, result) {
@@ -280,12 +310,15 @@ async function init(frame) {
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
   const resume = frame.resume;
   if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
-      typeof resume.checkpoint !== "string" || !resume.checkpoint)) throw new Rejection("checkpoint");
+      !(resume.kind === "clean" ? isId(resume.checkpoint) : resume.kind === "warm" && isId(resume.runId) &&
+        (resume.startCheckpoint === null || isId(resume.startCheckpoint))))) throw new Rejection("checkpoint");
+  let interruptedRoot;
   if (frame.storeDirectory != null) {
     durableSession = await openDurableSession(sdk, frame.storeDirectory, resume);
-    if (resume && (await checkpointRoot(durableSession, resume.agentId)) !== resume.checkpoint) {
+    if (resume?.kind === "clean" && (await checkpointRoot(durableSession, resume.agentId)) !== resume.checkpoint) {
       throw new Rejection("checkpoint");
     }
+    if (resume?.kind === "warm") interruptedRoot = await interruptedRunRoot(durableSession, resume, { resumed: false });
   }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
@@ -325,11 +358,17 @@ async function init(frame) {
   if (resume) {
     agent = await sdk.Agent.resume(resume.agentId, options);
     if (agent.agentId !== resume.agentId) throw new Rejection("checkpoint");
-    firstPrompt = false;
+    // Agent.resume closes an orphaned run only when its owner process is dead. ASM never forces preemption.
+    if (resume.kind === "warm" &&
+        (await interruptedRunRoot(durableSession, resume, { resumed: true })) !== interruptedRoot) {
+      throw new Rejection("checkpoint");
+    }
+    // Base instructions travel in the first prompt, so an interrupted first run without a checkpoint lost them.
+    firstPrompt = resume.kind === "warm" && interruptedRoot === null;
   } else {
     agent = await sdk.Agent.create(options);
-    baseInstructions = frame.systemInstructions;
   }
+  if (firstPrompt) baseInstructions = frame.systemInstructions;
   if (!isLocalAgentId(agent.agentId) || durableSession?.storeFailed) throw new Rejection("checkpoint");
   if (agent.model?.id !== selection.id) throw new Rejection("invalid_model");
   ready();
@@ -337,7 +376,8 @@ async function init(frame) {
 
 async function prompt(frame, turn) {
   try {
-    const customTools = await toolDefinitions(turn);
+    if (frame.toolAccess !== "normal" && frame.toolAccess !== "recoveryReview") throw new Rejection("tool_boundary");
+    const customTools = frame.toolAccess === "normal" ? await toolDefinitions(turn) : {};
     if (turn.cancelled) {
       emit({ type: "result", status: "cancelled" });
       return;
@@ -378,6 +418,7 @@ async function prompt(frame, turn) {
         }
       },
     });
+    emit({ type: "run_started", runId: run.id });
     turn.run = run;
     if (turn.cancelled) await run.cancel();
     const result = await run.wait();

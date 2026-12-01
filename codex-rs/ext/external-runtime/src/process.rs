@@ -7,6 +7,7 @@ use codex_utils_pty::process_group;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::VecDeque;
+use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -201,12 +202,25 @@ impl ExternalProcess {
 
     pub(super) async fn shutdown(&mut self) -> Result<()> {
         self.stdin.take();
-        if let Ok(Ok(status)) = timeout(STOP_TIMEOUT, self.child.wait()).await {
-            self.exit_status = Some(status.to_string());
-        }
+        self.wait_for_exit().await;
         let cleanup = self.terminate().await;
         self.wait_for_stderr().await;
         cleanup
+    }
+
+    /// Waits up to `STOP_TIMEOUT` for the leader to exit on its own.
+    pub(super) async fn wait_for_exit(&mut self) -> Option<ExitStatus> {
+        let status = timeout(STOP_TIMEOUT, self.child.wait()).await.ok()?.ok()?;
+        self.exit_status = Some(status.to_string());
+        Some(status)
+    }
+
+    pub(super) fn try_exit_status(&mut self) -> Result<Option<ExitStatus>> {
+        let status = self.child.try_wait().context("checking native CLI exit")?;
+        if let Some(status) = status {
+            self.exit_status = Some(status.to_string());
+        }
+        Ok(status)
     }
 
     /// Lets stderr finish before callers capture diagnostics. Keeps the task owned

@@ -4,6 +4,7 @@ use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::Prompt;
 use crate::frames::FramePolicy;
+use crate::frames::StdoutClosed;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
 use crate::process::StderrPolicy;
@@ -16,6 +17,7 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -33,9 +35,28 @@ pub struct CursorOptions {
     pub resume: Option<CursorResume>,
 }
 
-pub struct CursorResume {
-    pub agent_id: String,
-    pub checkpoint: String,
+/// Saved Cursor SDK state that a new helper reopens.
+pub enum CursorResume {
+    /// The agent's latest checkpoint after a confirmed completed turn.
+    Clean {
+        agent_id: String,
+        checkpoint: String,
+    },
+    /// An acknowledged run whose helper exited before reporting its result. `start_checkpoint`
+    /// is the checkpoint the run started from, or `None` before the agent's first checkpoint.
+    Warm {
+        agent_id: String,
+        start_checkpoint: Option<String>,
+        run_id: String,
+    },
+}
+
+/// Selects the ASM tools Cursor can call during a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorToolAccess {
+    Normal,
+    /// Registers no ASM tools, even if the model requests them.
+    RecoveryReview,
 }
 
 /// Cursor rejected an effort change without altering the running session.
@@ -67,6 +88,33 @@ impl std::fmt::Display for CursorRunFailed {
 }
 
 impl std::error::Error for CursorRunFailed {}
+
+/// The Cursor SDK helper closed its streams and exited during a turn without explicit
+/// cancellation.
+#[derive(Debug)]
+pub struct CursorHelperExited {
+    run_id: Option<String>,
+    status: ExitStatus,
+}
+
+impl CursorHelperExited {
+    /// Returns the SDK run the helper acknowledged before it exited.
+    pub fn run_id(&self) -> Option<&str> {
+        self.run_id.as_deref()
+    }
+}
+
+impl std::fmt::Display for CursorHelperExited {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Cursor SDK helper exited unexpectedly ({})",
+            self.status
+        )
+    }
+}
+
+impl std::error::Error for CursorHelperExited {}
 
 pub struct CursorRuntime {
     process: ExternalProcess,
@@ -130,16 +178,30 @@ impl CursorRuntime {
                     "bridgeDirectory": options.bridge_directory,
                     "systemInstructions": options.system_instructions,
                     "storeDirectory": options.store_directory,
-                    "resume": resume.map(|resume| json!({
-                        "agentId": resume.agent_id,
-                        "checkpoint": resume.checkpoint,
-                    })),
+                    "resume": resume.map(|resume| match resume {
+                        CursorResume::Clean { agent_id, checkpoint } => json!({
+                            "kind": "clean",
+                            "agentId": agent_id,
+                            "checkpoint": checkpoint,
+                        }),
+                        CursorResume::Warm { agent_id, start_checkpoint, run_id } => json!({
+                            "kind": "warm",
+                            "agentId": agent_id,
+                            "startCheckpoint": start_checkpoint,
+                            "runId": run_id,
+                        }),
+                    }),
                 }),
             )
             .await?;
             let ready = Ready::parse(&response, options.effort.as_deref())?;
+            let resumed_agent_id = resume.map(|resume| match resume {
+                CursorResume::Clean { agent_id, .. } | CursorResume::Warm { agent_id, .. } => {
+                    agent_id
+                }
+            });
             ensure!(
-                resume.is_none_or(|resume| ready.id == resume.agent_id),
+                resumed_agent_id.is_none_or(|agent_id| ready.id == *agent_id),
                 "Cursor SDK returned a different session ID than the saved checkpoint"
             );
             if response["version"]
@@ -165,8 +227,8 @@ impl CursorRuntime {
         }
     }
 
-    pub fn validate_prompt(&self, prompt: &Prompt) -> Result<()> {
-        prompt_frame(prompt).map(|_| ())
+    pub fn validate_prompt(&self, prompt: &Prompt, tool_access: CursorToolAccess) -> Result<()> {
+        prompt_frame(prompt, tool_access).map(|_| ())
     }
 
     pub fn session_id(&self) -> &str {
@@ -183,6 +245,15 @@ impl CursorRuntime {
 
     pub fn diagnostic_snapshot(&self) -> Value {
         self.process.diagnostic_snapshot(&None)
+    }
+
+    /// Reports whether the helper has exited, for example while the session was idle.
+    pub fn has_exited(&mut self) -> Result<bool> {
+        let exited = self.process.try_exit_status()?.is_some();
+        if exited {
+            self.usable = false;
+        }
+        Ok(exited)
     }
 
     #[tracing::instrument(skip_all)]
@@ -224,6 +295,7 @@ impl CursorRuntime {
     pub async fn run_turn(
         &mut self,
         prompt: &Prompt,
+        tool_access: CursorToolAccess,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
     ) -> Result<ExternalTurnOutcome> {
@@ -232,9 +304,10 @@ impl CursorRuntime {
             !cancel.is_cancelled(),
             "Cursor turn cancelled before submission"
         );
-        let frame = prompt_frame(prompt)?;
+        let frame = prompt_frame(prompt, tool_access)?;
         self.usable = false;
         let mut guard = self.turn_guard();
+        let mut run_id = None;
         let running = async {
             tokio::select! {
                 biased;
@@ -246,7 +319,7 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(None),
-                result = read_result(&mut self.process, Some(&events), self.durable) => result.map(Some),
+                result = read_result(&mut self.process, Some(&events), self.durable, &mut run_id) => result.map(Some),
             }
         }
         .await;
@@ -258,7 +331,13 @@ impl CursorRuntime {
             Ok(None) => {
                 let cancelled = timeout(STOP_TIMEOUT, async {
                     self.process.write_frame(json!({"type": "cancel"})).await?;
-                    read_result(&mut self.process, /*events*/ None, self.durable).await
+                    read_result(
+                        &mut self.process,
+                        /*events*/ None,
+                        self.durable,
+                        &mut run_id,
+                    )
+                    .await
                 })
                 .await
                 .context("Cursor SDK cancel acknowledgement timed out")
@@ -270,14 +349,42 @@ impl CursorRuntime {
                     .and(cancelled)
                     .map(|result| turn_outcome(result, /*interrupted*/ true))
             }
-            Err(error) => {
-                // A failed submission may leave an incomplete line; cancel is not reliable.
-                self.process.kill().await;
-                Err(error)
-            }
+            Err(error) => Err(self.stop_after_failure(error, run_id, &cancel).await),
         };
         guard.armed = false;
         outcome
+    }
+
+    /// Stops the helper after a failed turn. Reports [`CursorHelperExited`] only when the helper
+    /// closed its pipes outside explicit cancellation and its exit and descendant cleanup are
+    /// confirmed.
+    async fn stop_after_failure(
+        &mut self,
+        error: anyhow::Error,
+        run_id: Option<String>,
+        cancel: &CancellationToken,
+    ) -> anyhow::Error {
+        let closed_by_helper = !cancel.is_cancelled()
+            && error.chain().any(|cause| {
+                cause.is::<StdoutClosed>()
+                    || cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+            });
+        let status = if closed_by_helper {
+            self.process.wait_for_exit().await
+        } else {
+            None
+        };
+        // A failed submission may leave an incomplete line; cancel is not reliable.
+        match (status, self.process.terminate().await) {
+            (Some(status), Ok(())) => CursorHelperExited { run_id, status }.into(),
+            (None, Ok(())) => error,
+            (_, Err(cleanup_error)) => {
+                tracing::warn!(%cleanup_error, "native descendant cleanup is incomplete");
+                error
+            }
+        }
     }
 
     #[tracing::instrument(skip_all)]
@@ -364,6 +471,7 @@ async fn read_result(
     process: &mut ExternalProcess,
     events: Option<&mpsc::Sender<Value>>,
     checkpoint_required: bool,
+    run_id: &mut Option<String>,
 ) -> Result<Value> {
     loop {
         let frame = process
@@ -372,12 +480,26 @@ async fn read_result(
             .await
             .context("Cursor SDK stream reader stopped")??;
         match frame["type"].as_str() {
+            Some("run_started") => {
+                ensure!(
+                    run_id.is_none(),
+                    "Cursor SDK started more than one run for a turn"
+                );
+                let id = frame["runId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("Cursor SDK did not confirm the started run ID")?;
+                *run_id = Some(id.to_owned());
+                continue;
+            }
             Some("assistant_end" | "thinking_end") => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
                     ensure!(
-                        frame["uuid"].as_str().is_some_and(|id| !id.is_empty()),
+                        frame["uuid"]
+                            .as_str()
+                            .is_some_and(|id| run_id.as_deref() == Some(id)),
                         "Cursor SDK did not confirm the completed turn ID"
                     );
                     ensure!(
@@ -430,7 +552,7 @@ fn turn_outcome(result: Value, interrupted: bool) -> ExternalTurnOutcome {
     }
 }
 
-fn prompt_frame(prompt: &Prompt) -> Result<Value> {
+fn prompt_frame(prompt: &Prompt, tool_access: CursorToolAccess) -> Result<Value> {
     let blocks = match prompt {
         Prompt::Text(text) => vec![json!({"type": "text", "text": text})],
         Prompt::Blocks(blocks) => blocks
@@ -443,7 +565,11 @@ fn prompt_frame(prompt: &Prompt) -> Result<Value> {
             })
             .collect(),
     };
-    let frame = json!({"type": "prompt", "blocks": blocks});
+    let tool_access = match tool_access {
+        CursorToolAccess::Normal => "normal",
+        CursorToolAccess::RecoveryReview => "recoveryReview",
+    };
+    let frame = json!({"type": "prompt", "blocks": blocks, "toolAccess": tool_access});
     let limit = FramePolicy::CursorSdk.input_limit(&frame);
     ensure!(
         serde_json::to_vec(&frame)?.len() < limit,
