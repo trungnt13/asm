@@ -268,6 +268,7 @@ pub(crate) enum KeymapCaptureMode {
 pub(crate) enum TranscriptExportDestination {
     Clipboard,
     File(PathBuf),
+    ReplaceFile(crate::app::ExportConflict),
 }
 
 /// Capture the saved name that a generated title may replace.
@@ -696,7 +697,9 @@ pub(crate) enum AppEvent {
     },
 
     /// Open the filename prompt for an on-demand Markdown transcript export.
-    OpenTranscriptExportFilePrompt,
+    OpenTranscriptExportFilePrompt {
+        alternative_to: Option<PathBuf>,
+    },
     /// Open retained warnings without changing the draft or transcript position.
     OpenWarnings,
     /// Copy a diagnostic and acknowledge in the footer, without appending history.
@@ -839,6 +842,7 @@ pub(crate) enum AppEvent {
     StartupThreadStarted {
         backend_id: crate::backend_id::BackendId,
         result: color_eyre::Result<AppServerStartedThread>,
+        cloud_environment: Option<codex_app_server_client::SavedEnvironment>,
     },
 
     /// Register a tool-created or resumed background thread and its overview metadata.

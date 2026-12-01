@@ -156,7 +156,6 @@ use codex_app_server_protocol::WebSearchAction;
 use codex_git_utils::SanitizedGitUrl;
 use codex_git_utils::get_git_origin_url;
 use codex_git_utils::get_git_repo_root;
-use codex_login::default_client::originator;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;

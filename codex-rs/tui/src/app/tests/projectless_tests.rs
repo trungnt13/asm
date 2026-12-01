@@ -166,7 +166,7 @@ sandbox = "unelevated"
     })
     .await??;
     response.single_request();
-    let (next, _) = app
+    let (next, _, _) = app
         .load_new_session_config(&server, /*selected_model*/ None)
         .await?;
     assert_eq!(

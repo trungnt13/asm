@@ -202,6 +202,7 @@ use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ResumeThreadParams;
 use codex_thread_store::ThreadStore;
+use codex_thread_store::ThreadStoreCreatePreparation;
 use codex_thread_store::ThreadStoreResumePreparation;
 use codex_utils_audio::prepare_response_items as prepare_audio_response_items;
 use codex_utils_audio::prepare_shared_response_item as prepare_shared_audio_response_item;
@@ -297,6 +298,7 @@ mod review;
 mod rollout_budget;
 mod rollout_reconstruction;
 mod sampling_interrupt;
+mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
 #[allow(clippy::module_inception)]
@@ -565,6 +567,7 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) code_mode_session_provider: Arc<dyn codex_code_mode::CodeModeSessionProvider>,
     pub(crate) extensions: Arc<codex_extension_api::ExtensionRegistry<crate::config::Config>>,
     pub(crate) conversation_history: InitialHistory,
+    pub(crate) create_preparation: Option<ThreadStoreCreatePreparation>,
     pub(crate) resume_preparation: Option<ThreadStoreResumePreparation>,
     pub(crate) history_initialization: HistoryInitialization,
     pub(crate) disabled_plugin_ids: Option<Vec<String>>,
@@ -922,6 +925,7 @@ impl Session {
             code_mode_session_provider,
             extensions,
             conversation_history,
+            create_preparation,
             resume_preparation,
             history_initialization,
             disabled_plugin_ids,
@@ -1484,6 +1488,7 @@ impl Session {
             analytics_events_client,
             image_store,
             thread_store,
+            create_preparation,
             resume_preparation,
             parent_rollout_thread_trace,
             attestation_provider,
@@ -1773,6 +1778,23 @@ async fn thread_title_from_thread_store(
 
     let title = thread.name.as_deref()?.trim();
     (!title.is_empty() && thread.preview.trim() != title).then(|| title.to_string())
+}
+
+#[instrument(
+    name = "tool_contributor.prepare_for_step",
+    level = "info",
+    skip_all,
+    fields(contributor = contributor.trace_name())
+)]
+async fn prepare_tool_contributor_for_step(
+    contributor: &dyn codex_extension_api::ToolContributor,
+    input: codex_extension_api::StepPreparationInput<'_>,
+    cancellation_token: &CancellationToken,
+) -> Result<(), codex_async_utils::CancelErr> {
+    contributor
+        .prepare_for_step(input)
+        .or_cancel(cancellation_token)
+        .await
 }
 
 impl Session {
@@ -4509,11 +4531,9 @@ impl Session {
         // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
         let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
-            .turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)?;
-        (!pending.sender.is_closed()).then(|| (pending, turn_id.cloned()))
+            .take_pending_approval(approval_id, expected_turn_id)
+            .await?;
+        Some((pending, turn_id.cloned()))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
@@ -5320,8 +5340,9 @@ impl Session {
                 })
                 .collect::<Vec<_>>();
             for contributor in self.services.extensions.tool_contributors() {
-                contributor
-                    .prepare_for_step(codex_extension_api::StepPreparationInput {
+                prepare_tool_contributor_for_step(
+                    contributor.as_ref(),
+                    codex_extension_api::StepPreparationInput {
                         turn_id: &turn_context.sub_id,
                         ready_selected_capability_roots: &accessed_roots,
                         executor_capability_discovery: skill_discovery,
@@ -5331,9 +5352,10 @@ impl Session {
                         thread_store: &self.services.thread_extension_data,
                         turn_store: turn_context.extension_data.as_ref(),
                         step_store: &extension_data,
-                    })
-                    .or_cancel(cancellation_token)
-                    .await?;
+                    },
+                    cancellation_token,
+                )
+                .await?;
             }
             drop(catalogs);
             extension_data.insert(selected_plugins);
@@ -5361,8 +5383,10 @@ impl Session {
         Ok(Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
+            worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
+            hook_rewrote_input: false,
             turn_cancellation: cancellation_token.clone(),
             preempt: turn_context
                 .config
@@ -6530,13 +6554,14 @@ impl Session {
     pub(crate) async fn record_incomplete_response_usage(
         &self,
         turn_context: &TurnContext,
-        settings: &ResolvedStepSettings,
+        sampling_settings: Option<&ResolvedStepSettings>,
         incomplete: &ResponseIncompleteError,
         charge: crate::client_common::SamplingCharge,
     ) {
         if let Some(response_id) = &incomplete.response_id {
             self.record_response_token_usage(
                 turn_context,
+                sampling_settings,
                 response_id,
                 incomplete.token_usage.as_ref(),
             )
@@ -6546,7 +6571,7 @@ impl Session {
         let _ = self
             .record_token_usage_info(
                 turn_context,
-                settings,
+                sampling_settings.unwrap_or(&turn_context.initial_settings),
                 crate::client_common::SamplingUsage {
                     provider: incomplete.token_usage.clone(),
                     charge,
@@ -6581,6 +6606,7 @@ impl Session {
     pub(crate) async fn record_observed_response_completed(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
         usage_metadata: Option<&ResponseUsageMetadata>,
@@ -6594,13 +6620,14 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(turn_context, response_id, usage)
+        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
             .await;
     }
 
     pub(crate) async fn record_response_token_usage(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
     ) {
@@ -6609,13 +6636,10 @@ impl Session {
         };
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
-            &turn_context.sub_id,
+            turn_context,
             self.session_id(),
-            turn_context
-                .turn_metadata_state
-                .root_turn_id()
-                .unwrap_or_else(|| turn_context.sub_id.clone()),
             response_id.to_string(),
+            sampling_settings.map(|settings| settings.model_info.slug.as_str()),
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])

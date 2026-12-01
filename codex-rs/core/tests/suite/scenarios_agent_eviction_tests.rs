@@ -12,7 +12,7 @@ use core_test_support::submit_thread_settings;
 use pretty_assertions::assert_eq;
 
 #[test_case::test_case(MultiAgentVersion::V2; "v2_followup_task")]
-#[test_case::test_case(MultiAgentVersion::V3; "v3_encrypted_send_message")]
+#[test_case::test_case(MultiAgentVersion::V3; "v3_plaintext_send_message")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_eviction_preserves_worker_context_for_followup(
     version: MultiAgentVersion,
@@ -60,6 +60,8 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let root = test
         .thread_manager
         .start_thread(StartThreadOptions {
+            // Catalog preferences cannot select V3 in ASM; inherited V3 remains supported.
+            inherited_multi_agent_version: (version == MultiAgentVersion::V3).then_some(version),
             dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
                 name: "client_echo".to_string(),
                 description: "Echo the supplied message through the client.".to_string(),
@@ -284,7 +286,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     let (snapshot, description) = if version == MultiAgentVersion::V3 {
         (
             "idle_eviction_v3_send_message",
-            "A V3 parent spawns a worker, checks its status, and sends it an encrypted message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.",
+            "A V3 parent spawns a worker, checks its status, and sends it a plaintext message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.",
         )
     } else {
         (

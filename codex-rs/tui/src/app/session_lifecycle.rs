@@ -13,6 +13,7 @@ use super::thread_attachment::PreparedAttachment;
 use super::thread_attachment::Selection;
 use super::thread_attachment::SelectionMode;
 use super::*;
+use crate::app_server_session::CloudThreadStart;
 use crate::app_server_session::SessionAccount;
 use crate::app_server_session::SideChatStorage;
 use crate::app_server_session::is_server_shutting_down_error;
@@ -57,6 +58,10 @@ pub(super) struct PreparedFreshSession {
     pub(super) started: AppServerStartedThread,
     pub(super) config: Config,
     pub(super) local_settings: crate::local_settings::LocalSettings,
+    pub(super) saved_cloud_environment: Option<(
+        crate::backend_id::BackendId,
+        codex_app_server_client::SavedEnvironment,
+    )>,
 }
 
 /// Reports whether a loaded-thread backfill completed and which descendants already had their
@@ -700,8 +705,8 @@ impl App {
         }
         chat_widget.inherit_system1_warnings(&mut self.chat_widget);
         chat_widget
-            .mention_usage_mut()
-            .inherit(self.chat_widget.mention_usage_mut());
+            .picker_usage_mut()
+            .inherit(self.chat_widget.picker_usage_mut());
         for (thread_id, entry) in self.agent_navigation.ordered_threads() {
             chat_widget.set_collab_agent_metadata(
                 thread_id,
@@ -1380,6 +1385,7 @@ impl App {
                     && self.chat_widget.has_chatgpt_account()
                     && self.chat_widget.config_ref().model_provider_id == OPENAI_PROVIDER_ID
                     && !codex_protocol::openai_models::is_native_runtime_model(model)
+                    && !self.model_catalog.models().is_empty()
                     && !self
                         .model_catalog
                         .models()
@@ -1599,29 +1605,44 @@ impl App {
         session_start_source: Option<ThreadStartSource>,
         model_selection: Option<(String, Option<ReasoningEffortConfig>, Option<String>)>,
     ) -> Result<PreparedFreshSession> {
-        let (mut config, local_settings) = crate::boxed_future!(self.load_new_session_config(
-            app_server,
-            model_selection.as_ref().map(|(model, ..)| model.as_str())
-        ))
-        .await
-        .map_err(|err| color_eyre::eyre::eyre!("Failed to read new session defaults: {err}"))?;
+        let (mut config, local_settings, mut choices) =
+            crate::boxed_future!(self.load_new_session_config(
+                app_server,
+                model_selection.as_ref().map(|(model, ..)| model.as_str())
+            ))
+            .await
+            .map_err(|err| color_eyre::eyre::eyre!("Failed to read new session defaults: {err}"))?;
         if let Some((model, effort, service_tier)) = model_selection {
+            choices.model = Some(model.clone());
+            choices.effort = effort.as_ref().map(|effort| serde_json::json!(effort));
             config.model = Some(model);
             config.model_reasoning_effort = effort;
             if let Some(service_tier) = service_tier {
+                choices.service_tier = Some(Some(service_tier.clone()));
                 config.service_tier = Some(service_tier);
             }
             if app_server.thread_params_mode() == crate::ThreadParamsMode::Embedded {
                 config.apply_external_model_provider()?;
             }
         }
-        let started = crate::boxed_future!(app_server.start_thread_with_session_start_source(
-            &self.local_settings,
-            &config,
+        let saved_cloud_environment = self
+            .preferred_cloud_environment(&local_settings, app_server)
+            .await
+            .map(|environment| (app_server.backend_id(), environment));
+        let cloud_start = match &saved_cloud_environment {
+            Some((_, environment)) => CloudThreadStart::Saved(environment.id.clone()),
+            None => CloudThreadStart::Project(self.backend_preference_context.local_cwd.as_deref()),
+        };
+        let started = crate::boxed_future!(app_server.start_thread_with_environment(
+            crate::session_start::SessionStartConfig {
+                local_settings: &local_settings,
+                config: &config,
+            },
+            Some(choices),
             session_start_source,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,
-            self.backend_preference_context.local_cwd.as_deref(),
+            cloud_start,
         ))
         .await
         .map_err(|err| {
@@ -1631,6 +1652,7 @@ impl App {
             started,
             config,
             local_settings,
+            saved_cloud_environment,
         })
     }
 
@@ -1714,6 +1736,7 @@ impl App {
             mut started,
             config,
             local_settings,
+            saved_cloud_environment,
         } = prepared;
         if let Err(error) = self
             .backend_registry
@@ -1790,6 +1813,11 @@ impl App {
                 "Failed to attach to fresh app-server thread: {err}"
             ));
         } else {
+            if let Some(environment) = saved_cloud_environment {
+                self.agents_overview
+                    .draft_cloud_environments
+                    .insert(thread_id, environment);
+            }
             if let Some(err) = name_error {
                 self.chat_widget.add_error_message(err);
             }

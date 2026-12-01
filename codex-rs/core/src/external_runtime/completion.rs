@@ -47,6 +47,7 @@ pub(super) async fn complete_response(
         session
             .record_observed_response_completed(
                 turn,
+                /*sampling_settings*/ None,
                 &response_id,
                 usage.as_ref(),
                 /*usage_metadata*/ None,
@@ -143,6 +144,7 @@ pub(super) async fn record_cursor_usage(
         session
             .record_observed_response_completed(
                 turn,
+                /*sampling_settings*/ None,
                 response_id,
                 usage.as_ref(),
                 /*usage_metadata*/ None,
