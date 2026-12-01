@@ -941,7 +941,6 @@ interrupt_message = false
         };
 
         let requirements_toml = ConfigRequirementsToml {
-            gateway: None,
             application: None,
             allowed_login_methods: None,
             allowed_chatgpt_workspaces: None,

@@ -26,7 +26,6 @@ pub fn validate_cli_config(config: &Config) -> Result<()> {
     if codex_login::is_workload_identity_selected() {
         bail!("Cloud is unavailable with workload identity");
     }
-    config.config_layer_stack.ensure_config_server_applied()?;
     validate_cli_requirements(config.config_layer_stack.requirements_toml().clone())?;
     if config.chatgpt_base_url != codex_model_provider::DEFAULT_CHATGPT_BASE_URL {
         bail!("Cloud requires the production ChatGPT backend");
