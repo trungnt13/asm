@@ -154,12 +154,17 @@ pub(crate) async fn prepare_agent_spawn_config(
     let native_model = crate::external_runtime::is_native_model(model);
     let bound_model = config.external_models.provider_for_model(model).is_some();
     let selected_by_request = requested_model.as_deref() == Some(model);
+    let model_before_role = requested_model
+        .as_deref()
+        .unwrap_or(&step_context.settings.model_info.slug);
+    let role_changed_destination =
+        selected_by_role && (model != model_before_role || changed_provider);
     let catalog_bound_model = bound_model
         && config.model_catalog.is_none()
         && config.model_provider.model_catalog_url.is_none();
     if !native_model
         && !catalog_bound_model
-        && (selected_by_request || selected_by_role && (bound_model || changed_provider))
+        && (selected_by_request || role_changed_destination && (bound_model || changed_provider))
     {
         let refresh_strategy = if changed_provider {
             RefreshStrategy::InMemory
@@ -183,7 +188,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     if !has_requested_reasoning_effort
         && applied_role.reasoning_effort.is_none()
         && (selected_by_request
-            || selected_by_role && (native_model || bound_model || changed_provider))
+            || role_changed_destination && (native_model || bound_model || changed_provider))
     {
         config.model_reasoning_effort =
             if native_model && model_info.origin == ModelOrigin::Synthetic {

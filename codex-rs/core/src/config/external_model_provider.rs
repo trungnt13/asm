@@ -18,6 +18,11 @@ pub(crate) enum SubagentModelRoute<'a> {
 }
 
 impl Config {
+    /// Keep the configured default when a request only overrides the active provider.
+    pub fn set_subagent_base_model_provider_id(&mut self, provider_id: String) {
+        self.base_model_provider_id = provider_id;
+    }
+
     /// OpenAI keeps a global catalog even when a model binds to it.
     pub fn has_bound_model_catalog(&self, provider: &str) -> bool {
         provider != OPENAI_PROVIDER_ID

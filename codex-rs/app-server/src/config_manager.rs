@@ -947,13 +947,7 @@ impl ConfigManager {
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut request_overrides = request_overrides.unwrap_or_default();
-        // Both request forms select a thread route, not a new configured default.
-        if let Some(serde_json::Value::String(provider)) = request_overrides.get("model_provider") {
-            typesafe_overrides
-                .model_provider
-                .get_or_insert_with(|| provider.clone());
-            request_overrides.remove("model_provider");
-        }
+        let has_request_provider = request_overrides.contains_key("model_provider");
         if let Some(value) = request_overrides.remove("bypass_hook_trust") {
             typesafe_overrides.bypass_hook_trust = Some(value.as_bool().ok_or_else(|| {
                 std::io::Error::new(
@@ -971,6 +965,7 @@ impl ConfigManager {
                     .map(|(key, value)| (key, json_to_toml(value))),
             )
             .collect::<Vec<_>>();
+        let mut base_model_provider_id = None;
         let result = codex_core::config::ConfigBuilder::default()
             .codex_home(self.codex_home.clone())
             .cli_overrides(merged_cli_overrides)
@@ -980,9 +975,37 @@ impl ConfigManager {
             .fallback_cwd(fallback_cwd)
             .cloud_config_bundle(policy_load.cloud_config.clone())
             .thread_config_loader(Arc::clone(&self.thread_config_loader))
-            .build_with_override_resolution(resolve_overrides)
+            .build_with_override_resolution(|config, overrides, layers, external_models| {
+                if has_request_provider {
+                    // The loader inserts the merged CLI/request layer before other session layers.
+                    let request_layer = layers
+                        .layers_low_to_high()
+                        .find(|layer| layer.name == ConfigLayerSource::SessionFlags);
+                    let base = layers.layers_high_to_low().find_map(|layer| {
+                        if request_layer.is_some_and(|request| std::ptr::eq(layer, request)) {
+                            cli_overrides
+                                .iter()
+                                .rev()
+                                .find_map(|(key, value)| (key == "model_provider").then_some(value))
+                        } else {
+                            layer.config.get("model_provider")
+                        }
+                    });
+                    let base = match base {
+                        None => OPENAI_PROVIDER_ID,
+                        Some(value) => value.as_str().ok_or_else(|| {
+                            std::io::Error::other("configured model_provider must be a string")
+                        })?,
+                    };
+                    base_model_provider_id = Some(base.to_owned());
+                }
+                resolve_overrides(config, overrides, layers, external_models)
+            })
             .await;
         let mut config = result?;
+        if let Some(provider_id) = base_model_provider_id {
+            config.set_subagent_base_model_provider_id(provider_id);
+        }
         self.check_application_policy_load(&policy_load)?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);
