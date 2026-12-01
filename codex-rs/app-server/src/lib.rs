@@ -581,8 +581,11 @@ pub async fn run_main_with_transport_options(
         Arc::new(NoopThreadConfigLoader),
     )
     .with_mcp_launch_cwds(runtime_options.plugin_mcp_launch.into_cwds()?);
+    let bootstrap = config_manager
+        .load_startup_config(startup_cwd.clone())
+        .await?;
     let startup = config_manager
-        .load_managed_startup_config(startup_cwd.clone(), /*previous*/ None)
+        .load_managed_startup_config(bootstrap.config, startup_cwd.clone())
         .await?;
     let mut config_warnings = Vec::new();
     let mut plugin_startup_config = PluginStartupConfig::Current;
@@ -613,9 +616,7 @@ pub async fn run_main_with_transport_options(
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
             .await
             .map_err(std::io::Error::other)?;
-    config_manager
-        .update_managed_config_loader(auth_manager.clone(), &config)
-        .await;
+    config_manager.update_managed_config_loader(auth_manager.clone(), &config);
     config_manager
         .sync_default_client_residency_requirement()
         .await;

@@ -897,15 +897,13 @@ fn windows_local_managed_configuration_ignores_legacy_file_but_detects_requireme
         .expect("write default legacy managed config");
     let system_requirements_path = tmp.path().join("requirements.toml");
 
-    let legacy_only = has_local_managed_configuration_with_system_requirements_path(
-        &codex_home,
+    let legacy_only = has_local_managed_configuration_with_system_requirements_path(Some(
         &system_requirements_path,
-    )
+    ))
     .expect("check legacy-only managed configuration");
     std::fs::write(&system_requirements_path, "").expect("write system requirements");
     let with_system_requirements = has_local_managed_configuration_with_system_requirements_path(
-        &codex_home,
-        &system_requirements_path,
+        Some(&system_requirements_path),
     )
     .expect("check system managed configuration");
 

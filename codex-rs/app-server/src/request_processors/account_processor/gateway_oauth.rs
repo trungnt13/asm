@@ -104,7 +104,7 @@ impl AccountRequestProcessor {
     ) -> Result<GatewayOAuthLoginResponse, JSONRPCErrorError> {
         if params.target.is_some() {
             return Err(invalid_request(
-                "Explicit gateway OAuth targets are available only during startup",
+                "Explicit gateway OAuth targets are not supported",
             ));
         }
         let cancel = CancellationToken::new();

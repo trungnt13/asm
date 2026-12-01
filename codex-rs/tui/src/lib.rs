@@ -1150,16 +1150,13 @@ async fn cloud_config_bundle_for_app_server_target(
     bootstrap_config: &ConfigTomlLoadResult,
     codex_home: &Path,
     embedded_network_policy: &codex_app_server_client::EmbeddedNetworkPolicy,
-    resolution: Option<&codex_config::ConfigServerResolution>,
 ) -> std::io::Result<CloudConfigBundleLoader> {
     managed_config_bundle_loader_for_storage(
         embedded_network_policy
             .bind_bootstrap_auth(app_server_target.auth_config_for_cloud_loader(
                 bootstrap_auth_config(codex_home, bootstrap_config)?,
             )),
-        bootstrap_config.config_layer_stack.requirements_toml(),
         /*enable_codex_api_key_env*/ false,
-        resolution,
     )
     .await
 }
@@ -1574,12 +1571,7 @@ async fn run_ratatui_app(
                 if show_login_screen && !uses_remote_workspace && !workload_identity_selected {
                     cloud_config_bundle = managed_config_bundle_loader_for_storage(
                         embedded_network_policy.bind_bootstrap_auth(initial_config.auth_config()),
-                        initial_config.config_layer_stack.requirements_toml(),
                         /*enable_codex_api_key_env*/ false,
-                        // The server may have started requiring OAuth during onboarding.
-                        cloud_config_bundle
-                            .config_server_resolution()
-                            .filter(|resolution| resolution.resolved.oauth.is_some()),
                     )
                     .await?;
                 }
@@ -2172,12 +2164,7 @@ async fn run_ratatui_app(
 
     let statsig = if matches!(app_server_target, AppServerTarget::Embedded) {
         codex_statsig::StatsigRuntime::current()
-    } else if config.statsig_enabled()
-        && config
-            .config_layer_stack
-            .ensure_config_server_applied()
-            .is_ok()
-    {
+    } else if config.statsig_enabled() {
         let identity = if matches!(app_server_target, AppServerTarget::Remote { .. }) {
             // Remote workspace config skips local login requirements.
             crate::legacy_core::config::StatsigHostIdentity::Installation
@@ -2410,11 +2397,6 @@ async fn run_ratatui_app(
         && config.features.enabled(Feature::TuiMultiBackend)
         && cloud_preview_available
         && !workload_identity_selected
-        && config
-            .config_layer_stack
-            .requirements_toml()
-            .config_server
-            .is_none()
     {
         // A daemon-backed resume can rebuild Config without the local transport handle.
         let mut cloud_config = config.clone();

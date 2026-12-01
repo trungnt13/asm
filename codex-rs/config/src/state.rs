@@ -81,7 +81,10 @@ impl LoaderOverrides {
             user_config_profile: None,
             managed_config_path: Some(base.join("managed_config.toml")),
             system_config_path: Some(base.join("config.toml")),
+            #[cfg(windows)]
             system_requirements_path: Some(base.join("requirements.toml")),
+            #[cfg(not(windows))]
+            system_requirements_path: None,
             ignore_managed_requirements: false,
             ignore_login_requirements: false,
             ignore_user_config: false,
@@ -257,8 +260,6 @@ pub struct ConfigLayerStack {
     cloud_config_binding: Option<crate::CloudConfigBundleBinding>,
     /// Runtime-only cancellation inherited by config snapshots and pending EMA startups.
     mcp_ema_cancellation: crate::McpEmaCancellation,
-    /// Identifies the service that supplied the loaded configuration, for comparison with the configured service.
-    applied_config_server: Option<std::sync::Arc<crate::ConfigServer>>,
     /// Cached TOML projection derived only from `requirements_toml`.
     /// Construction validates provider definitions and reports serialization errors,
     /// so `effective_config()` can replace complete entries without a fallible conversion.
@@ -299,7 +300,6 @@ impl PartialEq for ConfigLayerStack {
         let Self {
             cloud_config_binding: _,
             mcp_ema_cancellation: _,
-            applied_config_server,
             model_provider_requirements,
             layers,
             guardian_config,
@@ -311,8 +311,7 @@ impl PartialEq for ConfigLayerStack {
             is_projectless,
             project_trust,
         } = self;
-        applied_config_server == &other.applied_config_server
-            && model_provider_requirements == &other.model_provider_requirements
+        model_provider_requirements == &other.model_provider_requirements
             && guardian_config == &other.guardian_config
             && layers == &other.layers
             && requirements == &other.requirements
@@ -355,7 +354,6 @@ impl ConfigLayerStack {
         let stack = Self {
             cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
-            applied_config_server: None,
             model_provider_requirements,
             guardian_config: None,
             guardian_binding: None,
@@ -424,29 +422,6 @@ impl ConfigLayerStack {
 
     pub fn mcp_ema_cancellation(&self) -> &crate::McpEmaCancellation {
         &self.mcp_ema_cancellation
-    }
-
-    pub fn with_applied_config_server(
-        mut self,
-        service_config: Option<crate::ConfigServer>,
-    ) -> Self {
-        self.applied_config_server = service_config.map(std::sync::Arc::new);
-        self
-    }
-
-    pub fn applied_config_server(&self) -> Option<&crate::ConfigServer> {
-        self.applied_config_server.as_deref()
-    }
-
-    /// Require configuration from the configured service before starting a session.
-    pub fn ensure_config_server_applied(&self) -> std::io::Result<()> {
-        if self.requirements_toml.config_server.as_ref() != self.applied_config_server() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Required managed configuration has not been loaded; authenticate and reload configuration before starting a session",
-            ));
-        }
-        Ok(())
     }
 
     /// Replaces only Guardian requirements, managed fallbacks, and source validity.
@@ -669,7 +644,6 @@ impl ConfigLayerStack {
             layers,
             cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
-            applied_config_server: self.applied_config_server.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),
             guardian_config: self.guardian_config.clone(),
             guardian_binding: self.guardian_binding.clone(),
@@ -810,7 +784,6 @@ impl ConfigLayerStack {
             layers,
             cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
-            applied_config_server: self.applied_config_server.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),
             guardian_config: self.guardian_config.clone(),
             guardian_binding: self.guardian_binding.clone(),

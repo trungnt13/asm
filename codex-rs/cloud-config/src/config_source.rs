@@ -14,7 +14,6 @@ pub(crate) trait BundleSource: Send + Sync {
     fn begin_fetch(&self) -> Self::FetchContext;
 
     /// `None` means this source does not apply, such as an ineligible ChatGPT plan.
-    /// A required source returns `Some` even when its endpoint is unauthenticated.
     fn auth(
         &self,
     ) -> impl Future<Output = Result<Option<Self::Auth>, CloudConfigBundleLoadError>> + Send;
@@ -33,11 +32,5 @@ pub(crate) trait BundleSource: Send + Sync {
         auth: &mut Self::Auth,
         context: &mut Self::FetchContext,
         status_code: Option<u16>,
-        recovery_attempt: usize,
     ) -> impl Future<Output = Result<bool, BundleRequestError>> + Send;
-
-    /// The default preserves the existing ChatGPT cache location.
-    fn cache_namespace(&self) -> Option<String> {
-        None
-    }
 }

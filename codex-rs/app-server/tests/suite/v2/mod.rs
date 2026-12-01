@@ -34,8 +34,6 @@ mod config_requirements_exec;
 mod config_requirements_in_app_browser;
 mod config_requirements_login;
 mod config_rpc;
-#[path = "config_server_tests.rs"]
-mod config_server;
 #[cfg(unix)]
 #[path = "connection_handling_stdio_tests.rs"]
 mod connection_handling_stdio;
@@ -61,6 +59,9 @@ mod environment_add;
 mod environment_info;
 mod environment_status;
 mod exec_server_test_support;
+#[cfg(unix)]
+#[path = "exec_server_token_startup_tests.rs"]
+mod exec_server_token_startup;
 #[cfg(not(target_os = "windows"))]
 mod executor_mcp;
 mod executor_skills;

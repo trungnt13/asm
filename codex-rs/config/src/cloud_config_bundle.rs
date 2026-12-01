@@ -175,7 +175,6 @@ pub struct CloudConfigBundleLoadError {
     code: CloudConfigBundleLoadErrorCode,
     message: String,
     status_code: Option<u16>,
-    login_required: bool,
 }
 
 impl CloudConfigBundleLoadError {
@@ -188,24 +187,7 @@ impl CloudConfigBundleLoadError {
             code,
             message: message.into(),
             status_code,
-            login_required: false,
         }
-    }
-
-    pub fn login_required(message: impl Into<String>) -> Self {
-        Self {
-            login_required: true,
-            ..Self::new(
-                CloudConfigBundleLoadErrorCode::Auth,
-                /*status_code*/ None,
-                message,
-            )
-        }
-    }
-
-    pub fn requires_login(&self) -> bool {
-        self.login_required
-            || (self.code == CloudConfigBundleLoadErrorCode::Auth && self.status_code == Some(401))
     }
 
     pub fn code(&self) -> CloudConfigBundleLoadErrorCode {
@@ -416,7 +398,6 @@ impl CloudConfigBundlePolicyChanges {
 pub struct CloudConfigBundleSnapshot {
     pub bundle: Result<Option<CloudConfigBundle>, CloudConfigBundleLoadError>,
     pub binding: Option<CloudConfigBundleBinding>,
-    pub config_server: Option<crate::ConfigServer>,
 }
 
 type CloudConfigBundleSnapshotGetter =
@@ -427,8 +408,6 @@ pub struct CloudConfigBundleLoader {
     getter: Arc<CloudConfigBundleGetter>,
     snapshot_getter: Option<Arc<CloudConfigBundleSnapshotGetter>>,
     ema_policy: Option<CloudConfigBundlePolicy>,
-    config_server: Option<crate::ConfigServer>,
-    config_server_resolution: Option<Arc<crate::ConfigServerResolution>>,
 }
 
 impl CloudConfigBundleLoader {
@@ -454,8 +433,6 @@ impl CloudConfigBundleLoader {
             getter: Arc::new(move || getter().boxed()),
             snapshot_getter: None,
             ema_policy: None,
-            config_server: None,
-            config_server_resolution: None,
         }
     }
 
@@ -463,7 +440,6 @@ impl CloudConfigBundleLoader {
     pub fn from_snapshot(snapshot: CloudConfigBundleSnapshot) -> Self {
         let bundle = snapshot.bundle.clone();
         let mut loader = Self::from_getter(move || std::future::ready(bundle.clone()));
-        loader.config_server = snapshot.config_server.clone();
         loader.ema_policy = snapshot
             .binding
             .as_ref()
@@ -489,42 +465,13 @@ impl CloudConfigBundleLoader {
     }
 
     pub async fn get_snapshot(&self) -> CloudConfigBundleSnapshot {
-        let mut snapshot = match &self.snapshot_getter {
+        match &self.snapshot_getter {
             Some(getter) => getter().await,
             None => CloudConfigBundleSnapshot {
                 bundle: self.get().await,
                 binding: None,
-                config_server: None,
             },
-        };
-        if snapshot.bundle.is_ok() && self.config_server.is_some() {
-            snapshot.config_server = self.config_server.clone();
         }
-        snapshot
-    }
-
-    pub fn with_config_server(mut self, service_config: crate::ConfigServer) -> Self {
-        self.config_server = Some(service_config);
-        self.config_server_resolution = None;
-        self
-    }
-
-    pub fn with_config_server_resolution(
-        mut self,
-        resolution: crate::ConfigServerResolution,
-    ) -> Self {
-        self.config_server = Some(resolution.configured.clone());
-        self.config_server_resolution = Some(Arc::new(resolution));
-        self
-    }
-
-    /// Successful discovery, including anonymous configuration, for the retained loader.
-    pub fn config_server_resolution(&self) -> Option<&crate::ConfigServerResolution> {
-        self.config_server_resolution.as_deref()
-    }
-
-    pub fn config_server(&self) -> Option<&crate::ConfigServer> {
-        self.config_server.as_ref()
     }
 
     pub fn ema_policy_changes(&self) -> Option<CloudConfigBundlePolicyChanges> {

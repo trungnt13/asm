@@ -26,7 +26,6 @@ pub fn validate_cli_config(config: &Config) -> Result<()> {
     if codex_login::is_workload_identity_selected() {
         bail!("Cloud is unavailable with workload identity");
     }
-    config.config_layer_stack.ensure_config_server_applied()?;
     validate_cli_requirements(config.config_layer_stack.requirements_toml().clone())?;
     if config.chatgpt_base_url != codex_model_provider::DEFAULT_CHATGPT_BASE_URL {
         bail!("Cloud requires the production ChatGPT backend");
@@ -49,16 +48,12 @@ pub async fn connect_cli(
     config: &Config,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    load_bundle: impl AsyncFnOnce(
-        AuthConfig,
-        &CodexAuth,
-        &ConfigRequirementsToml,
-    ) -> std::io::Result<CloudConfigBundleLoader>,
+    load_bundle: impl AsyncFnOnce(AuthConfig, &CodexAuth) -> std::io::Result<CloudConfigBundleLoader>,
 ) -> Result<AppServerClient> {
     validate_cli_config(config)?;
     connect_with_policy(config, async |storage, auth| {
         let original = config.config_layer_stack.requirements_toml();
-        let cloud_config_bundle = load_bundle(storage.clone(), auth, original).await?;
+        let cloud_config_bundle = load_bundle(storage.clone(), auth).await?;
         let current = codex_config::loader::load_managed_requirements_state(
             codex_exec_server::LOCAL_FS.as_ref(),
             config.codex_home.as_path(),

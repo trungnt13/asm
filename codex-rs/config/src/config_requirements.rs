@@ -1230,10 +1230,6 @@ pub(crate) fn merge_app_requirements_descending(
 /// Base config deserialized from system `requirements.toml` or MDM.
 #[derive(Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct ConfigRequirementsToml {
-    /// Local shorthand expanded into config-server and model-provider requirements before merging.
-    pub gateway: Option<Box<crate::GatewayRequirementsToml>>,
-    /// Required customer-hosted configuration server. Only local managed requirements may configure it.
-    pub config_server: Option<crate::ConfigServer>,
     pub allowed_login_methods: Option<Vec<ForcedLoginMethod>>,
     pub allowed_chatgpt_workspaces: Option<Vec<String>>,
     pub cli_auth_credentials_store: Option<AuthCredentialsStoreMode>,
@@ -1441,7 +1437,6 @@ impl<T> std::ops::Deref for Sourced<T> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfigRequirementsWithSources {
-    pub config_server: Option<Sourced<crate::ConfigServer>>,
     pub allowed_login_methods: Option<Sourced<Vec<ForcedLoginMethod>>>,
     pub allowed_chatgpt_workspaces: Option<Sourced<Vec<String>>>,
     pub cli_auth_credentials_store: Option<Sourced<AuthCredentialsStoreMode>>,
@@ -1527,8 +1522,6 @@ impl ConfigRequirementsWithSources {
         // Destructure without `..` so adding fields to `ConfigRequirementsToml`
         // forces this merge logic to be updated.
         let ConfigRequirementsToml {
-            gateway: _,
-            config_server: _,
             allowed_login_methods: _,
             allowed_chatgpt_workspaces: _,
             cli_auth_credentials_store: _,
@@ -1601,7 +1594,6 @@ impl ConfigRequirementsWithSources {
             other,
             source,
             {
-                config_server,
                 allowed_login_methods,
                 allowed_chatgpt_workspaces,
                 cli_auth_credentials_store,
@@ -1697,7 +1689,6 @@ impl ConfigRequirementsWithSources {
     /// network field when selecting an executor policy, including on resume.
     pub fn into_toml(self) -> ConfigRequirementsToml {
         let ConfigRequirementsWithSources {
-            config_server,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
             cli_auth_credentials_store,
@@ -1756,8 +1747,6 @@ impl ConfigRequirementsWithSources {
                 .cloned()
         });
         ConfigRequirementsToml {
-            gateway: None,
-            config_server: config_server.map(|sourced| sourced.value),
             allowed_login_methods: allowed_login_methods.map(|sourced| sourced.value),
             allowed_chatgpt_workspaces: allowed_chatgpt_workspaces.map(|sourced| sourced.value),
             cli_auth_credentials_store: cli_auth_credentials_store.map(|sourced| sourced.value),
@@ -1851,11 +1840,6 @@ impl From<SandboxMode> for SandboxModeRequirement {
 }
 
 impl ConfigRequirementsToml {
-    /// Whether local administration requires a remotely delivered managed bundle.
-    pub fn requires_remote_config(&self) -> bool {
-        self.config_server.is_some() || self.gateway.is_some()
-    }
-
     pub fn apply_remote_sandbox_config(&mut self, hostname: Option<&str>) {
         let Some(remote_sandbox_config) = self.remote_sandbox_config.as_ref() else {
             return;
@@ -1873,9 +1857,7 @@ impl ConfigRequirementsToml {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.gateway.is_none()
-            && self.config_server.is_none()
-            && self.allowed_login_methods.is_none()
+        self.allowed_login_methods.is_none()
             && self.allowed_chatgpt_workspaces.is_none()
             && self.cli_auth_credentials_store.is_none()
             && self.chatgpt_base_url.is_none()
@@ -2315,7 +2297,6 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
         // defaults also remain there because they are initialization values;
         // model-specific auto-review requirements are runtime constraints.
         let ConfigRequirementsWithSources {
-            config_server: _,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
             cli_auth_credentials_store,
@@ -2977,8 +2958,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
 
     fn with_unknown_source(toml: ConfigRequirementsToml) -> ConfigRequirementsWithSources {
         let ConfigRequirementsToml {
-            gateway: _,
-            config_server,
             allowed_login_methods,
             allowed_chatgpt_workspaces,
             cli_auth_credentials_store,
@@ -3029,8 +3008,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
         let permissions_network = PermissionsRequirementsToml::take_network(&mut permissions)
             .map(|network| Box::new(Sourced::new(*network, RequirementSource::Unknown)));
         ConfigRequirementsWithSources {
-            config_server: config_server
-                .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             allowed_login_methods: allowed_login_methods
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             allowed_chatgpt_workspaces: allowed_chatgpt_workspaces
@@ -3594,8 +3571,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
         // Intentionally constructed without `..Default::default()` so adding a new field to
         // `ConfigRequirementsToml` forces this test to be updated.
         let other = ConfigRequirementsToml {
-            gateway: None,
-            config_server: None,
             allowed_login_methods: Some(vec![ForcedLoginMethod::Chatgpt]),
             allowed_chatgpt_workspaces: Some(vec!["managed-workspace".to_string()]),
             cli_auth_credentials_store: Some(AuthCredentialsStoreMode::Keyring),
@@ -3651,7 +3626,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
         assert_eq!(
             target,
             ConfigRequirementsWithSources {
-                config_server: None,
                 allowed_login_methods: Some(Sourced::new(
                     vec![ForcedLoginMethod::Chatgpt],
                     source.clone(),

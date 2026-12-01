@@ -900,9 +900,6 @@ impl Session {
                 ),
             );
         }
-        args.config
-            .config_layer_stack
-            .ensure_config_server_applied()?;
         args.config.validate_windows_mxc_requirement()?;
         let SessionSpawnArgs {
             attached_thread,

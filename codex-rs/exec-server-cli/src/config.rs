@@ -211,12 +211,7 @@ pub(super) async fn load_exec_server_config(
                 bootstrap_auth_config.allows_auth(auth),
                 "ChatGPT authentication is not permitted for this account"
             );
-            managed_config_bundle_loader_for_auth(
-                bootstrap_auth_config,
-                auth,
-                bootstrap_config.config_layer_stack.requirements_toml(),
-            )
-            .await?
+            managed_config_bundle_loader_for_auth(bootstrap_auth_config, auth).await?
         } else {
             let auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
                 bootstrap_auth_config.clone(),
@@ -239,9 +234,6 @@ pub(super) async fn load_exec_server_config(
         builder = builder.cloud_config_bundle(cloud_config_bundle);
     }
     let mut config = builder.build().await?;
-    if stdin_auth.is_some() {
-        config.config_layer_stack.ensure_config_server_applied()?;
-    }
     EmbeddedNetworkPolicy::default().activate(&mut config);
     Ok(config)
 }

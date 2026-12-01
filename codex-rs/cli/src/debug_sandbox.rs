@@ -366,13 +366,7 @@ async fn start_command_under_sandbox(
     )
     .await?;
 
-    let statsig = if includes_managed_requirements
-        && config.statsig_enabled()
-        && config
-            .config_layer_stack
-            .ensure_config_server_applied()
-            .is_ok()
-    {
+    let statsig = if includes_managed_requirements && config.statsig_enabled() {
         EmbeddedNetworkPolicy::default().activate(&mut config);
         config
             .start_statsig(

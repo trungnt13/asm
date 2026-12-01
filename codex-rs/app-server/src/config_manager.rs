@@ -6,7 +6,6 @@ use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
 use codex_config::ConfigRequirementsToml;
-use codex_config::ConfigServerResolution;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
 use codex_config::loader::load_config_layers_state;
@@ -225,35 +224,11 @@ impl ConfigManager {
         Ok(())
     }
 
-    pub(crate) async fn update_managed_config_loader(
+    pub(crate) fn update_managed_config_loader(
         &self,
         auth_manager: Arc<AuthManager>,
         config: &Config,
     ) {
-        self.update_managed_config_loader_with_resolution(
-            auth_manager,
-            config,
-            /*previous*/ None,
-        )
-        .await;
-    }
-
-    async fn update_managed_config_loader_with_resolution(
-        &self,
-        auth_manager: Arc<AuthManager>,
-        config: &Config,
-        previous: Option<&ConfigServerResolution>,
-    ) {
-        // Keep config-server settings and their refresh worker when only
-        // ChatGPT/API-key credentials change.
-        if self
-            .current_managed_config_loader()
-            .config_server()
-            .is_some()
-        {
-            self.revoke_mcp_ema();
-            return;
-        }
         let loader = managed_config_bundle_loader(
             auth_manager,
             config.chatgpt_base_url.clone(),
@@ -261,10 +236,7 @@ impl ConfigManager {
             config
                 .http_client_factory()
                 .with_network_policy(self.local_network_policy.policy()),
-            config.config_layer_stack.requirements_toml(),
-            previous,
-        )
-        .await;
+        );
         if let Ok(mut guard) = self.cloud_config_bundle.write() {
             guard.retire_ema_policy();
             *guard = loader;
@@ -276,10 +248,8 @@ impl ConfigManager {
 
     pub(crate) fn clear_chatgpt_config_loader(&self) {
         if let Ok(mut guard) = self.cloud_config_bundle.write() {
-            if guard.config_server().is_none() {
-                guard.retire_ema_policy();
-                *guard = CloudConfigBundleLoader::default();
-            }
+            guard.retire_ema_policy();
+            *guard = CloudConfigBundleLoader::default();
         } else {
             warn!("failed to clear cloud config bundle loader");
         }
@@ -472,20 +442,17 @@ impl ConfigManager {
         Ok(requirements)
     }
 
-    /// Load local policy before auth, then fetch the account's cloud configuration.
-    /// Callers choose their error/recovery policy before initializing any runtimes.
+    /// Fetch the account's cloud configuration using the caller's local bootstrap.
     pub(crate) async fn load_managed_startup_config(
         &self,
+        bootstrap: Config,
         cwd: Option<PathBuf>,
-        previous: Option<&ConfigServerResolution>,
     ) -> std::io::Result<CloudStartupConfig> {
-        let bootstrap = self.load_startup_config(cwd.clone()).await?.config;
         let auth =
             AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
                 .await
                 .map_err(std::io::Error::other)?;
-        self.update_managed_config_loader_with_resolution(auth, &bootstrap, previous)
-            .await;
+        self.update_managed_config_loader(auth, &bootstrap);
         let config = self.load_latest_config(cwd).await;
         Ok(CloudStartupConfig { bootstrap, config })
     }

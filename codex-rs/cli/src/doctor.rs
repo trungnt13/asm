@@ -649,13 +649,11 @@ async fn load_config(
         &root_config_overrides,
         LoaderOverrides::default(),
         overrides,
-        /*resolution*/ None,
     )
     .await?
     .build()
     .await
     .context("failed to load Codex config")?;
-    config.config_layer_stack.ensure_config_server_applied()?;
     Ok(config)
 }
 
