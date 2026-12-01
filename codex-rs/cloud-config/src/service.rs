@@ -90,36 +90,6 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
         self
     }
 
-    /// Fetch once without reading or replacing the previous grant's cached policy.
-    pub(crate) async fn load_for_login(
-        mut self,
-    ) -> std::io::Result<(
-        codex_config::CloudConfigBundleLoader,
-        impl Future<Output = ()>,
-    )> {
-        let cache_enabled = self.cache_enabled;
-        self.cache_enabled = false;
-        let snapshot = self.get_latest_snapshot().await;
-        let bundle = snapshot
-            .bundle
-            .clone()
-            .map_err(std::io::Error::other)?
-            .unwrap_or_default();
-        let auth = self.source.auth().await.map_err(std::io::Error::other)?;
-        let publish_cache = async move {
-            if cache_enabled
-                && let Some(auth) = auth
-                && let Some(revision) = self.policy.observe_remote_bundle(&bundle)
-            {
-                self.cache_bundle(&auth, bundle, revision).await;
-            }
-        };
-        Ok((
-            codex_config::CloudConfigBundleLoader::from_snapshot(snapshot),
-            publish_cache,
-        ))
-    }
-
     pub(crate) async fn get_latest(
         &self,
     ) -> Result<Option<CloudConfigBundle>, CloudConfigBundleLoadError> {
