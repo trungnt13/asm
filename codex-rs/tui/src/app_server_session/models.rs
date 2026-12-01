@@ -99,10 +99,13 @@ impl AppServerSession {
         };
         let routes = BTreeMap::<String, Map<String, Value>>::deserialize(models)?
             .into_iter()
-            .map(|(model, mut fields)| {
+            .filter_map(|(model, mut fields)| {
                 // Older servers may still return metadata fields alongside routes.
-                fields.retain(|key, _| matches!(key.as_str(), "alias" | "model_provider"));
-                ExternalModelRoute::deserialize(Value::Object(fields)).map(|route| (model, route))
+                fields.retain(|key, _| key == "model_provider");
+                (!fields.is_empty()).then(|| {
+                    ExternalModelRoute::deserialize(Value::Object(fields))
+                        .map(|route| (model, route))
+                })
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         ExternalModels::from_config(&routes)

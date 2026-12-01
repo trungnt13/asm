@@ -69,16 +69,9 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     let requested_model = options
         .model
-        .or(turn.config.agent_default_subagent_model.as_deref())
-        .map(|model| {
-            config
-                .external_models
-                .canonical_model(model)
-                .unwrap_or(model)
-                .to_owned()
-        });
-    if let Some(model) = &requested_model {
-        config.model = Some(model.clone());
+        .or(turn.config.agent_default_subagent_model.as_deref());
+    if let Some(model) = requested_model {
+        config.model = Some(model.to_owned());
     }
     let mut applied_role = super::role::AppliedRole::default();
     let shares_service_tier = match &session.agent_runtime {
@@ -102,14 +95,7 @@ pub(crate) async fn prepare_agent_spawn_config(
                 .clone_from(&turn.developer_instructions);
         }
     }
-    if options.model.is_some() {
-        config.model.clone_from(&requested_model);
-    }
-    if let Some(model) = config
-        .model
-        .as_deref()
-        .and_then(|model| config.external_models.canonical_model(model))
-    {
+    if let Some(model) = options.model {
         config.model = Some(model.to_owned());
     }
     let selected_by_role = options.model.is_none() && applied_role.selected_model;
@@ -131,14 +117,6 @@ pub(crate) async fn prepare_agent_spawn_config(
         .model
         .as_deref()
         .ok_or_else(|| "spawn_agent could not resolve the child model".to_string())?;
-    let parent_manager = &session.services.models_manager;
-    if let Some(alias) = config.external_models.model_alias(model)
-        && parent_manager.catalog_contains_model(alias).await
-    {
-        return Err(format!(
-            "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-        ));
-    }
     let models_manager = if changed_provider {
         session
             .services
@@ -147,16 +125,13 @@ pub(crate) async fn prepare_agent_spawn_config(
             .map_err(|err| err.to_string())?
             .models_for_child_config(&config, session)
             .await
-            .map_err(|err| err.to_string())?
     } else {
-        Arc::clone(parent_manager)
+        Arc::clone(&session.services.models_manager)
     };
     let native_model = crate::external_runtime::is_native_model(model);
     let bound_model = config.external_models.provider_for_model(model).is_some();
-    let selected_by_request = requested_model.as_deref() == Some(model);
-    let model_before_role = requested_model
-        .as_deref()
-        .unwrap_or(&step_context.settings.model_info.slug);
+    let selected_by_request = requested_model == Some(model);
+    let model_before_role = requested_model.unwrap_or(&step_context.settings.model_info.slug);
     let role_changed_destination =
         selected_by_role && (model != model_before_role || changed_provider);
     let catalog_bound_model = bound_model
@@ -323,7 +298,6 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
     }
     config.model = Some(turn.model_info().slug.clone());
     config.model_provider = turn.provider.info().clone();
-    config.pre_route_model_provider = None;
     config.model_reasoning_effort = turn
         .reasoning_effort()
         .or(turn.model_info().default_reasoning_level.as_ref())

@@ -562,7 +562,7 @@ async fn invoke_message_tool(
                         "spawn_guidance": if step.turn.config.multi_agent_v2.requires_spawn_agent_model() {
                             "For spawn_agent, pass the canonical ASM slug for the chosen model. Use your current model unless instructed otherwise."
                         } else {
-                            "Omit model and reasoning_effort to inherit the current execution settings. When specifying model, use its canonical ASM slug, not a backend-only alias."
+                            "Omit model and reasoning_effort to inherit the current execution settings. When specifying model, use its exact ASM model ID."
                         }
                     },
                     "tools": match native_runtime {

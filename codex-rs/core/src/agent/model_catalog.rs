@@ -152,12 +152,10 @@ pub(crate) fn context_window_label<'a>(windows: &'a HashMap<String, String>, id:
 
 fn resolved_context_window_label(
     config: &Config,
-    id: &str,
+    model: &str,
     active_window: Option<i64>,
     base_provider: Option<&str>,
 ) -> String {
-    let external = &config.external_models;
-    let model = external.canonical_model(id).unwrap_or(id);
     match config.resolve_subagent_model_route(model) {
         Ok(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
             Some((NativeRuntime::ClaudeCode, _)) => config

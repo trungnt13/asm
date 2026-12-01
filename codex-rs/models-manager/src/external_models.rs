@@ -1,11 +1,9 @@
-use crate::manager::BUNDLED_MODELS;
 use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::is_native_runtime_model;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 #[derive(Deserialize)]
@@ -16,7 +14,6 @@ struct Catalog {
 #[derive(Deserialize)]
 struct Entry {
     model_provider: Option<String>,
-    alias: Option<String>,
     #[serde(flatten)]
     model: ModelInfo,
 }
@@ -44,7 +41,6 @@ static BUNDLED_ROUTES: LazyLock<BTreeMap<String, ExternalModelRoute>> = LazyLock
                 entry.model.slug.clone(),
                 ExternalModelRoute {
                     model_provider: entry.model_provider.clone(),
-                    alias: entry.alias.clone(),
                 },
             )
         })
@@ -53,18 +49,16 @@ static BUNDLED_ROUTES: LazyLock<BTreeMap<String, ExternalModelRoute>> = LazyLock
     routes
 });
 
-/// Exact routing and aliases for external model IDs.
+/// Provider bindings for external model IDs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExternalModels {
     routes: Cow<'static, BTreeMap<String, ExternalModelRoute>>,
-    configured: HashSet<String>,
 }
 
 impl Default for ExternalModels {
     fn default() -> Self {
         Self {
             routes: Cow::Borrowed(&BUNDLED_ROUTES),
-            configured: HashSet::new(),
         }
     }
 }
@@ -94,20 +88,10 @@ impl ExternalModels {
                 if let Some(provider) = &route.model_provider {
                     entry.model_provider = Some(provider.clone());
                 }
-                if let Some(alias) = &route.alias {
-                    entry.alias = Some(alias.clone());
-                }
             }
             validate_routes(routes)?;
-            models.configured.extend(config.keys().cloned());
         }
         Ok(models)
-    }
-
-    pub fn canonical_model(&self, model: &str) -> Option<&str> {
-        self.routes.iter().find_map(|(slug, route)| {
-            (route.alias.as_deref() == Some(model)).then_some(slug.as_str())
-        })
     }
 
     pub fn provider_for_model(&self, model: &str) -> Option<&str> {
@@ -129,18 +113,9 @@ impl ExternalModels {
             .min_by_key(|model| model.priority)
             .map(|model| model.slug.as_str())
     }
-
-    pub fn model_alias(&self, model: &str) -> Option<&str> {
-        self.routes.get(model)?.alias.as_deref()
-    }
-
-    pub fn is_configured(&self, model: &str) -> bool {
-        self.configured.contains(model)
-    }
 }
 
 fn validate_routes(routes: &BTreeMap<String, ExternalModelRoute>) -> Result<(), String> {
-    let mut aliases = HashSet::new();
     for (slug, route) in routes {
         let slug = slug.as_str();
         let invalid = |message: &str| format!("external_models.{slug}: {message}");
@@ -162,22 +137,6 @@ fn validate_routes(routes: &BTreeMap<String, ExternalModelRoute>) -> Result<(), 
                 ));
             }
             Some(_) | None => {}
-        }
-        if let Some(alias) = route.alias.as_deref() {
-            if alias.is_empty() || alias != alias.trim() {
-                return Err(invalid("invalid `alias`"));
-            }
-            if routes.contains_key(alias)
-                || is_native_runtime_model(alias)
-                || BUNDLED_MODELS.iter().any(|model| model.slug == alias)
-            {
-                return Err(invalid(&format!(
-                    "alias `{alias}` collides with a model ID"
-                )));
-            }
-            if !aliases.insert(alias) {
-                return Err(invalid(&format!("duplicate alias `{alias}`")));
-            }
         }
     }
     Ok(())
@@ -208,12 +167,4 @@ pub fn bundled_model(model: &str) -> Option<&'static ModelInfo> {
 
 pub(crate) fn models() -> impl Iterator<Item = &'static ModelInfo> {
     CATALOG.models.iter().map(|entry| &entry.model)
-}
-
-pub fn canonical_model(model: &str) -> Option<&'static str> {
-    DEFAULT_EXTERNAL_MODELS.canonical_model(model)
-}
-
-pub fn model_alias(model: &str) -> Option<&'static str> {
-    DEFAULT_EXTERNAL_MODELS.model_alias(model)
 }

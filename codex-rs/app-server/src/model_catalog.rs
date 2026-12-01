@@ -187,18 +187,6 @@ impl ModelCatalog {
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
             .await;
         let external_models = &config.external_models;
-        if let Some(entry) = catalog
-            .iter()
-            .find(|entry| external_models.canonical_model(&entry.slug).is_some())
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Model selector `{}` is both a configured alias and a catalog model ID. Rename the alias in user config.",
-                    entry.slug
-                ),
-            ));
-        }
         let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.

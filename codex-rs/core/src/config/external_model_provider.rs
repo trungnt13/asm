@@ -50,11 +50,10 @@ impl Config {
         &self,
         model: &str,
     ) -> io::Result<SubagentModelRoute<'_>> {
-        let canonical = self.external_models.canonical_model(model).unwrap_or(model);
-        if crate::external_runtime::is_native_model(canonical) {
+        if crate::external_runtime::is_native_model(model) {
             return Ok(SubagentModelRoute::NativeRuntime);
         }
-        if let Some(provider_id) = self.external_models.provider_for_model(canonical) {
+        if let Some(provider_id) = self.external_models.provider_for_model(model) {
             let provider = self.resolve_catalog_model_provider(provider_id)?;
             if provider.is_removed_cloud_provider() {
                 return Err(io::Error::other(format!(
@@ -87,7 +86,7 @@ impl Config {
             return Ok(SubagentModelRoute::BaseProvider(base_id));
         }
         Err(io::Error::other(format!(
-            "Model `{canonical}` has no binding to provider `{}`; subagents using this catalog-bound provider require a bound model or native runtime. Use a separately configured provider ID for unbound models.",
+            "Model `{model}` has no binding to provider `{}`; subagents using this catalog-bound provider require a bound model or native runtime. Use a separately configured provider ID for unbound models.",
             self.model_provider_id
         )))
     }
@@ -120,13 +119,6 @@ impl Config {
     pub fn apply_external_model_provider(&mut self) -> io::Result<()> {
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
-        }
-        if let Some(model) = self
-            .model
-            .as_deref()
-            .and_then(|model| self.external_models.canonical_model(model))
-        {
-            self.model = Some(model.to_owned());
         }
         let Some(provider_id) = self
             .model
@@ -193,10 +185,6 @@ impl Config {
                 self.config_layer_stack
                     .ignore_user_and_project_exec_policy_rules(),
             );
-        }
-        if self.model_provider_id != provider_id {
-            self.pre_route_model_provider
-                .get_or_insert_with(|| self.model_provider.clone());
         }
         self.model_provider_id = provider_id.to_owned();
         self.model_provider = provider;

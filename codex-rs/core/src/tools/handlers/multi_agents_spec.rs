@@ -24,7 +24,6 @@ pub struct SpawnAgentToolOptions {
     pub available_models: Vec<ModelPreset>,
     pub(crate) context_windows: Arc<HashMap<String, String>>,
     pub subagent_model_list: Option<Vec<String>>,
-    pub external_model_aliases: Vec<String>,
     pub agent_type_description: String,
     pub expose_agent_type: bool,
     pub hide_agent_type_model_reasoning: bool,
@@ -43,7 +42,6 @@ impl Default for SpawnAgentToolOptions {
             available_models: Vec::new(),
             context_windows: Arc::default(),
             subagent_model_list: None,
-            external_model_aliases: Vec::new(),
             agent_type_description: String::new(),
             expose_agent_type: true,
             hide_agent_type_model_reasoning: false,
@@ -143,19 +141,14 @@ pub fn create_spawn_agent_tool_v2(
 
     ToolSpec::Function(ResponsesApiTool {
         name: "spawn_agent".to_string(),
-        description: append_external_model_aliases(
-            spawn_agent_tool_description_v2(
-                available_models_description.as_deref(),
-                options.include_model_catalog_in_spawn_agent_list
-                    && options.model_catalog_in_context,
-                (options.expose_spawn_agent_model_overrides && !require_model)
-                    .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
-                model_guidance,
-                options.usage_hint_text,
-                description_override,
-            ),
-            &options.external_model_aliases,
-            "fork_turns=\"none\"",
+        description: spawn_agent_tool_description_v2(
+            available_models_description.as_deref(),
+            options.include_model_catalog_in_spawn_agent_list && options.model_catalog_in_context,
+            (options.expose_spawn_agent_model_overrides && !require_model)
+                .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
+            model_guidance,
+            options.usage_hint_text,
+            description_override,
         ),
         strict: false,
         defer_loading: None,
@@ -460,19 +453,6 @@ pub(crate) fn require_spawn_agent_model(parameters: &mut JsonSchema) {
         required.push("model".to_string());
     }
     parameters.required = Some(required.into_boxed_slice());
-}
-
-fn append_external_model_aliases(
-    mut description: String,
-    aliases: &[String],
-    fork_argument: &str,
-) -> String {
-    if !aliases.is_empty() {
-        description.push_str("\nExternal models (native runtimes or configured providers; runtime/service availability is not verified):\n- ");
-        description.push_str(&aliases.join("\n- "));
-        description.push_str(&format!("\nUse these exact model aliases. Use `{fork_argument}` to start without parent history."));
-    }
-    description
 }
 
 fn spawn_agent_tool_description_v2(
