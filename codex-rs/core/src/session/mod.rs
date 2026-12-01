@@ -1074,15 +1074,6 @@ impl Session {
             .as_deref()
             .and_then(codex_protocol::openai_models::NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        let cursor_runtime = Some(codex_protocol::openai_models::NativeRuntime::CursorAgent);
-        if matches!(&conversation_history, InitialHistory::Resumed(_))
-            && (native_runtime == cursor_runtime
-                || history_native_runtime(&conversation_history) == cursor_runtime)
-        {
-            return Err(CodexErr::InvalidRequest(
-                crate::external_runtime::CURSOR_COLD_RESUME.to_owned(),
-            ));
-        }
         let uses_native_runtime = native_runtime.is_some();
         if uses_native_runtime
             && service_tier
@@ -1113,6 +1104,16 @@ impl Session {
             return Err(CodexErr::InvalidRequest(
                 "Native runtimes do not support history forks or cross-runtime resume; start a fresh thread".to_string(),
             ));
+        }
+        if let (InitialHistory::Resumed(resumed), Some(model)) =
+            (&conversation_history, config.model.as_deref())
+            && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
+        {
+            crate::external_runtime::admit_cursor_resume(
+                &config.codex_home,
+                resumed.conversation_id,
+                model,
+            )?;
         }
         let configured_runtime = crate::runtime_auth::runtime_for_config(
             &runtime_auth,

@@ -74,6 +74,18 @@ impl FramePolicy {
 }
 const STDERR_LIMIT: usize = 16 * 1024;
 
+/// The native process closed stdout at a frame boundary.
+#[derive(Debug)]
+pub(crate) struct StdoutClosed;
+
+impl std::fmt::Display for StdoutClosed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("native CLI stdout closed before the next result")
+    }
+}
+
+impl std::error::Error for StdoutClosed {}
+
 #[tracing::instrument(skip_all)]
 pub(crate) async fn read_frames(
     stdout: impl AsyncRead + Unpin,
@@ -86,9 +98,7 @@ pub(crate) async fn read_frames(
         let terminal = !matches!(&frame, Ok(Some(_)));
         let frame = match frame {
             Ok(Some(frame)) => Ok(frame),
-            Ok(None) => Err(anyhow::anyhow!(
-                "native CLI stdout closed before the next result"
-            )),
+            Ok(None) => Err(StdoutClosed.into()),
             Err(error) => Err(error),
         };
         if sender.send(frame).await.is_err() || terminal {

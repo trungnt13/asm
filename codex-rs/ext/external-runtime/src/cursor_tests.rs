@@ -29,6 +29,8 @@ for line in sys.stdin:
             effort: None,
             system_instructions: String::new(),
             bridge_directory: directory.path().to_owned(),
+            store_directory: None,
+            resume: None,
         },
         /*api_key*/ "not-a-real-key",
     )
@@ -46,12 +48,15 @@ for line in sys.stdin:
     let (events, mut received) = mpsc::channel(/*buffer*/ 32);
     let cancel = CancellationToken::new();
     let prompt = Prompt::Text("hello".to_owned());
-    let (stopped, ()) = tokio::join!(runtime.run_turn(&prompt, events, cancel.clone()), async {
-        if received.recv().await.is_some() {
-            cancel.cancel();
+    let (stopped, ()) = tokio::join!(
+        runtime.run_turn(&prompt, CursorToolAccess::Normal, events, cancel.clone()),
+        async {
+            if received.recv().await.is_some() {
+                cancel.cancel();
+            }
+            while received.recv().await.is_some() {}
         }
-        while received.recv().await.is_some() {}
-    });
+    );
     bystander.kill()?;
     bystander.wait()?;
     assert!(stopped?.interrupted);
