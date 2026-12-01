@@ -3,11 +3,10 @@
 
 use super::layer_io;
 use super::layer_io::LoadedConfigLayers;
-use super::load_requirements_toml;
+use super::load_system_requirements_toml;
 #[cfg(target_os = "macos")]
 use super::macos;
 use super::requirements_layers_from_legacy_scheme;
-use super::system_requirements_toml_file_with_overrides;
 use crate::CloudConfigBundleLoader;
 use crate::CloudConfigBundleSnapshot;
 use crate::ConfigLayerSource;
@@ -238,8 +237,7 @@ async fn load_requirements_layers(
             managed_preferences_requirements_layer = None;
         }
 
-        let requirements_file = system_requirements_toml_file_with_overrides(overrides)?;
-        system_requirements_layer = load_requirements_toml(fs, &requirements_file).await?;
+        system_requirements_layer = load_system_requirements_toml(fs, overrides).await?;
     } else {
         managed_preferences_requirements_layer = None;
     }

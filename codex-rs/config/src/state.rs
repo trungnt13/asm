@@ -81,7 +81,10 @@ impl LoaderOverrides {
             user_config_profile: None,
             managed_config_path: Some(base.join("managed_config.toml")),
             system_config_path: Some(base.join("config.toml")),
+            #[cfg(windows)]
             system_requirements_path: Some(base.join("requirements.toml")),
+            #[cfg(not(windows))]
+            system_requirements_path: None,
             ignore_managed_requirements: false,
             ignore_login_requirements: false,
             ignore_user_config: false,

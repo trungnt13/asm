@@ -121,8 +121,7 @@ const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
 /// composed with config-style TOML merging plus field-specific handling for
 /// hooks, rules, deny-read permissions, and remote sandbox config:
 ///
-/// - system    `/etc/codex/requirements.toml` (Unix) or
-///   `%ProgramData%\OpenAI\Codex\requirements.toml` (Windows)
+/// - system    `%ProgramData%\OpenAI\Codex\requirements.toml` (Windows only)
 /// - cloud:    enterprise-managed cloud config bundle requirements
 /// - legacy:   `/etc/codex/managed_config.toml` (Unix) reinterpreted as
 ///   requirements.toml
@@ -723,8 +722,7 @@ fn validate_cli_overrides_strictly(
     Ok(())
 }
 
-/// If available, load requirements from the platform's system `requirements.toml`
-/// location as a requirements layer.
+/// Load a system requirements layer from an explicit path, if the file exists.
 pub async fn load_requirements_toml(
     fs: &dyn ExecutorFileSystem,
     requirements_toml_file: &AbsolutePathBuf,
@@ -775,23 +773,18 @@ pub async fn load_requirements_toml(
     }
 }
 
-#[cfg(unix)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    AbsolutePathBuf::from_absolute_path(Path::new("/etc/codex/requirements.toml"))
-}
-
-#[cfg(windows)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    windows_system_requirements_toml_file()
-}
-
-fn system_requirements_toml_file_with_overrides(
+async fn load_system_requirements_toml(
+    fs: &dyn ExecutorFileSystem,
     overrides: &LoaderOverrides,
-) -> io::Result<AbsolutePathBuf> {
-    match &overrides.system_requirements_path {
-        Some(path) => AbsolutePathBuf::from_absolute_path(path),
-        None => system_requirements_toml_file(),
-    }
+) -> io::Result<Option<RequirementsLayerEntry>> {
+    let path = match &overrides.system_requirements_path {
+        Some(path) => AbsolutePathBuf::from_absolute_path(path)?,
+        #[cfg(windows)]
+        None => windows_system_requirements_toml_file()?,
+        #[cfg(not(windows))]
+        None => return Ok(None),
+    };
+    load_requirements_toml(fs, &path).await
 }
 
 /// Check local managed configuration sources without loading or parsing configuration.
@@ -799,16 +792,21 @@ fn system_requirements_toml_file_with_overrides(
 /// Filesystem or managed-preference errors are returned so callers can conservatively avoid
 /// assuming that administrator-controlled configuration is absent.
 pub fn has_local_managed_configuration(codex_home: &Path) -> io::Result<bool> {
-    let system_requirements_file = system_requirements_toml_file()?;
+    #[cfg(windows)]
+    let system_requirements_file = Some(windows_system_requirements_toml_file()?);
+    #[cfg(not(windows))]
+    let system_requirements_file = None;
     has_local_managed_configuration_with_system_requirements_path(
         codex_home,
-        system_requirements_file.as_path(),
+        system_requirements_file
+            .as_ref()
+            .map(AbsolutePathBuf::as_path),
     )
 }
 
 fn has_local_managed_configuration_with_system_requirements_path(
     codex_home: &Path,
-    system_requirements_path: &Path,
+    system_requirements_path: Option<&Path>,
 ) -> io::Result<bool> {
     #[cfg(windows)]
     let _ = codex_home;
@@ -818,7 +816,9 @@ fn has_local_managed_configuration_with_system_requirements_path(
         return Ok(true);
     }
 
-    if system_requirements_path.try_exists()? {
+    if let Some(path) = system_requirements_path
+        && path.try_exists()?
+    {
         return Ok(true);
     }
 
