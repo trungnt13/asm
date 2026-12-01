@@ -9,6 +9,8 @@ import time
 import tomllib
 from pathlib import Path
 
+from asm_release_archives import LINUX_MUSL, LINUX_MUSL_V3, MACOS_ARM64, archive_names
+
 MANIFEST = "codex-rs/Cargo.toml"
 LOCKFILE = "codex-rs/Cargo.lock"
 REPOSITORY = os.environ["GITHUB_REPOSITORY"]
@@ -16,10 +18,14 @@ AUTHOR = "Trung Ngo"
 EMAIL = "1390402+trungnt13@users.noreply.github.com"
 RELEASE_WORKFLOW = ".github/workflows/fork-rust-release.yml"
 CANDIDATE_SUBJECT = "Prepare ASM {version} release"
-LINUX_MUSL = "x86_64-unknown-linux-musl"
 LAST_PRE_MUSL_RELEASE = "v0.174.1-alpha.8"
+HISTORICAL_MUSL_SOURCES = {
+    "v0.174.1-alpha.9": "886817f5ba22abf1b6861ce31b269b07557af96a",
+    "v0.174.1-alpha.9.1": "0e567dac28678796a21d0f231f290841631fa293",
+    "v0.174.1-alpha.10": "50e1d7837f1d05cd7537c4397b78150dde3cc6fe",
+}
 NATIVE_CHECKS = {
-    "Verify published aarch64-apple-darwin binaries",
+    f"Verify published {MACOS_ARM64} binaries",
     f"Verify published {LINUX_MUSL} binaries",
 }
 PUBLICATION_JOB = "Complete and verify immutable release"
@@ -39,6 +45,13 @@ def require_musl_source(revision):
         "ls-tree", "--name-only", revision, ".github/scripts/package-asm-linux-voice.sh"
     ):
         raise ValueError("Release source predates the musl package contract")
+
+
+def require_asm_package_source(revision):
+    if not git(
+        "ls-tree", "--name-only", revision, ".github/scripts/package-asm-release.py"
+    ):
+        raise ValueError("Release source predates the ASM package contract")
 
 
 def api(path, *arguments, allow_missing=False):
@@ -190,36 +203,43 @@ def complete_candidate(tag, revision):
     return False
 
 
-def published_assets_complete(release):
+def published_assets_complete(release, *, require_v3=False):
+    required = (
+        {"install.sh"}
+        | target_release_assets(MACOS_ARM64)
+        | target_release_assets(LINUX_MUSL)
+    )
+    v3 = target_release_assets(LINUX_MUSL_V3)
+    if require_v3 or any(asset["name"] in v3 for asset in release.get("assets", [])):
+        required |= v3
+    return matching_uploaded_assets(release, required)
+
+
+def target_release_assets(target):
+    return {*archive_names(target), f"SHA256SUMS-{target}"}
+
+
+def historical_musl_assets_complete(release):
+    # These three frozen releases all published their legacy v3 archive and manifest.
+    required = {"install.sh", "SHA256SUMS"}
+    for target in (MACOS_ARM64, LINUX_MUSL, LINUX_MUSL_V3):
+        required |= {f"codex-{target}.tar.gz", f"SHA256SUMS-{target}"}
+    return matching_uploaded_assets(release, required)
+
+
+def matching_uploaded_assets(release, required):
     assets = release.get("assets", [])
     names = {asset["name"] for asset in assets}
-    required = {
-        "codex-aarch64-apple-darwin.tar.gz",
-        f"codex-{LINUX_MUSL}.tar.gz",
-        "SHA256SUMS",
-        "install.sh",
-        "SHA256SUMS-aarch64-apple-darwin",
-        f"SHA256SUMS-{LINUX_MUSL}",
-    }
-    v3_archive = f"codex-{LINUX_MUSL}-v3.tar.gz"
-    v3_manifest = f"SHA256SUMS-{LINUX_MUSL}-v3"
-    if (
-        release["draft"]
-        or len(names) != len(assets)
-        or names - {v3_archive, v3_manifest} != required
-    ):
-        return False
-    if any(
-        asset["name"] == v3_manifest and asset.get("state") == "uploaded"
-        for asset in assets
-    ):
-        required |= {v3_archive, v3_manifest}
-    return required <= names and all(
-        asset.get("state") == "uploaded"
-        and asset.get("size", 0) > 0
-        and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or "")
-        for asset in assets
-        if asset["name"] in required
+    return (
+        not release["draft"]
+        and len(names) == len(assets)
+        and names == required
+        and all(
+            asset.get("state") == "uploaded"
+            and asset.get("size", 0) > 0
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or "")
+            for asset in assets
+        )
     )
 
 
@@ -283,7 +303,7 @@ def sync_job_matches(sync_job, candidate, tag, ref_pattern):
 def verify_base_release(run_id, tag, revision):
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("Release run ID must be a positive decimal integer")
-    require_musl_source(revision)
+    require_asm_package_source(revision)
     path = f"repos/{REPOSITORY}/actions/runs/{run_id}"
     run = api(path)
     if not publication_run_succeeded(run) or str(run["id"]) != run_id:
@@ -413,8 +433,19 @@ def next_release_version(upstream):
     resume_runs = None
     for tag in active_musl_tags:
         release = releases.get(tag)
-        if not tags.get(tag) or not release or not published_assets_complete(release):
+        source = tags.get(tag)
+        if not source or not release:
             raise ValueError(f"Incomplete release {tag}; resume its original run")
+        historical_source = HISTORICAL_MUSL_SOURCES.get(tag)
+        if historical_source:
+            if source != historical_source or not historical_musl_assets_complete(
+                release
+            ):
+                raise ValueError(f"Historical release {tag} changed; ask the owner")
+        elif not published_assets_complete(release, require_v3=True):
+            raise ValueError(
+                f"Incomplete release {tag}; finish its base and Linux v3 publication"
+            )
         # Older complete releases need not depend on retained Actions logs forever.
         if versions[tag] != highest_active:
             continue
@@ -579,7 +610,7 @@ def pin():
     base = git("rev-parse", "HEAD")
     if base != remote_ref("refs/heads/main") or git("status", "--porcelain"):
         raise ValueError("Pin from a clean checkout of current origin/main")
-    require_musl_source(base)
+    require_asm_package_source(base)
     new_version = select_release_version()
     git("checkout", "--detach", base)
     for path, contents in rewritten_files(base, new_version).items():
@@ -618,7 +649,7 @@ def prepare():
         revision = git("rev-parse", f"{revision}^{{commit}}")
         if tag != f"v{version(revision)}":
             raise ValueError("Tag does not agree with Cargo version")
-        require_musl_source(revision)
+        require_asm_package_source(revision)
         order = semver_precedence(tag.removeprefix("v"))
         if order is None or order <= semver_precedence(
             LAST_PRE_MUSL_RELEASE.removeprefix("v")
@@ -641,7 +672,7 @@ def prepare():
                 "Candidate changed during lookup or does not match the pin"
             )
         base = validate_candidate(revision)
-        require_musl_source(revision)
+        require_asm_package_source(revision)
         if not resume_run_id and base != os.environ["GITHUB_SHA"]:
             raise ValueError("Candidate belongs to a different source commit")
     else:
@@ -658,7 +689,7 @@ def prepare():
             or validate_candidate(revision) != os.environ["GITHUB_SHA"]
         ):
             raise ValueError("Pinned candidate does not match this source commit")
-        require_musl_source(revision)
+        require_asm_package_source(revision)
         if version(revision) != select_release_version():
             raise ValueError(
                 "Pinned version no longer matches the next available release"
@@ -682,7 +713,7 @@ def sync_main():
     if git("rev-parse", "FETCH_HEAD^{commit}") != revision:
         raise ValueError("Candidate branch no longer matches published commit")
     base = validate_candidate(revision)
-    require_musl_source(revision)
+    require_asm_package_source(revision)
     if tag != f"v{version(revision)}" or not complete_candidate(tag, revision):
         raise ValueError("Candidate release is not complete")
     for _ in range(3):

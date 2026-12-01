@@ -112,29 +112,7 @@ jobs:
             export CODEX_BWRAP_SHA256 STABLE_GIT_COMMIT
             STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           fi
-          cargo build --locked --release --target "$TARGET" --bin codex --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
-
-      - name: Create archive
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          release_dir="target/${TARGET}/release"
-          archive="${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz"
-          # macOS Bash 3.2 treats empty arrays as unset under nounset.
-          resource_args=(--force)
-          if [[ "$TARGET" == *-linux-musl ]]; then
-            resource_args+=(--bwrap-bin "${release_dir}/bwrap")
-          else
-            resource_args+=(--archive-output "$archive")
-          fi
-          CODEX_REPO_ROOT="$GITHUB_WORKSPACE" python3 "${GITHUB_WORKSPACE}/scripts/build_codex_package.py" \
-            --target "$TARGET" --cargo-profile release \
-            --entrypoint-bin "${release_dir}/codex" \
-            --code-mode-host-bin "${release_dir}/codex-code-mode-host" \
-            --exec-server-bin "${release_dir}/codex-exec-server" \
-            --package-dir "${RUNNER_TEMP}/asm-package-${TARGET}" \
-            "${resource_args[@]}"
+          cargo build --locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
       - name: Prepare Bazel for Linux voice
         if: ${{ contains(matrix.target, 'linux-musl') }}
@@ -142,22 +120,20 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
           cache-scope: fork-release-voice
-      - name: Bundle the same-commit Linux voice helper and runtime
-        if: ${{ contains(matrix.target, 'linux-musl') }}
+      - name: Create ASM release archives
         working-directory: .
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("codex-rs/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          bash .github/scripts/package-asm-linux-voice.sh "${RUNNER_TEMP}/asm-package-${TARGET}" "$version" "dist/codex-${TARGET}.tar.gz"
+          python3 .github/scripts/package-asm-release.py "$TARGET" "codex-rs/target/${TARGET}/release" dist
 
       - name: Smoke packaged ASM
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
+          python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist" "$TARGET" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
 
       - name: Smoke packaged ASM on clean Linux
         if: ${{ contains(matrix.target, 'linux-musl') }}
@@ -166,13 +142,14 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          bash "${GITHUB_WORKSPACE}/.github/scripts/smoke-ubuntu-archive.sh" "${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz" "$version" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-ubuntu-${TARGET}.log"
+          bash "${GITHUB_WORKSPACE}/.github/scripts/smoke-ubuntu-archive.sh" "${GITHUB_WORKSPACE}/dist" "$TARGET" "$version" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-ubuntu-${TARGET}.log"
 
-      - name: Upload archive
+      - name: Upload the checked target set
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: codex-${{ matrix.target }}
-          path: dist/codex-${{ matrix.target }}.tar.gz
+          name: asm-dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          compression-level: 0
           if-no-files-found: error
 
       - name: Upload build diagnostics

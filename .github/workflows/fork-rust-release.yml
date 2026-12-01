@@ -95,7 +95,7 @@ jobs:
           ref: ${{ github.sha }}
       - name: Save dispatch-pinned release controls
         working-directory: .
-        run: cp .github/scripts/{publish-fork-release.py,find-postmerge-artifacts.sh} "$RUNNER_TEMP/"
+        run: cp .github/scripts/{publish-fork-release.py,asm_release_archives.py,find-postmerge-artifacts.sh} "$RUNNER_TEMP/"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -115,7 +115,7 @@ jobs:
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           TARGET: ${{ matrix.target }}
         run: python3 "$RUNNER_TEMP/publish-fork-release.py" restore-target
-      - name: Find this platform's exact-candidate archive
+      - name: Find this platform's exact-candidate archives
         timeout-minutes: 190
         id: find
         if: ${{ needs.prepare.outputs.publish == 'true' && steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' }}
@@ -125,11 +125,16 @@ jobs:
           CANDIDATE_REF: ${{ needs.prepare.outputs.candidate_ref }}
           TARGET: ${{ matrix.target }}
         run: bash "$RUNNER_TEMP/find-postmerge-artifacts.sh"
-      - name: Reuse this platform's archive
+      - name: Require exact recovery for a partially uploaded platform
+        if: ${{ steps.platform.outputs.partial == 'true' && steps.find.outputs.reuse != 'true' }}
+        run: |
+          echo 'The release already has some of these archives. Exact candidate artifacts are required.' >&2
+          exit 1
+      - name: Reuse this platform's archives
         if: ${{ steps.find.outputs.reuse == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: codex-${{ matrix.target }}
+          name: asm-dist-${{ matrix.target }}
           path: dist
           repository: ${{ github.repository }}
           run-id: ${{ steps.find.outputs.run_id }}
@@ -220,32 +225,9 @@ jobs:
             export CODEX_BWRAP_SHA256 STABLE_GIT_COMMIT
             STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           fi
-          build_args=(--locked --release --target "$TARGET" --bin codex --bin codex-code-mode-host --bin codex-exec-server --timings)
+          build_args=(--locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings)
           if [[ "$BUILD_JOBS" != 0 ]]; then build_args+=(--jobs "$BUILD_JOBS"); fi
           cargo build "${build_args[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
-
-      - name: Create archive
-        if: ${{ steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          release_dir="target/${TARGET}/release"
-          archive="${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz"
-          # macOS Bash 3.2 treats empty arrays as unset under nounset.
-          resource_args=(--force)
-          if [[ "$TARGET" == *-linux-musl ]]; then
-            resource_args+=(--bwrap-bin "${release_dir}/bwrap")
-          else
-            resource_args+=(--archive-output "$archive")
-          fi
-          CODEX_REPO_ROOT="$GITHUB_WORKSPACE" python3 "${GITHUB_WORKSPACE}/scripts/build_codex_package.py" \
-            --target "$TARGET" --cargo-profile release \
-            --entrypoint-bin "${release_dir}/codex" \
-            --code-mode-host-bin "${release_dir}/codex-code-mode-host" \
-            --exec-server-bin "${release_dir}/codex-exec-server" \
-            --package-dir "${RUNNER_TEMP}/asm-package-${TARGET}" \
-            "${resource_args[@]}"
 
       - name: Prepare Bazel for Linux voice
         if: ${{ contains(matrix.target, 'linux-musl') && steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
@@ -253,15 +235,11 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
           cache-scope: fork-release-voice
-      - name: Bundle the same-commit Linux voice helper and runtime
-        if: ${{ contains(matrix.target, 'linux-musl') && steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
-        working-directory: .
+      - name: Create six release archives
+        if: ${{ steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("codex-rs/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          bash .github/scripts/package-asm-linux-voice.sh "${RUNNER_TEMP}/asm-package-${TARGET}" "$version" "dist/codex-${TARGET}.tar.gz"
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/package-asm-release.py" "$TARGET" "target/${TARGET}/release" "${GITHUB_WORKSPACE}/dist"
 
       - name: Smoke packaged ASM
         if: ${{ steps.platform.outputs.uploaded != 'true' }}
@@ -270,7 +248,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
-          python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
+          python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist" "$TARGET" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
 
       - name: Smoke packaged ASM on clean Linux
         if: ${{ contains(matrix.target, 'linux-musl') && steps.platform.outputs.uploaded != 'true' }}
@@ -279,14 +257,21 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          bash "${GITHUB_WORKSPACE}/.github/scripts/smoke-ubuntu-archive.sh" "${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz" "$version" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-ubuntu-${TARGET}.log"
+          bash "${GITHUB_WORKSPACE}/.github/scripts/smoke-ubuntu-archive.sh" "${GITHUB_WORKSPACE}/dist" "$TARGET" "$version" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-ubuntu-${TARGET}.log"
 
-      - name: Upload archive
+      - name: Upload verified archives
         if: ${{ steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && (steps.find.outputs.reuse != 'true' || steps.find.outputs.run_id != github.run_id) }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: ${{ inputs.macos_concurrency_experiment == true && format('experiment-codex-{0}-jobs-{1}', matrix.target, matrix.jobs) || format('codex-{0}', matrix.target) }}
-          path: dist/codex-${{ matrix.target }}.tar.gz
+          name: ${{ inputs.macos_concurrency_experiment == true && format('experiment-asm-dist-{0}-jobs-{1}', matrix.target, matrix.jobs) || format('asm-dist-{0}', matrix.target) }}
+          path: |
+            dist/asm-package-${{ matrix.target }}.tar.gz
+            dist/asm-app-server-package-${{ matrix.target }}.tar.gz
+            dist/asm-${{ matrix.target }}.tar.gz
+            dist/asm-app-server-${{ matrix.target }}.tar.gz
+            dist/asm-code-mode-host-${{ matrix.target }}.tar.gz
+            dist/asm-exec-server-${{ matrix.target }}.tar.gz
+          compression-level: 0
           if-no-files-found: error
 
       - name: Publish this verified platform immediately
@@ -328,7 +313,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Save dispatch-pinned publisher
-        run: cp .github/scripts/publish-fork-release.py "$RUNNER_TEMP/"
+        run: cp .github/scripts/{publish-fork-release.py,asm_release_archives.py} "$RUNNER_TEMP/"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -364,18 +349,24 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.11'
-      - name: Download and smoke the published archive
+      - name: Download and smoke the six published archives
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --pattern "codex-${TARGET}.tar.gz" --pattern SHA256SUMS --dir dist
-          cd dist
-          grep "  codex-${TARGET}.tar.gz$" SHA256SUMS | shasum -a 256 -c -
-          cd ../codex-rs
-          python3 ../.github/scripts/smoke-codex-archive.py "${GITHUB_WORKSPACE}/dist/codex-${TARGET}.tar.gz"
+          manifest="SHA256SUMS-${TARGET}"
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --pattern "asm*-${TARGET}.tar.gz" --pattern "$manifest" --pattern install.sh --dir dist
+          expected_files=$(printf '%s\n' "asm-${TARGET}.tar.gz" "asm-package-${TARGET}.tar.gz" \
+            "asm-app-server-${TARGET}.tar.gz" "asm-app-server-package-${TARGET}.tar.gz" \
+            "asm-code-mode-host-${TARGET}.tar.gz" "asm-exec-server-${TARGET}.tar.gz" install.sh | LC_ALL=C sort)
+          (
+            cd dist
+            [[ $(cut -d' ' -f3- "$manifest" | LC_ALL=C sort) == "$expected_files" ]]
+            shasum -a 256 --strict -c "$manifest"
+          )
+          python3 .github/scripts/smoke-codex-archive.py "${GITHUB_WORKSPACE}/dist" "$TARGET"
 
   sync_main:
     name: Advance main only after release verification

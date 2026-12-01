@@ -86,9 +86,10 @@ apt-get install ca-certificates curl musl-tools pkg-config libcap-dev g++ clang 
 just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
-Keep the archive and its `.provenance` file together. Run the release-source
-live check before uploading. Before the first v3 upload, update and validate
-`tngo-workflow`: its verification and rollback assume the portable directory.
+Keep all six [v3 archives](contract.md#build-and-package) and their individual
+`.provenance` files together in the output directory. Run the release-source
+live check before uploading. Verify `tngo-workflow` derives the target-specific
+installation directory before cutting it over to the new names.
 
 After the base release is complete, upload v3 as part of the release request.
 Use Docker and a `GH_TOKEN` with Actions read and Contents write access. Set `base_run_id` to
@@ -98,15 +99,16 @@ same tagged checkout:
 ```bash
 GITHUB_REPOSITORY=trungnt13/asm RELEASE_TAG="$tag" RELEASE_SHA="$(git rev-parse HEAD)" \
   python3 .github/scripts/publish-fork-release.py publish-v3 --base-run-id "$base_run_id" \
-    --archive "$output/codex-x86_64-unknown-linux-musl-v3.tar.gz"
+    --archive "$output/asm-package-x86_64-unknown-linux-musl-v3.tar.gz"
 ```
 
-Upload the archive first and its verified checksum file last. Do not replace
-base assets or change Latest. The installer selects v3 only if glibc reports
-full support and the selected release has the uploaded v3 checksum file.
-Otherwise use the portable musl package. The CPU probe failing on a host without the glibc loader
-is also a portable selection. If an advertised v3 package fails
-verification, stop. Install the variants in separate directories.
+The publisher reads the five sibling archives and verifies all six provenance
+files. Upload all six archives first and `SHA256SUMS-x86_64-unknown-linux-musl-v3`
+last. Do not replace base assets or change Latest. The installer selects v3
+only if glibc reports full support and the selected release has the uploaded v3
+checksum file. Otherwise use the portable musl package. A CPU probe failure on
+a host without the glibc loader also selects portable. If an advertised v3 set
+fails verification, stop. Install the variants in separate directories.
 
 ## Train the PGO profile
 
