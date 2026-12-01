@@ -521,9 +521,15 @@ impl App {
                     }
                 }
             }
-            AppEvent::StartupThreadStarted { result, .. } => {
-                self.handle_startup_thread_started(app_server, result)
-                    .await?;
+            AppEvent::StartupThreadStarted { result, cloud_environment, .. } => {
+                let thread_id = result.as_ref().ok().map(|started| started.session.thread_id);
+                self.handle_startup_thread_started(app_server, result).await?;
+                if let Some(thread_id) = thread_id
+                    && self.current_displayed_thread_id() == Some(thread_id)
+                    && let Some(environment) = cloud_environment
+                {
+                    self.agents_overview.draft_cloud_environments.insert(thread_id, (app_server.backend_id(), environment));
+                }
             }
             AppEvent::DynamicToolThreadStarted {
                 thread,
@@ -669,8 +675,11 @@ impl App {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
             }
-            AppEvent::OpenTranscriptExportFilePrompt => {
-                self.chat_widget.show_transcript_export_file_prompt();
+            AppEvent::OpenTranscriptExportFilePrompt { alternative_to } => {
+                match alternative_to {
+                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path),
+                    None => self.chat_widget.show_transcript_export_file_prompt(),
+                }
             }
             AppEvent::ExportTranscript { destination } => {
                 if let Err(error) = self.export_transcript(tui, app_server, destination).await {
@@ -865,12 +874,13 @@ impl App {
                     fork_config.daybreak_enabled = self.chat_widget.daybreak_enabled;
                     fork_config.model_provider_id.clone_from(&self.chat_widget.config_ref().model_provider_id);
                     fork_config.model = Some(self.chat_widget.current_model().to_string());
+                    fork_config.service_tier = self.chat_widget.configured_service_tier();
                     fork_config.model_reasoning_effort =
                         self.chat_widget.current_reasoning_effort();
                     let mut fork_model_provider = ForkModelProvider::Retain;
                     if let Some((model, effort, service_tier)) = model_selection {
                         match crate::boxed_future!(self.load_new_session_config(app_server, Some(&model))).await {
-                            Ok((config, _)) => {
+                            Ok((config, _, _)) => {
                                 if app_server.thread_params_mode() == crate::ThreadParamsMode::Remote {
                                     fork_model_provider = ForkModelProvider::Resolve {
                                         invocation_provider: app_server.model_switch_invocation_provider(

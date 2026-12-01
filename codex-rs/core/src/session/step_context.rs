@@ -1,6 +1,8 @@
 //! Request-scoped settings and capabilities, with live grants bound to the originating turn.
 
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
@@ -21,15 +23,59 @@ use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::protocol::TurnContextItem;
 use tokio_util::sync::CancellationToken;
 
+/// Scoped to one sampling attempt so a yielded cell cannot stop a later batch.
+pub(crate) struct WorkerSelfStop {
+    // None means the attempt has ended and cannot accept a self-stop.
+    requested: Mutex<Option<bool>>,
+    /// The worker must see a failed send regardless of which tool finishes first.
+    pub(crate) send_failed: OnceLock<()>,
+}
+
+impl Default for WorkerSelfStop {
+    fn default() -> Self {
+        Self {
+            requested: Mutex::new(Some(false)),
+            send_failed: OnceLock::new(),
+        }
+    }
+}
+
+impl WorkerSelfStop {
+    pub(crate) fn request(&self) -> bool {
+        let mut requested = self
+            .requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(requested) = requested.as_mut() {
+            *requested = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn finish_attempt(&self) -> bool {
+        self.requested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            == Some(true)
+            && self.send_failed.get().is_none()
+    }
+}
+
 /// Request-scoped state that may change between model sampling requests.
 #[derive(Clone)]
 pub(crate) struct StepContext {
     /// Input prefix captured for this normal inference attempt, acknowledged with its output.
     pub(crate) sampled_through_sequence: Option<u64>,
+    /// Only tools from this V3 sampling attempt can stop its automatic follow-up.
+    pub(crate) worker_self_stop: Option<Arc<WorkerSelfStop>>,
     /// Final serving value for this invocation; retained by its code cell across waits.
     pub(crate) serving_assessment: Option<Arc<crate::guardian::ServingAssessment>>,
     /// Existing serving review flag, retained only for shadow logging.
     pub(crate) guardian_probe: Option<bool>,
+    pub(crate) hook_rewrote_input: bool,
     pub(crate) turn: Arc<TurnContext>,
     /// Cancels work owned by this turn, independently of steers or session shutdown.
     pub(crate) turn_cancellation: CancellationToken,
@@ -63,6 +109,13 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    /// A hook rewrite retains the call ID, so even later scores for that ID cover the old action.
+    pub(crate) fn mark_hook_input_rewritten(&mut self) {
+        self.serving_assessment = None;
+        self.guardian_probe = None;
+        self.hook_rewrote_input = true;
+    }
+
     pub(crate) fn supports_incremental_tools(&self) -> bool {
         self.turn.provider.info().wire_api == codex_model_provider_info::WireApi::Responses
             && self.settings.model_info.use_responses_lite

@@ -149,6 +149,8 @@ session_picker_view = "comfortable"
 status_line_provider = { server = "remote.work", tool = "usage" }
 [tui.default_hosts.project_a]
 user_a = "remote.work"
+[tui.default_cloud_environments.project_a]
+user_a = "asenvcfg_rust"
 [tui.effects]
 shimmer = false
 [tui.rendering]
@@ -172,7 +174,7 @@ fast_default_opt_out = true
         std::fs::create_dir(project.path().join(".codex"))?;
         std::fs::write(
             project.path().join(".codex/config.toml"),
-            "[tui]\ntheme = 'project-theme'\nstatus_line_provider = { server = 'project', tool = 'usage' }\n[tui.default_hosts.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n",
+            "[tui]\ntheme = 'project-theme'\nstatus_line_provider = { server = 'project', tool = 'usage' }\n[tui.default_hosts.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n[tui.default_cloud_environments.project_a]\nuser_a = 'project-override'\nuser_b = 'project-only'\n",
         )?;
         crate::legacy_core::config::set_project_trust_level(
             home.path(),
@@ -257,6 +259,18 @@ fast_default_opt_out = true
             Some(&StatusLineSelection::Builtin(BuiltinStatusLine::Default)),
         );
         let hosts = settings.tui.default_hosts.get("project_a");
+        assert_eq!(
+            settings.tui.default_cloud_environments,
+            expected_server
+                .map(|_| std::collections::BTreeMap::from([(
+                    "project_a".to_string(),
+                    std::collections::BTreeMap::from([(
+                        "user_a".to_string(),
+                        "asenvcfg_rust".to_string()
+                    )]),
+                )]))
+                .unwrap_or_default(),
+        );
         assert_eq!(
             hosts
                 .and_then(|users| users.get("user_a"))

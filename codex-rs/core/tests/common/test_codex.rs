@@ -66,6 +66,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::RealtimeConversationVersion as RealtimeWsVersion;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::SessionConfiguredEvent;
@@ -430,6 +431,7 @@ pub struct TestCodexBuilder {
     external_time_provider: Option<Arc<dyn TimeProvider>>,
     code_mode_host_program: Option<PathBuf>,
     history_mode: Option<ThreadHistoryMode>,
+    inherited_multi_agent_version: Option<MultiAgentVersion>,
     models_manager: Option<SharedModelsManager>,
     model_catalog_settings: Option<ModelCatalogSettings>,
     thread_store: Option<Arc<dyn ThreadStore>>,
@@ -517,6 +519,11 @@ impl TestCodexBuilder {
 
     pub fn with_history_mode(mut self, history_mode: impl Into<Option<ThreadHistoryMode>>) -> Self {
         self.history_mode = history_mode.into();
+        self
+    }
+
+    pub fn with_inherited_multi_agent_version(mut self, version: MultiAgentVersion) -> Self {
+        self.inherited_multi_agent_version = Some(version);
         self
     }
 
@@ -1015,6 +1022,7 @@ impl TestCodexBuilder {
                 Box::pin(thread_manager.start_thread(StartThreadOptions {
                     request_country: self.request_country.clone(),
                     history_mode: self.history_mode,
+                    inherited_multi_agent_version: self.inherited_multi_agent_version,
                     thread_extension_init: std::mem::take(&mut self.thread_extension_init),
                     client_mcp_extensions: client_mcp_extensions(),
                     environments: environment_requests,
@@ -1633,6 +1641,7 @@ pub fn test_codex() -> TestCodexBuilder {
         code_mode_host_program: None,
         // These fixtures exercise legacy-only resume/fork helpers; store-default tests opt out.
         history_mode: Some(ThreadHistoryMode::Legacy),
+        inherited_multi_agent_version: None,
         models_manager: None,
         model_catalog_settings: None,
         thread_store: None,

@@ -143,6 +143,8 @@ async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
     let fork = manager.fork_thread_from_history(
         ForkSnapshot::Interrupted,
         StartThreadOptions {
+            // The synthetic history has no persisted session metadata.
+            fork_source_provider: Some(config.model_provider_id.clone()),
             environments: Some(Vec::new()),
             ..StartThreadOptions::new(config)
         },

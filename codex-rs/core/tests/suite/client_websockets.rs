@@ -3190,7 +3190,7 @@ fn assert_continuation_metrics_with_item_types(
     );
 }
 
-fn assert_counter<const N: usize>(
+pub(super) fn assert_counter<const N: usize>(
     snapshot: &ResourceMetrics,
     name: &str,
     tag_names: [&str; N],
