@@ -43,7 +43,7 @@ async fn cli_cloud_checks_policy_for_the_workspace_selected_at_connect() -> Resu
         &config,
         overrides,
         /*strict_config*/ false,
-        async |_, auth, _| {
+        async |_, auth| {
             assert_eq!(auth.get_account_id().as_deref(), Some("new-workspace"));
             let mut bundle = codex_config::CloudConfigBundle::default();
             bundle.requirements_toml.enterprise_managed.push(
