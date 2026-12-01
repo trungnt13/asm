@@ -72,6 +72,7 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 ### Shared config compatibility
 
 - ASM does not read the Unix system `requirements.toml` or `managed_config.toml` files. Keep personal `config.toml`, macOS managed preferences, cloud policy, and Windows system requirements unchanged.
+- ASM does not enroll with customer-hosted policy servers or managed gateways. Keep ChatGPT workspace policy and user-configured provider OAuth, including the Desktop startup configuration read.
 - Put ASM-only keys at the top level in `config.toml`, not in upstream tables. For stock strict mode or warning-free startup, use an ASM-only profile.
 - Test in separate private `CODEX_HOME` directories. Verify that ASM applies the key. Verify that stock `config/read` returns a non-default setting from the file. Startup alone is not a pass.
 

@@ -5,104 +5,22 @@ use crate::config_source::BundleSource;
 use crate::service::CLOUD_CONFIG_BUNDLE_TIMEOUT;
 use crate::service::CloudConfigBundleService;
 use codex_config::CloudConfigBundleLoader;
-use codex_config::ConfigRequirementsToml;
-use codex_config::ConfigServerResolution;
 use codex_http_client::HttpClientFactory;
 use codex_login::AuthConfig;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
-use codex_login::OAuthDeviceCodePrompt;
-use codex_login::OAuthSessionManager;
 use codex_protocol::account::PlanType;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::task::AbortHandle;
 use tokio::task::JoinHandle;
 
-const CONFIG_SERVER_LOGIN_FAILURE: &str =
-    "Config server sign-in failed. Check config_server.oauth and the credential store.";
-
-pub async fn managed_config_auth_manager(
-    auth: AuthConfig,
-    requirements: &ConfigRequirementsToml,
-) -> std::io::Result<Option<(ConfigServerResolution, Option<OAuthSessionManager>)>> {
-    let Some(service_config) = requirements.config_server.as_ref() else {
-        return Ok(None);
-    };
-    crate::config_server_auth_manager(
-        service_config,
-        auth.codex_home,
-        &auth.auth_route_config,
-        /*previous*/ None,
-    )
-    .await
-    .map(Some)
-}
-
-/// How to sign in when the config server has no saved OAuth grant.
-pub enum ConfigServerLoginMethod {
-    Browser,
-    DeviceCode { present: fn(&OAuthDeviceCodePrompt) },
-}
-
-/// Existing grants are left to the loader's normal cache and refresh handling.
-pub async fn ensure_config_server_login(
-    auth: AuthConfig,
-    requirements: &ConfigRequirementsToml,
-    method: ConfigServerLoginMethod,
-) -> std::io::Result<Option<ConfigServerResolution>> {
-    let Some((resolution, manager)) = managed_config_auth_manager(auth, requirements).await? else {
-        return Ok(None);
-    };
-    if let Some(manager) = manager {
-        ensure_config_server_login_with_manager(&manager, method).await?;
-    }
-    Ok(Some(resolution))
-}
-
-pub(crate) async fn ensure_config_server_login_with_manager(
-    manager: &OAuthSessionManager,
-    method: ConfigServerLoginMethod,
-) -> std::io::Result<()> {
-    let Some(attempt) = manager.start_login_if_required().await? else {
-        return Ok(());
-    };
-    match method {
-        ConfigServerLoginMethod::Browser => attempt.login(CONFIG_SERVER_LOGIN_FAILURE).await,
-        ConfigServerLoginMethod::DeviceCode { present } => {
-            if manager.config().device_authorization_url.is_none() {
-                return Err(std::io::Error::other(
-                    "Device sign-in requires config_server.oauth.device_authorization_url",
-                ));
-            }
-            attempt
-                .login_with_device_code(
-                    std::future::pending(),
-                    present,
-                    CONFIG_SERVER_LOGIN_FAILURE,
-                )
-                .await
-        }
-    }
-}
-
-pub async fn managed_config_bundle_loader(
+pub fn managed_config_bundle_loader(
     auth_manager: Arc<AuthManager>,
     chatgpt_base_url: String,
     codex_home: PathBuf,
     factory: HttpClientFactory,
-    requirements: &ConfigRequirementsToml,
-    previous: Option<&ConfigServerResolution>,
 ) -> CloudConfigBundleLoader {
-    if let Some(service_config) = requirements.config_server.as_ref() {
-        return crate::config_server_bundle_loader(
-            service_config.clone(),
-            codex_home,
-            &codex_login::AuthRouteConfig::from_http_client_factory(factory),
-            previous,
-        )
-        .await;
-    }
     let endpoint = codex_backend_client::Client::new(chatgpt_base_url.clone(), factory.clone())
         .config_bundle_url();
     let policy = factory
@@ -115,26 +33,6 @@ pub async fn managed_config_bundle_loader(
         codex_home,
         factory.with_network_policy(policy),
     )
-}
-
-pub async fn managed_config_bundle_loader_for_storage(
-    auth_config: AuthConfig,
-    requirements: &ConfigRequirementsToml,
-    enable_codex_api_key_env: bool,
-    resolution: Option<&ConfigServerResolution>,
-) -> std::io::Result<CloudConfigBundleLoader> {
-    if let Some(service_config) = requirements.config_server.as_ref() {
-        return Ok(crate::config_server_bundle_loader(
-            service_config.clone(),
-            auth_config.codex_home,
-            &auth_config.auth_route_config,
-            resolution,
-        )
-        .await);
-    }
-    let service =
-        chatgpt_config_bundle_service_for_storage(auth_config, enable_codex_api_key_env).await?;
-    Ok(managed_config_bundle_loader_for_service(service).0)
 }
 
 struct CloudConfigBundleLoaderLifetime<C: BundleSource> {
@@ -198,7 +96,7 @@ where
     (loader, refresh_task)
 }
 
-pub async fn chatgpt_config_bundle_loader_for_storage(
+pub async fn managed_config_bundle_loader_for_storage(
     auth_config: AuthConfig,
     enable_codex_api_key_env: bool,
 ) -> std::io::Result<CloudConfigBundleLoader> {
@@ -208,22 +106,11 @@ pub async fn chatgpt_config_bundle_loader_for_storage(
     Ok(loader)
 }
 
-/// Use the configured policy server or the supplied account's ChatGPT policy when eligible.
+/// Load the supplied account's ChatGPT policy when its plan is eligible or unknown.
 pub async fn managed_config_bundle_loader_for_auth(
     config: AuthConfig,
     auth: &CodexAuth,
-    requirements: &ConfigRequirementsToml,
 ) -> std::io::Result<CloudConfigBundleLoader> {
-    if requirements.config_server.is_some() {
-        return managed_config_bundle_loader_for_storage(
-            config,
-            requirements,
-            /*enable_codex_api_key_env*/ false,
-            /*resolution*/ None,
-        )
-        .await;
-    }
-    // Only skip the policy lookup when the supplied account's plan is known.
     if auth
         .account_plan_type()
         .is_some_and(|plan| plan != PlanType::Unknown && !plan_requires_managed_config(plan))

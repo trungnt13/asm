@@ -65,7 +65,6 @@ impl<C: BundleClient> BundleSource for ChatGptSource<C> {
         auth: &mut CodexAuth,
         recovery: &mut UnauthorizedRecovery,
         status_code: Option<u16>,
-        _recovery_attempt: usize,
     ) -> Result<bool, BundleRequestError> {
         if !recovery.has_next() {
             return Err(BundleRequestError::auth_failure(

@@ -43,7 +43,6 @@ async fn guardian_refresh_reports_a_suspended_live_update() -> anyhow::Result<()
     let mut cloud = CloudConfigBundleSnapshot {
         bundle: Ok(None),
         binding: None,
-        config_server: None,
     };
     policy.publish_snapshot(&mut cloud);
     let manager = ThreadManager::with_models_provider_and_home_for_tests(

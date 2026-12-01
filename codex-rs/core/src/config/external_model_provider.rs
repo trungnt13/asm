@@ -180,7 +180,6 @@ impl Config {
             )?
             .with_cloud_config_binding(self.config_layer_stack.cloud_config_binding().cloned())
             .with_mcp_ema_cancellation(self.config_layer_stack.mcp_ema_cancellation().clone())
-            .with_applied_config_server(self.config_layer_stack.applied_config_server().cloned())
             .with_user_and_project_exec_policy_rules_ignored(
                 self.config_layer_stack
                     .ignore_user_and_project_exec_policy_rules(),

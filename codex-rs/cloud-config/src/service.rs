@@ -68,27 +68,13 @@ impl<C: BundleClient + 'static> CloudConfigBundleService<ChatGptSource<C>> {
         codex_home: PathBuf,
         timeout: Duration,
     ) -> Self {
-        Self::from_source(
-            ChatGptSource {
+        let codex_home = AbsolutePathBuf::resolve_path_against_base(codex_home, "/");
+        Self {
+            source: ChatGptSource {
                 auth_manager,
                 client,
             },
-            codex_home,
-            timeout,
-        )
-    }
-}
-
-impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
-    pub(crate) fn from_source(source: S, codex_home: PathBuf, timeout: Duration) -> Self {
-        let codex_home = AbsolutePathBuf::resolve_path_against_base(codex_home, "/");
-        let cache = match source.cache_namespace() {
-            Some(namespace) => CloudConfigBundleCache::for_source(codex_home.clone(), &namespace),
-            None => CloudConfigBundleCache::new(codex_home.clone()),
-        };
-        Self {
-            source,
-            cache,
+            cache: CloudConfigBundleCache::new(codex_home.clone()),
             cache_enabled: true,
             codex_home,
             timeout,
@@ -96,7 +82,9 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
             policy: CloudConfigBundlePolicy::default(),
         }
     }
+}
 
+impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
     pub(crate) fn without_cache(mut self) -> Self {
         self.cache_enabled = false;
         self
@@ -116,7 +104,6 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
         self.latest_bundle
             .get_or_init(|| async {
                 let mut snapshot = CloudConfigBundleSnapshot {
-                    config_server: None,
                     bundle: self.load_startup_bundle_with_timeout().await,
                     binding: None,
                 };
@@ -339,7 +326,6 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
         trigger: &'static str,
         attempt: usize,
     ) -> Result<CloudConfigBundle, BundleRequestError> {
-        let mut recovery_attempt = 0;
         loop {
             let result = self.source.get_bundle(auth, context).await;
             let Err(BundleRequestError::Unauthorized { status_code, .. }) = &result else {
@@ -348,12 +334,11 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
             emit_fetch_attempt_metric(trigger, attempt, "unauthorized", *status_code);
             if !self
                 .source
-                .recover_auth(auth, context, *status_code, recovery_attempt)
+                .recover_auth(auth, context, *status_code)
                 .await?
             {
                 return result;
             }
-            recovery_attempt += 1;
         }
     }
 
@@ -504,7 +489,6 @@ impl<S: BundleSource + 'static> CloudConfigBundleService<S> {
         let mut latest = latest.lock().await;
         if result.is_ok() {
             *latest = CloudConfigBundleSnapshot {
-                config_server: None,
                 bundle: result,
                 binding: None,
             };

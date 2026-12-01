@@ -1472,7 +1472,6 @@ async fn mcp_invalidation_refreshes_threads_that_are_still_starting() {
             ))
             .into_bundle(),
         )),
-        config_server: None,
         binding: None,
     };
     policy.publish_snapshot(&mut cloud);

@@ -88,18 +88,12 @@ impl BundleClient for BackendBundleClient {
             self.http_client_factory.clone(),
         );
 
-        fetch_bundle(&client).await
+        client
+            .get_config_bundle()
+            .await
+            .map(bundle_from_response)
+            .map_err(bundle_request_error)
     }
-}
-
-pub(crate) async fn fetch_bundle(
-    client: &BackendClient,
-) -> Result<CloudConfigBundle, BundleRequestError> {
-    client
-        .get_config_bundle()
-        .await
-        .map(bundle_from_response)
-        .map_err(bundle_request_error)
 }
 
 fn bundle_request_error(error: codex_backend_client::RequestError) -> BundleRequestError {

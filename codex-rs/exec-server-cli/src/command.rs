@@ -344,12 +344,7 @@ impl ExecServerCommand {
             };
             let (_otel, telemetry) = exec_server_telemetry::init(config.as_ref());
             let statsig = match &config {
-                Some(config)
-                    if config
-                        .config_layer_stack
-                        .ensure_config_server_applied()
-                        .is_ok() =>
-                {
+                Some(config) => {
                     config
                         .start_statsig(
                             codex_core::statsig::StatsigSurface::ExecServer,
@@ -357,7 +352,7 @@ impl ExecServerCommand {
                         )
                         .await
                 }
-                Some(_) | None => None,
+                None => None,
             };
             #[cfg(target_os = "macos")]
             let runtime_paths = runtime_paths.with_allowed_symlinked_codex_home(

@@ -81,7 +81,6 @@ pub async fn load_guardian_policy_snapshot(
     .await?;
     let snapshot = if overrides.ignore_managed_requirements {
         CloudConfigBundleSnapshot {
-            config_server: None,
             bundle: Ok(None),
             binding: None,
         }
@@ -151,8 +150,6 @@ pub async fn load_guardian_policy_snapshot(
                             | "auto_review"
                             | "guardian_policy_config"
                             | "guardian_extra_policy"
-                            | "config_server"
-                            | "gateway"
                     )
                 });
             }
@@ -163,13 +160,7 @@ pub async fn load_guardian_policy_snapshot(
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut requirements = compose_requirements(requirements_layers)?.unwrap_or_default();
-    if requirements.config_server.take().map(|source| source.value) != snapshot.config_server {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Required managed configuration has not been loaded",
-        ));
-    }
+    let requirements = compose_requirements(requirements_layers)?.unwrap_or_default();
     // Fallbacks are validated after retained thread layers have been merged.
     GuardianPolicySnapshot::from_requirements(
         revision,

@@ -71,8 +71,6 @@ impl Config {
                 layers = layers.with_session_apps(apps)?;
             }
         }
-        // User refreshes retain the session's managed configuration.
-        layers.ensure_config_server_applied()?;
         let cfg: McpRefreshToml = layers
             .effective_config()
             .try_into()
