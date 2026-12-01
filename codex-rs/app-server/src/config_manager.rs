@@ -442,13 +442,12 @@ impl ConfigManager {
         Ok(requirements)
     }
 
-    /// Load local policy before auth, then fetch the account's cloud configuration.
-    /// Callers choose their error/recovery policy before initializing any runtimes.
+    /// Fetch the account's cloud configuration using the caller's local bootstrap.
     pub(crate) async fn load_managed_startup_config(
         &self,
+        bootstrap: Config,
         cwd: Option<PathBuf>,
     ) -> std::io::Result<CloudStartupConfig> {
-        let bootstrap = self.load_startup_config(cwd.clone()).await?.config;
         let auth =
             AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
                 .await

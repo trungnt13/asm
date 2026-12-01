@@ -581,8 +581,11 @@ pub async fn run_main_with_transport_options(
         Arc::new(NoopThreadConfigLoader),
     )
     .with_mcp_launch_cwds(runtime_options.plugin_mcp_launch.into_cwds()?);
+    let bootstrap = config_manager
+        .load_startup_config(startup_cwd.clone())
+        .await?;
     let startup = config_manager
-        .load_managed_startup_config(startup_cwd.clone())
+        .load_managed_startup_config(bootstrap.config, startup_cwd.clone())
         .await?;
     let mut config_warnings = Vec::new();
     let mut plugin_startup_config = PluginStartupConfig::Current;

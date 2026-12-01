@@ -147,8 +147,18 @@ async fn read_startup_config(
         ));
     }
     let cwd = std::env::current_dir().ok();
+    let bootstrap = if sign_out {
+        // Defaults may point to a different credential store.
+        manager.load_latest_config(cwd.clone()).await
+    } else {
+        manager
+            .load_startup_config(cwd.clone())
+            .await
+            .map(|startup| startup.config)
+    }
+    .map_err(startup_error)?;
     let loaded = manager
-        .load_managed_startup_config(cwd.clone())
+        .load_managed_startup_config(bootstrap, cwd.clone())
         .await
         .map_err(startup_error)?;
     let config = match loaded.config {
