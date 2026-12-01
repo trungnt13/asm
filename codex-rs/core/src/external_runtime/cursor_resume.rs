@@ -1,0 +1,82 @@
+use super::state::Checkpoint;
+use anyhow::Context;
+use codex_external_runtime::CursorResume;
+use codex_protocol::ThreadId;
+use codex_protocol::error::CodexErr;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+
+pub(super) const MISSING_CHECKPOINT: &str = "This Cursor chat has no resumable SDK checkpoint. Start a new chat; saved history remains readable.";
+
+pub(crate) fn admit(codex_home: &Path, thread_id: ThreadId, model: &str) -> Result<(), CodexErr> {
+    let path = codex_home
+        .join("claude-runtime")
+        .join(format!("{thread_id}.json"));
+    let invalid = |message: &str| CodexErr::InvalidRequest(message.to_owned());
+    let bytes = fs::read(&path).map_err(|_| invalid(MISSING_CHECKPOINT))?;
+    let checkpoint: Checkpoint =
+        serde_json::from_slice(&bytes).map_err(|_| invalid(MISSING_CHECKPOINT))?;
+    if checkpoint.model != model {
+        return Err(invalid(
+            "Cursor chats resume with their saved model; start a fresh thread to change models.",
+        ));
+    }
+    checkpoint
+        .validate_completed()
+        .map_err(|error| invalid(&error.to_string()))?;
+    reference(&checkpoint)
+        .and_then(|_| check_directory(&store_directory(&path)))
+        .map_err(|error| invalid(&error.to_string()))
+}
+
+pub(super) fn reference(checkpoint: &Checkpoint) -> anyhow::Result<CursorResume> {
+    let blob_id = checkpoint
+        .cursor_checkpoint
+        .as_ref()
+        .filter(|id| !id.is_empty())
+        .context(MISSING_CHECKPOINT)?;
+    anyhow::ensure!(
+        !checkpoint.session_id.is_empty() && !checkpoint.session_id.starts_with("bc-"),
+        MISSING_CHECKPOINT
+    );
+    Ok(CursorResume {
+        agent_id: checkpoint.session_id.clone(),
+        checkpoint: blob_id.clone(),
+    })
+}
+
+pub(super) fn store_directory(checkpoint_path: &Path) -> PathBuf {
+    // Match the native thread-deletion sweep without storing a configurable path.
+    checkpoint_path.with_extension("cursor-store")
+}
+
+pub(super) fn create_directory(path: &Path) -> anyhow::Result<()> {
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => check_directory(path),
+        Err(error) => Err(error).context("could not create private Cursor checkpoint directory"),
+    }
+}
+
+pub(super) fn check_directory(path: &Path) -> anyhow::Result<()> {
+    let metadata = fs::symlink_metadata(path).context(MISSING_CHECKPOINT)?;
+    anyhow::ensure!(metadata.is_dir(), MISSING_CHECKPOINT);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            metadata.permissions().mode() & 0o077 == 0,
+            "Cursor checkpoint directory is not private; refusing to open it"
+        );
+    }
+    Ok(())
+}

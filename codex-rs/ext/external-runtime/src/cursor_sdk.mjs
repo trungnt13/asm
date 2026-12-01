@@ -1,4 +1,5 @@
-import { readFile, realpath, mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { register } from "node:module";
 import { homedir } from "node:os";
@@ -18,7 +19,7 @@ const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
 const sdkRoot = process.env.ASM_CURSOR_SDK_ROOT ?? join(homedir(), ".local/share/asm/cursor-sdk");
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let agent, active, bridge, baseInstructions, sdkVersion;
+let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
 
@@ -99,6 +100,9 @@ async function toolDefinitions(activeTurn) {
         if (active !== activeTurn || activeTurn.cancelled) {
           throw new Error("No active ASM tool turn.");
         }
+        if (durableSession?.storeFailed) {
+          throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
+        }
         try {
           const result = await request("/call", { name, arguments: args, nativeToolUseId: toolCallId },
             activeTurn.stop.signal);
@@ -158,6 +162,89 @@ function isPathWithinDirectory(root, target) {
   return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+function isLocalAgentId(id) {
+  return typeof id === "string" && id.length > 0 && !id.startsWith("bc-");
+}
+
+async function openDurableSession(sdk, root, resume) {
+  if (typeof root !== "string" || !isAbsolute(root)) throw new Rejection("checkpoint");
+  const cwd = join(root, "sdk-workspace");
+  const storeDirectory = join(root, "sdk-store");
+  try {
+    for (const directory of [root, cwd, storeDirectory]) {
+      if (!resume && directory !== root) await mkdir(directory, { mode: 0o700, recursive: true });
+      const info = await lstat(directory);
+      if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+        throw new Rejection("checkpoint");
+      }
+    }
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+  const backingStore = new sdk.JsonlLocalAgentStore(storeDirectory);
+  const session = { cwd, store: {
+    persistRunEvents: backingStore.persistRunEvents,
+    retainAgent: backingStore.retainAgent?.bind(backingStore),
+  }, storeFailed: false };
+  // SDK runs can finish even after a checkpoint persistence error. Do not publish an older root.
+  for (const [name, methods] of Object.entries({
+    agents: ["get", "create", "update", "delete", "list"],
+    runs: ["get", "create", "update", "delete", "list"],
+    checkpoints: ["get", "create", "update", "delete", "list"],
+    runEvents: ["append", "list", "delete"],
+  })) {
+    const substore = backingStore[name];
+    session.store[name] = Object.fromEntries(methods.map((method) => {
+      if (typeof substore?.[method] !== "function") throw new Rejection("sdk_version");
+      return [method, async (input) => {
+        try {
+          return await substore[method](input);
+        } catch (error) {
+          session.storeFailed = true;
+          throw error;
+        }
+      }];
+    }));
+  }
+  return session;
+}
+
+async function checkpointRoot({ store, cwd }, agentId) {
+  try {
+    const saved = await store.agents.get({ agentId });
+    const ref = saved?.latestCheckpoint;
+    if (saved?.agentId !== agentId || saved.cwd !== cwd || saved.status !== "idle" ||
+        saved.activeRunId != null || ref?.schemaVersion !== 1 ||
+        typeof ref.rootBlobId !== "string" || !ref.rootBlobId) throw new Rejection("checkpoint");
+    const blob = await store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
+    // Schema 1 uses the SHA-256 of the checkpoint bytes as its root blob ID.
+    if (!(blob instanceof Uint8Array) || !blob.byteLength ||
+        createHash("sha256").update(blob).digest("hex") !== ref.rootBlobId) throw new Rejection("checkpoint");
+    return ref.rootBlobId;
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+}
+
+async function completedCheckpoint(run, result) {
+  const agentId = agent.agentId;
+  if (durableSession.storeFailed || run.agentId !== agentId || run.id !== result.id) {
+    throw new Rejection("checkpoint");
+  }
+  const root = await checkpointRoot(durableSession, agentId);
+  let savedRun;
+  try {
+    savedRun = await durableSession.store.runs.get({ agentId, runId: run.id });
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+  // The SDK initializes a run's latest checkpoint from its start checkpoint.
+  if (savedRun?.status !== "finished" || savedRun.agentId !== agentId || savedRun.runId !== run.id ||
+      savedRun.latestCheckpointRef?.schemaVersion !== 1 || savedRun.latestCheckpointRef.rootBlobId !== root ||
+      savedRun.startCheckpointRef?.rootBlobId === root) throw new Rejection("checkpoint");
+  return root;
+}
+
 async function init(frame) {
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
@@ -177,6 +264,7 @@ async function init(frame) {
     if (
       typeof sdk?.Cursor?.models?.list !== "function" ||
       typeof sdk?.Agent?.create !== "function" ||
+      typeof sdk?.Agent?.resume !== "function" ||
       typeof sdk?.emptyFs !== "function" ||
       typeof sdk?.JsonlLocalAgentStore !== "function"
     ) {
@@ -190,6 +278,15 @@ async function init(frame) {
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
+  const resume = frame.resume;
+  if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
+      typeof resume.checkpoint !== "string" || !resume.checkpoint)) throw new Rejection("checkpoint");
+  if (frame.storeDirectory != null) {
+    durableSession = await openDurableSession(sdk, frame.storeDirectory, resume);
+    if (resume && (await checkpointRoot(durableSession, resume.agentId)) !== resume.checkpoint) {
+      throw new Rejection("checkpoint");
+    }
+  }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
   const models = await sdk.Cursor.models.list({ apiKey });
@@ -216,16 +313,24 @@ async function init(frame) {
   effectiveEffort = baselineEffort;
   setEffort(frame.effort ?? null);
 
-  baseInstructions = frame.systemInstructions;
-  const privateWorkspace = join(frame.bridgeDirectory, "sdk-workspace");
-  await mkdir(privateWorkspace, { mode: 0o700 });
-  agent = await sdk.Agent.create({
+  const cwd = durableSession?.cwd ?? join(frame.bridgeDirectory, "sdk-workspace");
+  if (!durableSession) await mkdir(cwd, { mode: 0o700 });
+  const options = {
     apiKey, model: selection, tools: ["mcp"], mcpServers: {},
     local: {
-      cwd: privateWorkspace, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
-      store: new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
+      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
+      store: durableSession?.store ?? new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
     },
-  });
+  };
+  if (resume) {
+    agent = await sdk.Agent.resume(resume.agentId, options);
+    if (agent.agentId !== resume.agentId) throw new Rejection("checkpoint");
+    firstPrompt = false;
+  } else {
+    agent = await sdk.Agent.create(options);
+    baseInstructions = frame.systemInstructions;
+  }
+  if (!isLocalAgentId(agent.agentId) || durableSession?.storeFailed) throw new Rejection("checkpoint");
   if (agent.model?.id !== selection.id) throw new Rejection("invalid_model");
   ready();
 }
@@ -278,8 +383,17 @@ async function prompt(frame, turn) {
     const result = await run.wait();
     if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     emit({ type: "assistant_end" });
-    emit({ type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      receivedMailBatches: turn.receivedMailBatches, code: result.error && errorCode(result.error) });
+    const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
+      receivedMailBatches: turn.receivedMailBatches, code: result.error && errorCode(result.error) };
+    if (durableSession && result.status === "finished") {
+      try {
+        response.checkpoint = await completedCheckpoint(run, result);
+      } catch (error) {
+        response.status = "error";
+        response.code = errorCode(error);
+      }
+    }
+    emit(response);
   } catch (error) {
     emit({ type: "result", status: "error", code: errorCode(error) });
   } finally {

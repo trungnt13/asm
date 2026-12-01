@@ -9,6 +9,7 @@ use completion::complete_response;
 use completion::save_reconciled_checkpoint;
 mod cursor;
 mod cursor_mail;
+mod cursor_resume;
 pub(crate) use cursor_mail::CursorMailbox;
 mod deletion;
 mod events;
@@ -20,6 +21,7 @@ mod state;
 pub(crate) use active_handoff::active_handoff_history;
 use bridge::ExternalMessageBridge;
 use cursor::record_cursor_frame;
+pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
 pub(crate) use deletion::ensure_no_runtime_owner;
 use events::record_assistant_frame;
@@ -68,8 +70,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
-
-pub(crate) const CURSOR_COLD_RESUME: &str = "Cursor SDK chats cannot resume after the runtime closes. Start a new chat; saved history remains readable.";
 
 pub(crate) fn is_native_model(model: &str) -> bool {
     codex_protocol::openai_models::is_native_runtime_model(model)
@@ -443,7 +443,7 @@ async fn run_conversation(
                 .open(directory.join(format!("{}.lock", session.thread_id())))?;
             lock.try_lock()
                 .context("native session is already owned by another ASM process")?;
-            let (checkpoint, session_start, linkage) = match (
+            let (mut checkpoint, session_start, linkage) = match (
                 lease.start_fork()?,
                 std::fs::read(&checkpoint_path),
             ) {
@@ -457,9 +457,6 @@ async fn run_conversation(
                     let at = seed.fork_point;
                     let fork = SessionStart::Fork { parent, at, id };
                     (checkpoint, fork, Linkage::Temporary)
-                }
-                (None, Ok(_)) if native_runtime == NativeRuntime::CursorAgent => {
-                    bail!(CURSOR_COLD_RESUME);
                 }
                 (None, Ok(bytes)) => {
                     let checkpoint: Checkpoint = serde_json::from_slice(&bytes)
@@ -500,7 +497,7 @@ async fn run_conversation(
                         || local.clone().any(|item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant"))
                     {
                         if native_runtime == NativeRuntime::CursorAgent {
-                            bail!(CURSOR_COLD_RESUME);
+                            bail!(cursor_resume::MISSING_CHECKPOINT);
                         }
                         bail!("missing native session linkage for existing history; start a new chat");
                     }
@@ -512,12 +509,11 @@ async fn run_conversation(
                     } else {
                         uuid::Uuid::new_v4().to_string()
                     };
-                    let linkage =
-                        if native_runtime == NativeRuntime::ClaudeCode && turn.config.ephemeral {
-                            Linkage::Temporary
-                        } else {
-                            Linkage::Saved
-                        };
+                    let linkage = if turn.config.ephemeral {
+                        Linkage::Temporary
+                    } else {
+                        Linkage::Saved
+                    };
                     (
                         Checkpoint {
                             format_version: 3,
@@ -531,6 +527,7 @@ async fn run_conversation(
                             input_count,
                             input_prefix: input_prefix(&messages[..input_count])?,
                             fork_point: None,
+                            cursor_checkpoint: None,
                         },
                         SessionStart::New { id },
                         linkage,
@@ -606,9 +603,12 @@ async fn run_conversation(
                 Arc::clone(&session.external_runtime.queued_input_count),
                 &checkpoint,
                 session_start,
-                &linkage,
+                matches!(linkage, Linkage::Saved).then_some(checkpoint_path.as_path()),
             )
             .await?;
+            if let RuntimeProcess::Cursor(process) = &runtime {
+                checkpoint.session_id = process.session_id().to_owned();
+            }
             if let RuntimeProcess::Claude(process) = &mut runtime {
                 if matches!(linkage, Linkage::Saved) {
                     let path = checkpoint_path.clone();

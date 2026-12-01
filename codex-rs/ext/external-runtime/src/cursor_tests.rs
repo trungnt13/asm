@@ -29,6 +29,8 @@ for line in sys.stdin:
             effort: None,
             system_instructions: String::new(),
             bridge_directory: directory.path().to_owned(),
+            store_directory: None,
+            resume: None,
         },
         /*api_key*/ "not-a-real-key",
     )

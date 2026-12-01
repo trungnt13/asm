@@ -29,6 +29,13 @@ pub struct CursorOptions {
     pub effort: Option<String>,
     pub system_instructions: String,
     pub bridge_directory: PathBuf,
+    pub store_directory: Option<PathBuf>,
+    pub resume: Option<CursorResume>,
+}
+
+pub struct CursorResume {
+    pub agent_id: String,
+    pub checkpoint: String,
 }
 
 /// Cursor rejected an effort change without altering the running session.
@@ -64,6 +71,7 @@ impl std::error::Error for CursorRunFailed {}
 pub struct CursorRuntime {
     process: ExternalProcess,
     ready: Ready,
+    durable: bool,
     usable: bool,
 }
 
@@ -110,7 +118,9 @@ impl CursorRuntime {
         options: CursorOptions,
         api_key: &str,
     ) -> Result<Self> {
+        let durable = options.store_directory.is_some();
         let initialized = async {
+            let resume = options.resume.as_ref();
             let response = request(
                 &mut process,
                 json!({
@@ -119,10 +129,19 @@ impl CursorRuntime {
                     "effort": options.effort,
                     "bridgeDirectory": options.bridge_directory,
                     "systemInstructions": options.system_instructions,
+                    "storeDirectory": options.store_directory,
+                    "resume": resume.map(|resume| json!({
+                        "agentId": resume.agent_id,
+                        "checkpoint": resume.checkpoint,
+                    })),
                 }),
             )
             .await?;
             let ready = Ready::parse(&response, options.effort.as_deref())?;
+            ensure!(
+                resume.is_none_or(|resume| ready.id == resume.agent_id),
+                "Cursor SDK returned a different session ID than the saved checkpoint"
+            );
             if response["version"]
                 .as_str()
                 .is_some_and(|version| !version.contains(api_key))
@@ -136,6 +155,7 @@ impl CursorRuntime {
             Ok(ready) => Ok(Self {
                 process,
                 ready,
+                durable,
                 usable: true,
             }),
             Err(error) => {
@@ -147,6 +167,10 @@ impl CursorRuntime {
 
     pub fn validate_prompt(&self, prompt: &Prompt) -> Result<()> {
         prompt_frame(prompt).map(|_| ())
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.ready.id
     }
 
     pub fn current_effort(&self) -> Option<&str> {
@@ -222,7 +246,7 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(None),
-                result = read_result(&mut self.process, Some(&events)) => result.map(Some),
+                result = read_result(&mut self.process, Some(&events), self.durable) => result.map(Some),
             }
         }
         .await;
@@ -234,7 +258,7 @@ impl CursorRuntime {
             Ok(None) => {
                 let cancelled = timeout(STOP_TIMEOUT, async {
                     self.process.write_frame(json!({"type": "cancel"})).await?;
-                    read_result(&mut self.process, /*events*/ None).await
+                    read_result(&mut self.process, /*events*/ None, self.durable).await
                 })
                 .await
                 .context("Cursor SDK cancel acknowledgement timed out")
@@ -281,8 +305,8 @@ impl Ready {
         }
         let id = frame["id"]
             .as_str()
-            .filter(|id| !id.is_empty())
-            .context("Cursor SDK did not return a session ID")?;
+            .filter(|id| !id.is_empty() && !id.starts_with("bc-"))
+            .context("Cursor SDK did not return a local session ID")?;
         let model = frame["model"]
             .as_str()
             .filter(|model| !model.is_empty())
@@ -339,6 +363,7 @@ async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value>
 async fn read_result(
     process: &mut ExternalProcess,
     events: Option<&mpsc::Sender<Value>>,
+    checkpoint_required: bool,
 ) -> Result<Value> {
     loop {
         let frame = process
@@ -354,6 +379,13 @@ async fn read_result(
                     ensure!(
                         frame["uuid"].as_str().is_some_and(|id| !id.is_empty()),
                         "Cursor SDK did not confirm the completed turn ID"
+                    );
+                    ensure!(
+                        !checkpoint_required
+                            || frame["checkpoint"]
+                                .as_str()
+                                .is_some_and(|id| !id.is_empty()),
+                        "Cursor SDK did not confirm the completed turn checkpoint"
                     );
                     return Ok(frame);
                 }
@@ -383,6 +415,7 @@ fn response_error_message(frame: &Value) -> &'static str {
         Some("sdk_missing") => "The official @cursor/sdk package is not installed for ASM",
         Some("sdk_version") => "The installed @cursor/sdk package is not supported by ASM",
         Some("tool_boundary") => "Cursor SDK could not confirm the ASM tool boundary",
+        Some("checkpoint") => "Cursor SDK checkpoint is missing, invalid, or no longer current",
         Some("usage_limit") => "Cursor SDK usage limit reached",
         _ => "Cursor SDK request failed",
     }

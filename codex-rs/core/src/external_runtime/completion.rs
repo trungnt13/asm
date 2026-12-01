@@ -1,11 +1,13 @@
 use super::ConfirmedInterrupt;
 use super::ExternalSession;
+use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor::reported_usage;
 use super::events;
 use crate::session::TokenUsageContext;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use anyhow::Context;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
@@ -115,7 +117,15 @@ pub(super) async fn complete_response(
     if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::CursorMailbox>() {
         mailbox.confirm(&result, &mut runtime.checkpoint)?;
     }
-    save_reconciled_checkpoint(runtime, generation, !interrupted && failure.is_none())?;
+    let successful = !interrupted && failure.is_none();
+    if cursor && successful && matches!(runtime.linkage, Linkage::Saved) {
+        let checkpoint = result["checkpoint"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .context("Cursor SDK did not confirm the saved conversation checkpoint")?;
+        runtime.checkpoint.cursor_checkpoint = Some(checkpoint.to_owned());
+    }
+    save_reconciled_checkpoint(runtime, generation, successful)?;
     if interrupted {
         if let Err(error) = budget_result {
             tracing::warn!(%error, "Native interrupted-turn accounting failed");
