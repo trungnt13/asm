@@ -955,7 +955,23 @@ fn register_code_mode_executors(
     let mut included_deferred_mcp_output_schema = false;
     let deferred_tools_guidance_enabled = model_info.supports_search_tool;
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
-        code_mode_tool_names.insert(name, tool.runtime.tool_name());
+        let tool_name = tool.runtime.tool_name();
+        // The function wrapper is for direct provider calls, not the nested catalog.
+        let spec = match spec.as_ref() {
+            ToolSpec::Function(function)
+                if tool.is_trusted
+                    && tool_name.is_default_namespace()
+                    && tool_name.name == TOOL_SEARCH_TOOL_NAME =>
+            {
+                Arc::new(ToolSpec::ToolSearch {
+                    execution: "client".to_string(),
+                    description: function.description.clone(),
+                    parameters: function.parameters.clone(),
+                })
+            }
+            _ => spec,
+        };
+        code_mode_tool_names.insert(name, tool_name);
         let exposure = tool.exposure;
         let cached_runtime = tool.cached_runtime().cloned();
 
