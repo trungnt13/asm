@@ -243,7 +243,7 @@ pub(super) async fn run_main_inner(
         && startup_preflight::should_delay_startup_composer_for_first_login(
             &codex_home,
             codex_config::loader::system_config_toml_file(),
-            || codex_config::loader::has_local_managed_configuration(&codex_home),
+            codex_config::loader::has_local_managed_configuration,
             |name| std::env::var_os(name),
         )
     {

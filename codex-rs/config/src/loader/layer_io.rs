@@ -15,11 +15,7 @@ use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathUri;
 use std::io;
 use std::path::Path;
-use std::path::PathBuf;
 use toml::Value as TomlValue;
-
-#[cfg(unix)]
-const CODEX_MANAGED_CONFIG_SYSTEM_PATH: &str = "/etc/codex/managed_config.toml";
 
 #[derive(Debug, Clone)]
 pub(super) struct MangedConfigFromFile {
@@ -35,7 +31,7 @@ pub(super) struct ManagedConfigFromMdm {
 
 #[derive(Debug, Clone)]
 pub(super) struct LoadedConfigLayers {
-    /// If present, data read from a file such as `/etc/codex/managed_config.toml`.
+    /// If present, data read from an explicit legacy-config override.
     pub managed_config: Option<MangedConfigFromFile>,
     /// If present, data read from managed preferences (macOS only).
     pub managed_config_from_mdm: Option<ManagedConfigFromMdm>,
@@ -62,19 +58,13 @@ pub(super) async fn load_config_layers_internal(
         ..
     } = overrides;
 
-    #[cfg(windows)]
-    let ignore_default_managed_config = managed_config_path.is_none();
-    #[cfg(not(windows))]
-    let ignore_default_managed_config = false;
-
-    let managed_config_path = match managed_config_path {
-        Some(path) => AbsolutePathBuf::from_absolute_path(path)?,
-        None => AbsolutePathBuf::from_absolute_path(managed_config_default_path(codex_home))?,
-    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = codex_home;
 
     #[cfg(windows)]
-    let startup_warnings = if ignore_default_managed_config {
-        let path_uri = PathUri::from_abs_path(&managed_config_path);
+    let startup_warnings = if managed_config_path.is_none() {
+        let path = AbsolutePathBuf::from_absolute_path(codex_home.join("managed_config.toml"))?;
+        let path_uri = PathUri::from_abs_path(&path);
         match fs
             .get_metadata(
                 &path_uri,
@@ -85,13 +75,13 @@ pub(super) async fn load_config_layers_internal(
         {
             Ok(_) => vec![format!(
                 "Ignoring deprecated managed config file at {}; CODEX_HOME/managed_config.toml is no longer supported on Windows. Use %ProgramData%\\OpenAI\\Codex\\requirements.toml for enforced settings or config.toml for defaults.",
-                managed_config_path.as_path().display()
+                path.as_path().display()
             )],
             Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(err) => {
                 tracing::debug!(
                     error = %err,
-                    path = %managed_config_path.as_path().display(),
+                    path = %path.as_path().display(),
                     "Failed to check deprecated managed config file"
                 );
                 Vec::new()
@@ -103,20 +93,16 @@ pub(super) async fn load_config_layers_internal(
     #[cfg(not(windows))]
     let startup_warnings = Vec::new();
 
-    let managed_config = if ignore_default_managed_config {
-        None
+    let managed_config = if let Some(path) = managed_config_path {
+        let path = AbsolutePathBuf::from_absolute_path(path)?;
+        read_config_from_path(fs, &path, /*log_missing_as_info*/ false, strict_config)
+            .await?
+            .map(|loaded| MangedConfigFromFile {
+                managed_config: loaded,
+                file: path,
+            })
     } else {
-        read_config_from_path(
-            fs,
-            &managed_config_path,
-            /*log_missing_as_info*/ false,
-            strict_config,
-        )
-        .await?
-        .map(|loaded| MangedConfigFromFile {
-            managed_config: loaded,
-            file: managed_config_path,
-        })
+        None
     };
 
     #[cfg(target_os = "macos")]
@@ -215,20 +201,4 @@ fn validate_config_toml_strictly(
     }
 
     Ok(())
-}
-
-/// Return the legacy managed config path.
-///
-/// On Windows, the default path is only checked so callers can warn that it is ignored.
-pub(super) fn managed_config_default_path(codex_home: &Path) -> PathBuf {
-    #[cfg(unix)]
-    {
-        let _ = codex_home;
-        PathBuf::from(CODEX_MANAGED_CONFIG_SYSTEM_PATH)
-    }
-
-    #[cfg(not(unix))]
-    {
-        codex_home.join("managed_config.toml")
-    }
 }

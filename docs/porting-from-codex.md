@@ -71,7 +71,7 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 ### Shared config compatibility
 
-- ASM does not read a Unix system `requirements.toml` file. Keep personal `config.toml` and the other managed policy sources unchanged.
+- ASM does not read the Unix system `requirements.toml` or `managed_config.toml` files. Keep personal `config.toml`, macOS managed preferences, cloud policy, and Windows system requirements unchanged.
 - Put ASM-only keys at the top level in `config.toml`, not in upstream tables. For stock strict mode or warning-free startup, use an ASM-only profile.
 - Test in separate private `CODEX_HOME` directories. Verify that ASM applies the key. Verify that stock `config/read` returns a non-default setting from the file. Startup alone is not a pass.
 

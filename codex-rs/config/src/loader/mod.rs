@@ -123,12 +123,8 @@ const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
 ///
 /// - system    `%ProgramData%\OpenAI\Codex\requirements.toml` (Windows only)
 /// - cloud:    enterprise-managed cloud config bundle requirements
-/// - legacy:   `/etc/codex/managed_config.toml` (Unix) reinterpreted as
-///   requirements.toml
+/// - legacy:   macOS managed defaults reinterpreted as requirements
 /// - admin:    managed preferences (*)
-///
-/// For backwards compatibility, Unix continues to load
-/// `/etc/codex/managed_config.toml` and map it to `requirements.toml`.
 ///
 /// Configuration is built up from multiple layers in the following order:
 ///
@@ -791,13 +787,12 @@ async fn load_system_requirements_toml(
 ///
 /// Filesystem or managed-preference errors are returned so callers can conservatively avoid
 /// assuming that administrator-controlled configuration is absent.
-pub fn has_local_managed_configuration(codex_home: &Path) -> io::Result<bool> {
+pub fn has_local_managed_configuration() -> io::Result<bool> {
     #[cfg(windows)]
     let system_requirements_file = Some(windows_system_requirements_toml_file()?);
     #[cfg(not(windows))]
     let system_requirements_file = None;
     has_local_managed_configuration_with_system_requirements_path(
-        codex_home,
         system_requirements_file
             .as_ref()
             .map(AbsolutePathBuf::as_path),
@@ -805,17 +800,8 @@ pub fn has_local_managed_configuration(codex_home: &Path) -> io::Result<bool> {
 }
 
 fn has_local_managed_configuration_with_system_requirements_path(
-    codex_home: &Path,
     system_requirements_path: Option<&Path>,
 ) -> io::Result<bool> {
-    #[cfg(windows)]
-    let _ = codex_home;
-
-    #[cfg(not(windows))]
-    if layer_io::managed_config_default_path(codex_home).try_exists()? {
-        return Ok(true);
-    }
-
     if let Some(path) = system_requirements_path
         && path.try_exists()?
     {
@@ -2114,8 +2100,7 @@ async fn load_root_checkout_project_config(
         },
     )
 }
-/// The legacy mechanism for specifying admin-enforced configuration is to read
-/// from a file like `/etc/codex/managed_config.toml` that has the same
+/// Legacy managed configuration has the same
 /// structure as `config.toml` where fields like `approval_policy` can specify
 /// exactly one value rather than a list of allowed values.
 ///
