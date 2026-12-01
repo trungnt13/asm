@@ -201,7 +201,7 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 300000
+      "context_window": 372000
     },
     {
       "slug": "cursor-agent/claude-sonnet-5-5",
@@ -254,7 +254,7 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 300000
+      "context_window": 372000
     },
     {
       "slug": "cursor-agent/claude-haiku-5-5",
@@ -342,7 +342,6 @@
     },
     {
       "slug": "cursor-agent/gemini-4-neon",
-      "alias": "cursor/gemini-4-neon",
       "tool_mode": "code_mode_only",
       "display_name": "Gemini 4 Neon · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -388,11 +387,10 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 1000000
+      "context_window": 372000
     },
     {
       "slug": "cursor-agent/gemini-4-carbon",
-      "alias": "cursor/gemini-4-carbon",
       "tool_mode": "code_mode_only",
       "display_name": "Gemini 4 Carbon · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -434,7 +432,7 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 1000000
+      "context_window": 372000
     },
     {
       "slug": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
