@@ -348,6 +348,102 @@
       "node_repl_disabled": true
     },
     {
+      "slug": "cursor-agent/gemini-4-neon",
+      "alias": "cursor/gemini-4-neon",
+      "tool_mode": "code_mode_only",
+      "display_name": "Gemini 4 Neon · Cursor",
+      "description": "Runs through the Cursor SDK with ASM tools and permissions.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 107,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true,
+      "context_window": 1000000
+    },
+    {
+      "slug": "cursor-agent/gemini-4-carbon",
+      "alias": "cursor/gemini-4-carbon",
+      "tool_mode": "code_mode_only",
+      "display_name": "Gemini 4 Carbon · Cursor",
+      "description": "Runs through the Cursor SDK with ASM tools and permissions.",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 108,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true,
+      "context_window": 1000000
+    },
+    {
       "slug": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
       "alias": "fireworks/deepseek-v4.1-flash",
       "display_name": "DS V4.1 Flash · Fireworks",
