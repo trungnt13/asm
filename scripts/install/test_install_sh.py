@@ -80,27 +80,43 @@ def write_release(
         )
     )
     (source / "codex-package.json").write_text(json.dumps(package_metadata))
-    asset = f"codex-{TARGET}.tar.gz"
+    asset = f"asm-package-{TARGET}.tar.gz"
     archive = root / f"{version}-{asset}"
     with tarfile.open(archive, "w:gz") as tar:
         for path in sorted(source.rglob("*")):
             tar.add(path, arcname=str(path.relative_to(source)), recursive=False)
-    archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    installer_digest = hashlib.sha256(INSTALL_SCRIPT.read_bytes()).hexdigest()
+    payload_digests = {
+        f"{stem}-{TARGET}.tar.gz": "1" * 64
+        for stem in (
+            "asm",
+            "asm-app-server",
+            "asm-app-server-package",
+            "asm-code-mode-host",
+            "asm-exec-server",
+        )
+    }
+    payload_digests[asset] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    payload_digests["install.sh"] = hashlib.sha256(
+        INSTALL_SCRIPT.read_bytes()
+    ).hexdigest()
     manifest_name = f"SHA256SUMS-{TARGET}"
     manifest = root / f"{version}-{manifest_name}"
-    contents = f"{'0' * 64 if bad_checksum else archive_digest}  {asset}\n"
-    contents += f"{installer_digest}  install.sh\n"
-    manifest.write_text(contents)
+    manifest.write_text(
+        "".join(
+            f"{'0' * 64 if bad_checksum and name == asset else digest}  {name}\n"
+            for name, digest in sorted(payload_digests.items())
+        )
+    )
     manifest_digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
     assets = [
-        {"name": asset, "digest": f"sha256:{archive_digest}"},
+        *(
+            {"name": name, "digest": f"sha256:{digest}"}
+            for name, digest in payload_digests.items()
+        ),
         {
             "name": manifest_name,
             "digest": "invalid" if invalid_digest else f"sha256:{manifest_digest}",
         },
-        {"name": "install.sh", "digest": f"sha256:{installer_digest}"},
-        {"name": "SHA256SUMS", "digest": f"sha256:{manifest_digest}"},
     ]
     metadata = root / f"{version}-metadata.json"
     for asset_info in assets:
@@ -123,8 +139,8 @@ done
 printf '%s\\n' "$url" >> "$TEST_REQUEST_LOG"
 case "$url" in
   https://api.github.com/repos/trungnt13/asm/releases/*) source="$TEST_METADATA" ;;
-  https://github.com/trungnt13/asm/releases/download/*/SHA256SUMS*) source="$TEST_MANIFEST" ;;
-  https://github.com/trungnt13/asm/releases/download/*/codex-*.tar.gz) source="$TEST_ARCHIVE" ;;
+  https://github.com/trungnt13/asm/releases/download/*/SHA256SUMS-x86_64-unknown-linux-musl) source="$TEST_MANIFEST" ;;
+  https://github.com/trungnt13/asm/releases/download/*/asm-package-x86_64-unknown-linux-musl.tar.gz) source="$TEST_ARCHIVE" ;;
   *) exit 99 ;;
 esac
 [ -n "$source" ] || exit 22

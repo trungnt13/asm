@@ -9,13 +9,19 @@ case "${TARGET:?artifact target is required}" in
 esac
 repo="$GITHUB_REPOSITORY"
 sha="$(git rev-parse HEAD)"
-asset_name="codex-${TARGET}"
+artifact_name="asm-dist-${TARGET}"
 
-reuse_archive_if_available() {
-  local id=$1 artifacts
+reuse_target_if_available() {
+  local id=$1 artifacts available
   artifacts=$(gh api "repos/$repo/actions/runs/$id/artifacts?per_page=100")
-  if jq -e --arg name "$asset_name" 'any(.artifacts[]; .expired == false and .name == $name)' <<<"$artifacts" >/dev/null; then
-    echo "Reusing archive from run $id"
+  available=$(jq -r --arg name "$artifact_name" '
+    if (.artifacts | type) != "array" then error("Invalid artifacts response") else .artifacts end
+    | map(select(.name == $name and .expired != true))
+    | if length == 0 then false
+      elif length == 1 and .[0].expired == false and (.[0].size_in_bytes | type == "number" and . > 0) then true
+      else error("Invalid or duplicate target artifacts") end' <<<"$artifacts")
+  if [[ "$available" == true ]]; then
+    echo "Reusing target archives from run $id"
     echo 'reuse=true' >> "$GITHUB_OUTPUT"
     echo "run_id=$id" >> "$GITHUB_OUTPUT"
     exit 0
@@ -23,7 +29,7 @@ reuse_archive_if_available() {
 }
 
 if [[ -n "${CANDIDATE_REF:-}" ]]; then
-  [[ "$CANDIDATE_REF" =~ ^refs/heads/agent/release-([0-9]+)$ ]] || { echo 'Invalid candidate ref' >&2; exit 1; }
+  [[ "$CANDIDATE_REF" =~ ^refs/heads/agent/release-([1-9][0-9]*)$ ]] || { echo 'Invalid candidate ref' >&2; exit 1; }
   candidate_run="${BASH_REMATCH[1]}"
   base=$(git rev-parse HEAD^)
   # Dispatch inputs are immutable on reruns, including which candidate is resumed.
@@ -32,8 +38,8 @@ if [[ -n "${CANDIDATE_REF:-}" ]]; then
     expected_base="$base"
     if [[ "$id" == "$GITHUB_RUN_ID" ]]; then expected_base="$GITHUB_SHA"; fi
     run=$(gh api "repos/$repo/actions/runs/$id")
-    jq -e --arg base "$expected_base" --arg repo "$repo" '.head_sha == $base and .event == "workflow_dispatch" and .path == ".github/workflows/fork-rust-release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo' <<<"$run" >/dev/null
-    reuse_archive_if_available "$id"
+    jq -e --arg base "$expected_base" --arg repo "$repo" '.head_sha == $base and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/fork-rust-release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo' <<<"$run" >/dev/null
+    reuse_target_if_available "$id"
     if [[ "$GITHUB_RUN_ID" == "$candidate_run" ]]; then break; fi
   done
   # GITHUB_TOKEN pushes do not start postmerge CI for the candidate branch.
@@ -43,15 +49,15 @@ fi
 if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
   run=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID")
   jq -e --arg sha "$sha" --arg tag "${GITHUB_REF#refs/tags/}" --arg repo "$repo" '.head_sha == $sha and .head_branch == $tag and (.event == "push" or .event == "workflow_dispatch") and .path == ".github/workflows/fork-rust-release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo' <<<"$run" >/dev/null
-  reuse_archive_if_available "$GITHUB_RUN_ID"
+  reuse_target_if_available "$GITHUB_RUN_ID"
 fi
 absent_deadline=$((SECONDS + 300))
 wait_seconds=11100
 if [[ "$TARGET" == aarch64-apple-darwin ]]; then wait_seconds=9000; fi
 deadline=$((SECONDS + wait_seconds))
 while :; do
-  runs=$(gh api -X GET "repos/$repo/actions/workflows/postmerge-ci.yml/runs" -f head_sha="$sha" -f event=push -f per_page=100)
-  runs_for_commit=$(jq -c --arg sha "$sha" --arg repo "$repo" '[.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .head_branch == "main" and .repository.full_name == $repo and .head_repository.full_name == $repo)] | sort_by(.created_at) | reverse' <<<"$runs")
+  runs=$(gh api -X GET "repos/$repo/actions/workflows/postmerge-ci.yml/runs" -f head_sha="$sha" -f event=workflow_dispatch -f per_page=100)
+  runs_for_commit=$(jq -c --arg sha "$sha" --arg repo "$repo" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .head_branch == "main" and .repository.full_name == $repo and .head_repository.full_name == $repo)] | sort_by(.created_at) | reverse' <<<"$runs")
   active=""
   while IFS= read -r run; do
     [[ -n "$run" ]] || continue
@@ -64,7 +70,7 @@ while :; do
       continue
     fi
     jq -e 'any(.[]; .status == "completed" and .conclusion == "success")' <<<"$target_jobs" >/dev/null || continue
-    reuse_archive_if_available "$id"
+    reuse_target_if_available "$id"
   done < <(jq -c '.[]' <<<"$runs_for_commit")
 
   if [[ -z "$active" ]]; then

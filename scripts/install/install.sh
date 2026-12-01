@@ -345,7 +345,7 @@ release_asset_digest() {
 select_release_assets() {
   asset_target="$vendor_target"
   if [ "$os" = linux ]; then
-    if ! release_asset_exists "codex-$vendor_target.tar.gz" uploaded ||
+    if ! release_asset_exists "asm-package-$vendor_target.tar.gz" uploaded ||
       ! release_asset_exists "SHA256SUMS-$vendor_target" uploaded; then
       echo "ASM release $resolved_version does not provide a ready Linux x86_64 musl package (archive and target checksum manifest required). This installer only supports musl on Linux." >&2
       return 1
@@ -355,18 +355,26 @@ select_release_assets() {
     fi
   fi
 
-  package_asset="codex-$asset_target.tar.gz"
+  package_asset="asm-package-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
-  if [ "$os" = darwin ] && ! release_asset_exists "$checksum_asset"; then
-    checksum_asset="SHA256SUMS"
-  fi
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
     echo "Missing ASM release archive ($package_asset) or $checksum_asset for $resolved_version." >&2
     return 1
   fi
-  asset="$package_asset"
-  download_url="$(release_url_for_asset "$asset" "$resolved_version")"
+  download_url="$(release_url_for_asset "$package_asset" "$resolved_version")"
   checksum_url="$(release_url_for_asset "$checksum_asset" "$resolved_version")"
+}
+
+validate_checksum_manifest() {
+  LC_ALL=C awk -v target="$2" '
+    BEGIN {
+      count = split("asm asm-package asm-app-server asm-app-server-package asm-code-mode-host asm-exec-server", stems)
+      for (i = 1; i <= count; i++) required[stems[i] "-" target ".tar.gz"] = 1
+      required["install.sh"] = 1
+    }
+    NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || !($2 in required) || seen[$2]++ { invalid = 1 }
+    END { exit invalid || NR != count + 1 }
+  ' "$1"
 }
 
 package_archive_digest() {
@@ -661,19 +669,7 @@ version_from_binary() {
 }
 
 current_installed_version() {
-  version="$(version_from_binary "$CURRENT_LINK/bin/codex" || true)"
-  if [ -n "$version" ]; then
-    printf '%s\n' "$version"
-    return 0
-  fi
-
-  version="$(version_from_binary "$CURRENT_LINK/codex" || true)"
-  if [ -n "$version" ]; then
-    printf '%s\n' "$version"
-    return 0
-  fi
-
-  return 0
+  version_from_binary "$CURRENT_LINK/bin/codex" || true
 }
 
 resolve_existing_codex() {
@@ -862,8 +858,7 @@ validate_package_manifest() {
       }
       skip_space()
       if (invalid || rest != "" || !seen["layoutVersion"]) exit 1
-      for (key in expected) if (key != "execServer" && !seen[key]) exit 1
-      if (seen["execServer"]) print expected["execServer"]
+      for (key in expected) if (!seen[key]) exit 1
     }
   ' "$manifest_path"
 }
@@ -877,7 +872,7 @@ package_files_are_complete() {
     [ -d "$package_dir/$directory" ] &&
       [ ! -L "$package_dir/$directory" ] || return 1
   done
-  executable_paths="bin/codex bin/codex-code-mode-host codex-path/rg"
+  executable_paths="bin/codex bin/codex-code-mode-host bin/codex-exec-server codex-path/rg"
   if [ "$os" = linux ]; then
     executable_paths="$executable_paths codex-resources/bwrap $voice_root/bin/codex-voice-host"
     for directory in $voice_dirs; do
@@ -900,15 +895,7 @@ package_files_are_complete() {
       [ ! -L "$package_dir/$executable" ] &&
       [ -x "$package_dir/$executable" ] || return 1
   done
-  exec_server_path=$(validate_package_manifest "$package_dir/codex-package.json" "$expected_version" "$expected_target") || return 1
-  if [ -n "$exec_server_path" ]; then
-    [ -f "$package_dir/$exec_server_path" ] &&
-      [ ! -L "$package_dir/$exec_server_path" ] &&
-      [ -x "$package_dir/$exec_server_path" ] || return 1
-  elif [ "$os" = linux ] ||
-    [ -e "$package_dir/bin/codex-exec-server" ] || [ -L "$package_dir/bin/codex-exec-server" ]; then
-    return 1
-  fi
+  validate_package_manifest "$package_dir/codex-package.json" "$expected_version" "$expected_target" || return 1
   [ "$(version_from_binary "$package_dir/bin/codex")" = "$expected_version" ]
 }
 
@@ -924,7 +911,6 @@ install_fork_release() {
   if ! LC_ALL=C awk -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
     function member_type(name) {
       if (name in required) return required[name]
-      if (name in optional) return optional[name]
       if (os == "linux" && name ~ /^codex-resources\/voice\/lib\/(gstreamer-1\.0\/)?[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$/) return "-"
       return ""
     }
@@ -935,16 +921,14 @@ install_fork_release() {
       required["codex-package.json"] = "-"
       required["bin/codex"] = "-"
       required["bin/codex-code-mode-host"] = "-"
+      required["bin/codex-exec-server"] = "-"
       required["codex-path/rg"] = "-"
       if (os == "linux") {
         required["codex-resources/bwrap"] = "-"
-        required["bin/codex-exec-server"] = "-"
         count = split(voice_dirs, dirs)
         for (i = 1; i <= count; i++) required[dirs[i] "/"] = "d"
         count = split(voice_files, files)
         for (i = 1; i <= count; i++) required[voice "/" files[i]] = "-"
-      } else {
-        optional["bin/codex-exec-server"] = "-"
       }
     }
     NR == FNR {
@@ -962,7 +946,7 @@ install_fork_release() {
       exit invalid
     }
   ' "$tmp_dir/archive-members" "$tmp_dir/archive-types"; then
-    echo "ASM archive must contain a complete canonical package with regular files only. Reinstall a newer ASM release; old two-binary releases require their original installer." >&2
+    echo "ASM archive must contain a complete canonical package with regular files only." >&2
     return 1
   fi
   mkdir -p "$RELEASES_DIR"
@@ -974,7 +958,6 @@ install_fork_release() {
     rm -rf "$stage_release"
     return 1
   fi
-  ln -s "bin/codex" "$stage_release/codex"
   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
     rm -rf "$release_dir"
   fi
@@ -1098,30 +1081,24 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
     warn "Found incomplete existing release at $release_dir; reinstalling."
   fi
 
-  archive_path="$tmp_dir/$asset"
+  archive_path="$tmp_dir/$package_asset"
   checksum_path="$tmp_dir/$checksum_asset"
 
   step "Downloading complete ASM package"
   checksum_digest="$(release_asset_digest "$checksum_asset")"
   download_file "$checksum_url" "$checksum_path"
   verify_archive_digest "$checksum_path" "$checksum_digest"
-  if [ "$checksum_asset" != SHA256SUMS ]; then
-    if ! awk -v archive="$asset" '
-      NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ ||
-        ($2 != archive && $2 != "install.sh") || seen[$2]++ { invalid = 1 }
-      END { exit invalid || NR != 2 || !seen[archive] || !seen["install.sh"] }
-    ' "$checksum_path"; then
-      echo "Invalid platform checksum manifest: $checksum_asset." >&2
-      exit 1
-    fi
-    installer_digest="$(package_archive_digest install.sh "$checksum_path")"
-    [ "$installer_digest" = "$(release_asset_digest install.sh)" ] || {
-      echo "ASM installer metadata and platform checksum manifest disagree." >&2
-      exit 1
-    }
+  if ! validate_checksum_manifest "$checksum_path" "$asset_target"; then
+    echo "Invalid platform checksum manifest: $checksum_asset." >&2
+    exit 1
   fi
-  expected_digest="$(package_archive_digest "$asset" "$checksum_path")"
-  release_digest="$(release_asset_digest "$asset")"
+  installer_digest="$(package_archive_digest install.sh "$checksum_path")"
+  [ "$installer_digest" = "$(release_asset_digest install.sh)" ] || {
+    echo "ASM installer metadata and platform checksum manifest disagree." >&2
+    exit 1
+  }
+  expected_digest="$(package_archive_digest "$package_asset" "$checksum_path")"
+  release_digest="$(release_asset_digest "$package_asset")"
   [ "$expected_digest" = "$release_digest" ] || {
     echo "ASM release metadata and SHA256SUMS disagree." >&2
     exit 1
