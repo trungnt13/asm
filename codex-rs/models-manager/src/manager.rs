@@ -267,9 +267,6 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
         http_client_factory: HttpClientFactory,
     ) -> ModelsManagerFuture<'_, Vec<CatalogModel>>;
 
-    /// Check exact membership without refreshing the catalog.
-    fn catalog_contains_model<'a>(&'a self, model: &'a str) -> ModelsManagerFuture<'a, bool>;
-
     /// Best-effort refresh when the in-memory catalog belongs to different credentials.
     /// Static catalogs need no refresh. Failures follow the catalog's fallback policy.
     fn refresh_after_auth_change(
@@ -720,19 +717,6 @@ impl ModelsManager for OpenAiModelsManager {
                 }
             }
             catalog
-        })
-    }
-
-    fn catalog_contains_model<'a>(&'a self, model: &'a str) -> ModelsManagerFuture<'a, bool> {
-        Box::pin(async move {
-            let state = self.remote_models.read().await;
-            self.select_catalog(&state.entry)
-                .into_models()
-                .iter()
-                .any(|entry| entry.slug == model)
-                || (matches!(self.catalog_source, CatalogSource::Default)
-                    && self.load_external_models_json.load(Ordering::SeqCst)
-                    && crate::external_models::bundled_model(model).is_some())
         })
     }
 
@@ -1320,21 +1304,6 @@ impl ModelsManager for StaticModelsManager {
                 })
                 .collect()
         })
-    }
-
-    fn catalog_contains_model<'a>(&'a self, model: &'a str) -> ModelsManagerFuture<'a, bool> {
-        let contains = match &self.source {
-            StaticCatalogSource::Supplied { models, .. } => {
-                models.iter().any(|entry| entry.slug == model)
-                    || (self.supplements_bundled_models()
-                        && crate::external_models::bundled_model(model).is_some())
-            }
-            StaticCatalogSource::BoundProvider { provider, routes } => {
-                crate::external_models::bundled_model(model).is_some()
-                    && bundled_model_is_bound(model, provider, routes)
-            }
-        };
-        Box::pin(std::future::ready(contains))
     }
 
     #[tracing::instrument(skip_all, fields(model = model))]

@@ -1237,7 +1237,7 @@ impl ThreadManager {
                 &originator,
                 source.is_non_root_agent(),
             )
-            .await?;
+            .await;
         let (_, info) = Session::resolve_startup_model(
             manager.as_ref(),
             &config,
@@ -1998,27 +1998,24 @@ impl ThreadManager {
                 .and_then(|meta| meta.model_provider.as_deref())
         });
         options.config.apply_external_model_provider()?;
-        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back() {
-            let catalog = &options.config.external_models;
-            let source_alias = catalog.canonical_model(source_model);
-            let inherits_model = options
+        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back()
+            && options
                 .config
                 .model
                 .as_deref()
-                .is_none_or(|target| target == source_model || Some(target) == source_alias);
-            if inherits_model
-                && (source_alias.is_some()
-                    || source_provider.is_some_and(|saved| {
-                        catalog
-                            .provider_for_model(source_model)
-                            .is_some_and(|provider| provider != saved)
-                    }))
-            {
-                return Err(CodexErr::InvalidRequest(
-                    "The saved model route has changed; choose a different model or start a fresh thread"
-                        .to_string(),
-                ));
-            }
+                .is_none_or(|target| target == source_model)
+            && source_provider.is_some_and(|saved| {
+                options
+                    .config
+                    .external_models
+                    .provider_for_model(source_model)
+                    .is_some_and(|provider| provider != saved)
+            })
+        {
+            return Err(CodexErr::InvalidRequest(
+                "The saved model route has changed; choose a different model or start a fresh thread"
+                    .to_string(),
+            ));
         }
         let native_source = crate::session::history_native_model(&history);
         let native_target = options
@@ -2222,7 +2219,7 @@ impl ThreadManagerState {
         &self,
         config: &Config,
         parent: &Session,
-    ) -> CodexResult<SharedModelsManager> {
+    ) -> SharedModelsManager {
         let provider_auth = self.thread_provider_auth(
             config,
             &parent.services.auth_manager,
@@ -2237,37 +2234,35 @@ impl ThreadManagerState {
         .await
     }
 
+    pub(crate) async fn subagent_base_models_manager(
+        &self,
+        config: &Config,
+        base_provider: &ModelProviderInfo,
+        session: &Session,
+    ) -> SharedModelsManager {
+        let provider_auth = self.thread_provider_auth(
+            config,
+            &session.services.auth_manager,
+            &session.services.runtime_auth,
+        );
+        let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
+        self.model_catalog.for_thread(
+            config,
+            base_provider,
+            provider_auth,
+            same_owner,
+            &session.originator().await,
+        )
+    }
+
     async fn models_for_thread(
         &self,
         config: &Config,
         provider_auth: &ProviderAuthContext,
         originator: &str,
         initialize: bool,
-    ) -> CodexResult<SharedModelsManager> {
+    ) -> SharedModelsManager {
         let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
-        if let Some(provider) = &config.pre_route_model_provider
-            && let Some(alias) = config
-                .model
-                .as_deref()
-                .and_then(|model| config.external_models.model_alias(model))
-        {
-            // Routing may have changed providers before the selector met its original catalog.
-            let source = self.model_catalog.for_thread(
-                config,
-                provider,
-                provider_auth.clone(),
-                same_owner,
-                originator,
-            );
-            source
-                .ensure_initialized(config.http_client_factory_for_provider(provider))
-                .await;
-            if source.catalog_contains_model(alias).await {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-                )));
-            }
-        }
         let manager = self.model_catalog.for_thread(
             config,
             &config.model_provider,
@@ -2287,7 +2282,7 @@ impl ThreadManagerState {
                 .ensure_initialized(config.http_client_factory())
                 .await;
         }
-        Ok(manager)
+        manager
     }
 
     fn thread_provider_auth(
@@ -2908,14 +2903,7 @@ impl ThreadManagerState {
         let native_runtime = config
             .model
             .as_deref()
-            .and_then(|model| {
-                NativeRuntime::for_model(
-                    config
-                        .external_models
-                        .canonical_model(model)
-                        .unwrap_or(model),
-                )
-            })
+            .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         if native_runtime == Some(NativeRuntime::CursorAgent)
             && (side || config.ephemeral && matches!(initial_history, InitialHistory::Forked(_)))
@@ -3397,7 +3385,7 @@ impl ThreadManagerState {
                     ));
                 }
                 if let Some(inference) = inherited_guardian {
-                    Ok(Arc::clone(&inference.0.models_manager))
+                    Arc::clone(&inference.0.models_manager)
                 } else {
                     self.models_for_thread(
                         &config,
@@ -3407,7 +3395,7 @@ impl ThreadManagerState {
                     )
                     .await
                 }
-            } => manager,
+            } => Ok(manager),
         };
         let models_manager = match models_manager {
             Ok(manager) => manager,

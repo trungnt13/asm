@@ -2006,9 +2006,6 @@
       "additionalProperties": false,
       "description": "Routes a canonical model ID without changing its catalog metadata.",
       "properties": {
-        "alias": {
-          "type": "string"
-        },
         "model_provider": {
           "type": "string"
         }

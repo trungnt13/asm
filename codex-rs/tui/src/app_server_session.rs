@@ -1683,9 +1683,7 @@ impl AppServerSession {
                 ..
             } => {
                 let model_is_bound = config.model.as_deref().is_some_and(|model| {
-                    let routes = &config.external_models;
-                    let model = routes.canonical_model(model).unwrap_or(model);
-                    routes.provider_for_model(model).is_some()
+                    config.external_models.provider_for_model(model).is_some()
                 });
                 if model_is_bound {
                     None

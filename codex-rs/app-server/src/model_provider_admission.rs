@@ -6,14 +6,6 @@ pub(crate) fn validate_saved_model_provider(
     model: &str,
     provider: &str,
 ) -> io::Result<()> {
-    if let Some(canonical) = external_models.canonical_model(model) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "Saved model `{model}` is now an alias for `{canonical}`. Restore its model ID or start a new thread."
-            ),
-        ));
-    }
     if let Some(bound_provider) = external_models.provider_for_model(model)
         && bound_provider != provider
     {

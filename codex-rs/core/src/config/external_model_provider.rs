@@ -6,12 +6,89 @@ use codex_model_provider_info::WireApi;
 use codex_model_provider_info::catalog_model_provider_defaults;
 use std::io;
 
+/// Resolved execution target for a subagent model selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentModelRoute<'a> {
+    /// Native runtime (`claude-code/...`, `cursor-agent/...`); owns its own execution.
+    NativeRuntime,
+    /// HTTP model routed to a concrete configured provider ID.
+    Provider(&'a str),
+    /// Unbound model routed from a catalog-bound provider to the configured default.
+    BaseProvider(&'a str),
+}
+
 impl Config {
+    /// Keep the configured default when a request only overrides the active provider.
+    pub fn set_subagent_base_model_provider_id(&mut self, provider_id: String) {
+        self.base_model_provider_id = provider_id;
+    }
+
     /// OpenAI keeps a global catalog even when a model binds to it.
     pub fn has_bound_model_catalog(&self, provider: &str) -> bool {
         provider != OPENAI_PROVIDER_ID
             && (catalog_model_provider_defaults().contains_key(provider)
                 || self.external_models.provider_has_model_bindings(provider))
+    }
+
+    pub(crate) fn subagent_base_provider(&self) -> Option<(&str, &ModelProviderInfo)> {
+        if !self.has_bound_model_catalog(&self.model_provider_id) {
+            return None;
+        }
+        let base_id = self
+            .config_layer_stack
+            .required_model_provider()
+            .unwrap_or(&self.base_model_provider_id);
+        if self.has_bound_model_catalog(base_id) {
+            return None;
+        }
+        let provider = self.resolve_catalog_model_provider(base_id).ok()?;
+        (!provider.is_removed_cloud_provider()).then_some((base_id, provider))
+    }
+
+    /// Resolves how a subagent model reaches an execution target from this parent config.
+    pub(crate) fn resolve_subagent_model_route(
+        &self,
+        model: &str,
+    ) -> io::Result<SubagentModelRoute<'_>> {
+        if crate::external_runtime::is_native_model(model) {
+            return Ok(SubagentModelRoute::NativeRuntime);
+        }
+        if let Some(provider_id) = self.external_models.provider_for_model(model) {
+            let provider = self.resolve_catalog_model_provider(provider_id)?;
+            if provider.is_removed_cloud_provider() {
+                return Err(io::Error::other(format!(
+                    "Model provider `{provider_id}` is no longer supported. Configure a different model provider."
+                )));
+            }
+            return Ok(SubagentModelRoute::Provider(provider_id));
+        }
+        if !self.has_bound_model_catalog(&self.model_provider_id) {
+            if self
+                .config_layer_stack
+                .required_model_provider()
+                .is_some_and(|required| required != self.model_provider_id)
+            {
+                return Err(io::Error::other(
+                    "Selected model conflicts with the required model provider",
+                ));
+            }
+            if self.model_provider.is_removed_cloud_provider() {
+                return Err(io::Error::other(format!(
+                    "Model provider `{}` is no longer supported. Configure a different model provider.",
+                    self.model_provider_id
+                )));
+            }
+            return Ok(SubagentModelRoute::Provider(
+                self.model_provider_id.as_str(),
+            ));
+        }
+        if let Some((base_id, _)) = self.subagent_base_provider() {
+            return Ok(SubagentModelRoute::BaseProvider(base_id));
+        }
+        Err(io::Error::other(format!(
+            "Model `{model}` has no binding to provider `{}`; subagents using this catalog-bound provider require a bound model or native runtime. Use a separately configured provider ID for unbound models.",
+            self.model_provider_id
+        )))
     }
 
     /// An implicit model selection must stay on the provider already selected for the thread.
@@ -43,13 +120,6 @@ impl Config {
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
         }
-        if let Some(model) = self
-            .model
-            .as_deref()
-            .and_then(|model| self.external_models.canonical_model(model))
-        {
-            self.model = Some(model.to_owned());
-        }
         let Some(provider_id) = self
             .model
             .as_deref()
@@ -57,6 +127,31 @@ impl Config {
         else {
             return Ok(());
         };
+        let provider_id = provider_id.to_owned();
+        self.switch_routed_model_provider(&provider_id)
+    }
+
+    /// Applies explicit external routes, and routes unbound subagent models back to
+    /// the configured base HTTP provider when the parent runs on a catalog-bound provider.
+    pub(crate) fn apply_subagent_model_provider(&mut self) -> io::Result<()> {
+        if self.model_provider.is_removed_cloud_provider() {
+            return Ok(());
+        }
+        let Some(model) = self.model.as_deref() else {
+            return Ok(());
+        };
+        match self.resolve_subagent_model_route(model)? {
+            SubagentModelRoute::BaseProvider(provider_id) => {
+                let provider_id = provider_id.to_owned();
+                self.switch_routed_model_provider(&provider_id)
+            }
+            SubagentModelRoute::NativeRuntime | SubagentModelRoute::Provider(_) => {
+                self.apply_external_model_provider()
+            }
+        }
+    }
+
+    fn switch_routed_model_provider(&mut self, provider_id: &str) -> io::Result<()> {
         let provider = self.resolve_catalog_model_provider(provider_id)?.clone();
         let projected = toml::toml! {
             model = (self.model.as_deref().unwrap_or_default())
@@ -90,10 +185,6 @@ impl Config {
                 self.config_layer_stack
                     .ignore_user_and_project_exec_policy_rules(),
             );
-        }
-        if self.model_provider_id != provider_id {
-            self.pre_route_model_provider
-                .get_or_insert_with(|| self.model_provider.clone());
         }
         self.model_provider_id = provider_id.to_owned();
         self.model_provider = provider;
