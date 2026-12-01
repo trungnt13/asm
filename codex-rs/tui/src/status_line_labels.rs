@@ -1,10 +1,13 @@
 pub(crate) fn compact_model_name(name: &str) -> String {
     let name = name.to_lowercase();
-    if matches!(
-        name.as_str(),
-        "gemini-4-neon" | "gemini 4 neon" | "gemini neon 4"
-    ) {
-        return "neo4".to_string();
+    let model = name
+        .strip_prefix("cursor-agent/")
+        .or_else(|| name.strip_suffix(" · cursor"))
+        .unwrap_or(&name);
+    match model {
+        "gemini-4-neon" | "gemini 4 neon" | "gemini neon 4" => return "neo4".to_string(),
+        "gemini-4-carbon" | "gemini 4 carbon" | "gemini carbon 4" => return "car4".to_string(),
+        _ => {}
     }
     let name = name.strip_prefix("gpt-").unwrap_or(&name);
     let family: String = name
