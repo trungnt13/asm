@@ -4620,6 +4620,7 @@ mod tests {
             };
             builder.handle_rollout_item(&RolloutItem::TokenUsageRecord(
                 codex_protocol::protocol::TokenUsageRecord {
+                    model: None,
                     thread_id,
                     turn_id: turn_id.into(),
                     session_id,
@@ -5175,6 +5176,7 @@ mod tests {
                 collaboration_mode_kind: Default::default(),
             })),
             RolloutItem::TokenUsageRecord(codex_protocol::protocol::TokenUsageRecord {
+                model: None,
                 thread_id: ThreadId::new(),
                 turn_id: "turn-compact".into(),
                 session_id: codex_protocol::SessionId::new(),

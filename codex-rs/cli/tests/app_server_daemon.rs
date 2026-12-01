@@ -5,7 +5,6 @@
 mod support;
 
 use support::TestDaemon;
-use support::signal;
 use support::wait_for_exit;
 
 use std::process::Command;
@@ -16,7 +15,6 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
-use codex_utils_cargo_bin::copy_executable;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 
@@ -36,9 +34,6 @@ fn managed_daemon_restarts_from_deleted_working_directory() -> Result<()> {
         String::from_utf8_lossy(&started.stderr)
     );
     let old_pid = daemon.pid("app-server.pid")?;
-    let old_updater_pid = daemon.pid("app-server-updater.pid")?;
-    signal(old_updater_pid, libc::SIGTERM)?;
-    wait_for_exit(old_updater_pid)?;
 
     // Delete the restart caller's cwd without changing the test process's cwd.
     let restarted = Command::new("/bin/sh")
@@ -60,25 +55,13 @@ fn managed_daemon_restarts_from_deleted_working_directory() -> Result<()> {
     let restarted: Value = serde_json::from_slice(&restarted.stdout)?;
     assert_eq!(restarted["status"], "restarted");
     assert_ne!(daemon.pid("app-server.pid")?, old_pid);
-    assert_ne!(daemon.pid("app-server-updater.pid")?, old_updater_pid);
     assert_eq!(daemon.lifecycle("version")?["status"], "running");
-    let updater_socket = daemon
-        .home
-        .path()
-        .join("app-server-daemon/app-server-updater.sock");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while std::os::unix::net::UnixStream::connect(&updater_socket).is_err() {
-        ensure!(
-            Instant::now() < deadline,
-            "replacement updater did not become ready"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(daemon.pid("app-server-updater.pid").is_err());
     Ok(())
 }
 
 #[test]
-fn bootstrap_updater_is_ready_in_deep_codex_home() -> Result<()> {
+fn bootstrap_daemon_is_ready_in_deep_codex_home() -> Result<()> {
     let mut daemon = TestDaemon::new()?;
     let deep_home = tempfile::Builder::new()
         .prefix(&"deep-codex-home-".repeat(8))
@@ -92,34 +75,11 @@ fn bootstrap_updater_is_ready_in_deep_codex_home() -> Result<()> {
         state.join("settings.json"),
         br#"{"shutdownGraceSeconds":0}"#,
     )?;
-    let socket = state.join("app-server-updater.sock");
     let result = daemon.lifecycle("bootstrap")?;
-    assert_eq!(result["autoUpdateEnabled"], true);
+    assert_eq!(result["autoUpdateEnabled"], false);
     assert_eq!(result["status"], "bootstrapped");
-    signal(daemon.pid("app-server-updater.pid")?, /*signal*/ 0)?;
-    let target = socket.canonicalize()?;
-    let _connection = std::os::unix::net::UnixStream::connect(target)?;
     assert_eq!(daemon.lifecycle("version")?["status"], "running");
-    Ok(())
-}
-
-#[test]
-fn bootstrap_reports_updater_bind_failure() -> Result<()> {
-    let daemon = TestDaemon::new()?;
-    let state = daemon.home.path().join("app-server-daemon");
-    std::fs::write(
-        state.join("settings.json"),
-        br#"{"shutdownGraceSeconds":0}"#,
-    )?;
-    let socket = state.join("app-server-updater.sock");
-    std::fs::write(&socket, b"not a socket")?;
-    let result = daemon
-        .command()
-        .args(["app-server", "daemon", "bootstrap"])
-        .output()?;
-    assert!(!result.status.success());
-    assert_eq!(std::fs::read(socket)?, b"not a socket");
-    assert_eq!(daemon.lifecycle("version")?["status"], "running");
+    assert!(daemon.pid("app-server-updater.pid").is_err());
     Ok(())
 }
 
@@ -411,6 +371,44 @@ fn wall_clock_shift_keeps_server_managed_without_updater() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_daemon_starts_with_busybox_ps() -> Result<()> {
+    let daemon = TestDaemon::new()?;
+    // Simulate BusyBox rejecting the ps arguments, only for these CLI processes.
+    std::os::unix::fs::symlink("/bin/false", daemon.home.path().join("ps"))?;
+    let path = std::env::join_paths(std::iter::once(daemon.home.path().to_owned()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))?;
+    for (action, expected) in [
+        ("start", "started"),
+        ("version", "running"),
+        ("stop", "stopped"),
+    ] {
+        let output = daemon
+            .command()
+            .env("PATH", &path)
+            .args(["app-server", "daemon", action])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "daemon {action} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(response["status"], expected);
+        if action == "start" {
+            let state = daemon.home.path().join("app-server-daemon");
+            let record: Value =
+                serde_json::from_slice(&std::fs::read(state.join("app-server.pid"))?)?;
+            assert_eq!(record["processStartTime"], "");
+            assert!(record["processIdentity"].is_object());
+            assert!(!state.join("app-server-updater.pid").exists());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn managed_start_never_starts_updater_with_marker_mismatch_or_pin() -> Result<()> {
     let daemon = TestDaemon::new()?;
@@ -517,148 +515,4 @@ fn manual_update_rejects_an_unowned_installation() -> Result<()> {
     assert!(daemon.pid("app-server.pid").is_err());
     assert!(daemon.pid("app-server-updater.pid").is_err());
     Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InitialDaemon {
-    Missing,
-    Legacy,
-}
-
-fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
-    let mut daemon = TestDaemon::new()?;
-    let standalone = daemon.home.path().join("packages/standalone");
-    let package = if action == "start" && initial == InitialDaemon::Missing {
-        standalone.join("releases/caller")
-    } else {
-        daemon.home.path().join("cli-package")
-    };
-    for directory in ["bin", "codex-path", "codex-resources"] {
-        std::fs::create_dir_all(package.join(directory))?;
-    }
-    copy_executable(&daemon.codex, &package.join("bin/codex"))?;
-    daemon.codex = package.join("bin/codex");
-    for helper in [
-        "bin/codex-code-mode-host",
-        "codex-path/rg",
-        "codex-resources/bwrap",
-    ] {
-        codex_utils_cargo_bin::write_executable(&package.join(helper), "runtime fixture")?;
-    }
-    let target = format!(
-        "{}-{}",
-        std::env::consts::ARCH,
-        if cfg!(target_os = "macos") {
-            "apple-darwin"
-        } else if cfg!(target_env = "gnu") {
-            "unknown-linux-gnu"
-        } else {
-            "unknown-linux-musl"
-        }
-    );
-    std::fs::write(
-        package.join("codex-package.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"), "target": target, "entrypoint": "bin/codex"
-        }))?,
-    )?;
-    if action == "start" && initial == InitialDaemon::Missing {
-        std::fs::remove_file(standalone.join("current"))?;
-        std::os::unix::fs::symlink(&package, standalone.join("current"))?;
-    }
-    let cli_selection = standalone.join("current").canonicalize()?;
-    let state = daemon.home.path().join("app-server-daemon");
-    if initial == InitialDaemon::Missing {
-        std::fs::remove_file(state.join("app-server.stderr.log"))?;
-    }
-    std::fs::write(
-        state.join("settings.json"),
-        br#"{"shutdownGraceSeconds":0}"#,
-    )?;
-    let cli_before = daemon.codex.canonicalize()?;
-    let result = daemon
-        .command()
-        .args(["app-server", "daemon", action])
-        .output()
-        .context("failed to launch packaged daemon fixture")?;
-    ensure!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&result.stderr).contains("Installing daemon from CLI version"),
-        initial == InitialDaemon::Missing
-    );
-    let output: Value = serde_json::from_slice(&result.stdout)?;
-    let dedicated = daemon
-        .home
-        .path()
-        .canonicalize()?
-        .join("packages/app-server-daemon");
-    let (initial_root, initial_pid_file) = match initial {
-        InitialDaemon::Missing => (&dedicated, "daemon.pid"),
-        InitialDaemon::Legacy => (&standalone, "app-server.pid"),
-    };
-    assert_eq!(
-        output["managedCodexPath"],
-        initial_root
-            .canonicalize()?
-            .join("current/bin/codex")
-            .to_str()
-            .context("managed path is not UTF-8")?
-    );
-    assert_eq!(daemon.codex.canonicalize()?, cli_before);
-    assert_eq!(standalone.join("current").canonicalize()?, cli_selection);
-    assert!(state.join(initial_pid_file).exists());
-    assert!(daemon.pid("app-server-updater.pid").is_err());
-    if action == "start" {
-        let original_pid = daemon.pid(initial_pid_file)?;
-        let initial_current = initial_root.join("current").canonicalize()?;
-        let settings_before = std::fs::read(state.join("settings.json"))?;
-        for args in [
-            vec!["app-server", "daemon", "update", "--from-cli"],
-            vec!["app-server", "daemon", "update", "--from-cli", "--yes"],
-        ] {
-            let refused = daemon.command().args(args).output()?;
-            assert!(!refused.status.success());
-            assert!(
-                String::from_utf8_lossy(&refused.stderr)
-                    .contains(codex_install_context::EXTERNAL_UPDATE_MESSAGE)
-            );
-            assert_eq!(daemon.pid(initial_pid_file)?, original_pid);
-            assert_eq!(
-                initial_root.join("current").canonicalize()?,
-                initial_current
-            );
-            assert_eq!(std::fs::read(state.join("settings.json"))?, settings_before);
-            assert!(daemon.pid("app-server-updater.pid").is_err());
-        }
-        assert_eq!(daemon.lifecycle("stop")?["status"], "stopped");
-        assert_eq!(standalone.join("current").canonicalize()?, cli_selection);
-    }
-    if action == "bootstrap" {
-        assert_eq!(output["autoUpdateEnabled"], false);
-    }
-    Ok(())
-}
-
-#[test]
-fn packaged_daemon_start_preserves_local_package_and_rejects_updates() -> Result<()> {
-    packaged_daemon_launch("start", InitialDaemon::Missing)
-}
-
-#[test]
-fn packaged_daemon_restart_seeds_local_package() -> Result<()> {
-    packaged_daemon_launch("restart", InitialDaemon::Missing)
-}
-
-#[test]
-fn packaged_daemon_bootstrap_seeds_local_package() -> Result<()> {
-    packaged_daemon_launch("bootstrap", InitialDaemon::Missing)
-}
-
-#[test]
-fn packaged_legacy_daemon_rejects_updates_without_replacement() -> Result<()> {
-    packaged_daemon_launch("start", InitialDaemon::Legacy)
 }

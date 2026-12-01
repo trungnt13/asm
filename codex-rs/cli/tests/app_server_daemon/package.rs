@@ -69,6 +69,11 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
     let state = daemon.home.path().join("app-server-daemon");
     if initial == InitialDaemon::Missing {
         std::fs::remove_file(state.join("app-server.stderr.log"))?;
+        if action == "start" {
+            for log in ["daemon.stderr.log", "daemon-updater.stderr.log"] {
+                std::fs::write(state.join(log), b"previous launch")?;
+            }
+        }
     }
     std::fs::write(
         state.join("settings.json"),
@@ -110,86 +115,32 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
     assert_eq!(daemon.codex.canonicalize()?, cli_before);
     assert_eq!(standalone.join("current").canonicalize()?, cli_selection);
     assert!(state.join(initial_pid_file).exists());
-    let legacy_updater = match initial {
-        InitialDaemon::Missing => {
-            assert!(!state.join("app-server-updater.pid").exists());
-            None
-        }
-        InitialDaemon::Legacy => Some(daemon.pid("app-server-updater.pid")?),
-    };
+    assert!(daemon.pid("app-server-updater.pid").is_err());
     if action == "start" {
-        let initial_current = initial_root.join("current");
-        let current = dedicated.join("current");
-        let original = initial_current.canonicalize()?;
         let original_pid = daemon.pid(initial_pid_file)?;
+        let initial_current = initial_root.join("current").canonicalize()?;
         let settings_before = std::fs::read(state.join("settings.json"))?;
-        let refused = daemon
-            .command()
-            .args(["app-server", "daemon", "update", "--from-cli"])
-            .output()?;
-        assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("rerun with --yes"));
-        assert_eq!(daemon.pid(initial_pid_file)?, original_pid);
-        assert_eq!(initial_current.canonicalize()?, original);
-        if initial == InitialDaemon::Legacy {
-            assert!(!current.exists());
-        }
-
-        std::fs::remove_file(package.join("bin/codex-code-mode-host"))?;
-        let invalid = daemon
-            .command()
-            .args(["app-server", "daemon", "update", "--from-cli", "--yes"])
-            .output()?;
-        assert!(!invalid.status.success());
-        assert_eq!(daemon.pid(initial_pid_file)?, original_pid);
-        assert_eq!(initial_current.canonicalize()?, original);
-        if initial == InitialDaemon::Legacy {
-            assert!(!current.exists());
-        }
-        codex_utils_cargo_bin::write_executable(
-            &package.join("bin/codex-code-mode-host"),
-            "replacement helper",
-        )?;
-        let replaced = daemon
-            .command()
-            .args(["app-server", "daemon", "update", "--from-cli", "--yes"])
-            .output()?;
-        ensure!(
-            replaced.status.success(),
-            "{}",
-            String::from_utf8_lossy(&replaced.stderr)
-        );
-        let output: Value = serde_json::from_slice(&replaced.stdout)?;
-        assert_eq!(output["status"], "updated");
-        assert_ne!(daemon.pid("daemon.pid")?, original_pid);
-        wait_for_exit(original_pid)?;
-        if let Some(pid) = legacy_updater {
-            wait_for_exit(pid)?;
-        }
-        assert!(!state.join("app-server.pid").exists());
-        assert!(!state.join("app-server-updater.pid").exists());
-        assert_eq!(
-            output["managedCodexPath"],
-            current
-                .join("bin/codex")
-                .to_str()
-                .context("managed path is not UTF-8")?
-        );
-        assert_ne!(current.canonicalize()?, original);
-        assert!(!dedicated.join("auto-update-version").exists());
-        assert_eq!(std::fs::read(state.join("settings.json"))?, settings_before);
-        assert_eq!(
-            std::fs::read(current.join("bin/codex-code-mode-host"))?,
-            b"replacement helper"
-        );
-        if initial == InitialDaemon::Missing {
-            assert_eq!(
-                std::fs::read(original.join("bin/codex-code-mode-host"))?,
-                b"runtime fixture"
+        for args in [
+            vec!["app-server", "daemon", "update", "--from-cli"],
+            vec!["app-server", "daemon", "update", "--from-cli", "--yes"],
+        ] {
+            let refused = daemon.command().args(args).output()?;
+            assert!(!refused.status.success());
+            assert!(
+                String::from_utf8_lossy(&refused.stderr)
+                    .contains(codex_install_context::EXTERNAL_UPDATE_MESSAGE)
             );
+            assert_eq!(daemon.pid(initial_pid_file)?, original_pid);
+            assert_eq!(
+                initial_root.join("current").canonicalize()?,
+                initial_current
+            );
+            assert_eq!(std::fs::read(state.join("settings.json"))?, settings_before);
+            assert!(daemon.pid("app-server-updater.pid").is_err());
         }
         assert_eq!(daemon.lifecycle("start")?["status"], "alreadyRunning");
         assert_eq!(daemon.lifecycle("stop")?["status"], "stopped");
+        wait_for_exit(original_pid)?;
         assert_eq!(standalone.join("current").canonicalize()?, cli_selection);
     }
     if action == "bootstrap" {
@@ -199,7 +150,7 @@ fn packaged_daemon_launch(action: &str, initial: InitialDaemon) -> Result<()> {
 }
 
 #[test]
-fn packaged_daemon_start_and_explicit_replacement() -> Result<()> {
+fn packaged_daemon_start_preserves_local_package_and_rejects_updates() -> Result<()> {
     packaged_daemon_launch("start", InitialDaemon::Missing)
 }
 
@@ -214,6 +165,6 @@ fn packaged_daemon_bootstrap_seeds_local_package() -> Result<()> {
 }
 
 #[test]
-fn packaged_daemon_explicit_replacement_migrates_running_legacy() -> Result<()> {
+fn packaged_legacy_daemon_rejects_updates_without_replacement() -> Result<()> {
     packaged_daemon_launch("start", InitialDaemon::Legacy)
 }

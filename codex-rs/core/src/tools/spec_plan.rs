@@ -37,6 +37,7 @@ use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
 use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
+use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
 use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
 use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
@@ -752,7 +753,15 @@ fn required_child_management_tool_names(
 
     let (namespace, names): (_, &[&str]) = match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled | MultiAgentVersion::V1 => return Vec::new(),
-        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
+        MultiAgentVersion::V3 => (
+            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
+            if turn_context.config.multi_agent_v2.disable_direct_message {
+                &["stop_agent", "list_agents"]
+            } else {
+                &["send_message", "followup_task", "stop_agent", "list_agents"]
+            },
+        ),
+        MultiAgentVersion::V2 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
@@ -1001,6 +1010,11 @@ fn register_code_mode_executors(
         && features.enabled(Feature::IncrementalTools)
         && features.enabled(Feature::IncrementalExecTools)
         && tool_mode == ToolMode::CodeModeOnly;
+    let catalog_format = if features.enabled(Feature::CodeModeAllToolsSchema) {
+        codex_code_mode::ToolCatalogFormat::Structured
+    } else {
+        codex_code_mode::ToolCatalogFormat::Legacy
+    };
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             &enabled_tools,
@@ -1011,12 +1025,14 @@ fn register_code_mode_executors(
             image_detail_visibility,
             deferred_tool_discovery,
             incremental_exec_enabled,
+            catalog_format,
             model_messages.code_mode(),
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
         create_code_mode_tool(exec_description),
         code_mode_nested_tool_specs,
+        catalog_format,
     );
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
@@ -1575,12 +1591,26 @@ pub(crate) fn register_multi_agent_v2_communication_tools(
             exposure,
         );
     }
+    let stop = if turn_context.multi_agent_version == MultiAgentVersion::V3 {
+        StopAgentHandler
+    } else {
+        InterruptAgentHandler
+    };
+    let stop_description = if turn_context.multi_agent_version == MultiAgentVersion::V3
+        && crate::external_runtime::is_native_model(&turn_context.model_info().slug)
+    {
+        Some(
+            "Stop another worker's current turn and release its slot. A later message resumes the worker. To finish your own work, return your result.",
+        )
+    } else {
+        model_messages.multi_agent_tool_description_override(stop.name())
+    };
     registry.register_trusted_with_native_review(
         multi_agent_v2_handler(
-            InterruptAgentHandler,
+            stop,
             tool_namespace,
-            model_messages.multi_agent_tool_description_override("interrupt_agent"),
-            model_messages.multi_agent_tool_parameters_override("interrupt_agent"),
+            stop_description,
+            model_messages.multi_agent_tool_parameters_override(stop.name()),
         ),
         exposure,
         native_review,
