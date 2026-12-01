@@ -66,12 +66,17 @@ struct System1RoleOverride {
     rubric_instructions: Option<String>,
 }
 
-/// Applies typed role overrides to the existing parent-derived configuration.
-/// Returns the role's explicit reasoning effort, if present.
+#[derive(Debug, Default)]
+pub(crate) struct AppliedRole {
+    pub(crate) selected_model: bool,
+    pub(crate) reasoning_effort: Option<ReasoningEffort>,
+}
+
+/// Apply role overrides without changing the configured provider default.
 pub(crate) async fn apply_role_to_config(
     config: &mut Config,
     role_name: Option<&str>,
-) -> Result<Option<ReasoningEffort>, String> {
+) -> Result<AppliedRole, String> {
     config.has_role_base_instructions = false;
     config.role_developer_instructions = None;
     let role_name = role_name.unwrap_or(DEFAULT_ROLE_NAME);
@@ -92,10 +97,10 @@ async fn apply_role_to_config_inner(
     config: &mut Config,
     role_name: &str,
     role: &AgentRoleConfig,
-) -> anyhow::Result<Option<ReasoningEffort>> {
+) -> anyhow::Result<AppliedRole> {
     let is_built_in = !config.agent_roles.contains_key(role_name);
     let Some(config_file) = role.config_file.as_ref() else {
-        return Ok(None);
+        return Ok(AppliedRole::default());
     };
     let (role_layer_toml, base_instructions, collaboration) =
         load_role_layer_toml(config, config_file, is_built_in, role_name).await?;
@@ -187,7 +192,10 @@ async fn apply_role_to_config_inner(
         config.base_instructions_provenance = Some(BaseInstructionsProvenance::Custom);
         config.has_role_base_instructions = true;
     }
-    Ok(overrides.model_reasoning_effort)
+    Ok(AppliedRole {
+        selected_model: overrides.model.is_some(),
+        reasoning_effort: overrides.model_reasoning_effort,
+    })
 }
 
 async fn load_role_layer_toml(

@@ -510,15 +510,8 @@ impl ConfigManager {
         Self::validate_thread_model_provider(&current, requirements)?;
         let model = model.as_str();
         let provider = current.model_provider_id.as_str();
-        let requested = requested_model.map(|selector| {
-            let canonical = current
-                .external_models
-                .canonical_model(selector)
-                .unwrap_or(selector);
-            (selector, canonical)
-        });
         let has_selected_routes = |routes: &ExternalModels| {
-            [Some(model), requested.map(|(_, canonical)| canonical)]
+            [Some(model), requested_model]
                 .into_iter()
                 .flatten()
                 .any(|model| {
@@ -527,26 +520,16 @@ impl ConfigManager {
         };
         let validate_routes = |routes: &ExternalModels| -> std::io::Result<()> {
             validate_saved_model_provider(routes, model, provider)?;
-            if let Some((selector, retained_model)) = requested {
-                let latest_model = routes.canonical_model(selector).unwrap_or(selector);
-                if latest_model != retained_model {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!(
-                            "Requested model `{selector}` resolves to `{retained_model}` in this thread but now resolves to `{latest_model}`. Use a canonical model ID or start a new thread."
-                        ),
-                    ));
-                }
-                if let Some(bound_provider) = routes.provider_for_model(latest_model)
-                    && bound_provider != provider
-                {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!(
-                            "Requested model `{latest_model}` uses provider `{provider}` in this thread but is now bound to `{bound_provider}`. Restore its provider binding or start a new thread."
-                        ),
-                    ));
-                }
+            if let Some(requested_model) = requested_model
+                && let Some(bound_provider) = routes.provider_for_model(requested_model)
+                && bound_provider != provider
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Requested model `{requested_model}` uses provider `{provider}` in this thread but is now bound to `{bound_provider}`. Restore its provider binding or start a new thread."
+                    ),
+                ));
             }
             Ok(())
         };
@@ -733,9 +716,7 @@ impl ConfigManager {
                         return Ok(());
                     };
                     let requested_model = overrides.model.as_deref().or(config_model.as_deref());
-                    if requested_model.is_some_and(|model| {
-                        model != saved_model && models.canonical_model(model) != Some(saved_model)
-                    }) {
+                    if requested_model.is_some_and(|model| model != saved_model) {
                         return Ok(());
                     }
                     validate_saved_model_provider(models, saved_model, saved_provider)?;
@@ -947,6 +928,7 @@ impl ConfigManager {
         let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
         let policy_load = self.refresh_application_network_policy().await?;
         let mut request_overrides = request_overrides.unwrap_or_default();
+        let has_request_provider = request_overrides.contains_key("model_provider");
         if let Some(value) = request_overrides.remove("bypass_hook_trust") {
             typesafe_overrides.bypass_hook_trust = Some(value.as_bool().ok_or_else(|| {
                 std::io::Error::new(
@@ -964,6 +946,7 @@ impl ConfigManager {
                     .map(|(key, value)| (key, json_to_toml(value))),
             )
             .collect::<Vec<_>>();
+        let mut base_model_provider_id = None;
         let result = codex_core::config::ConfigBuilder::default()
             .codex_home(self.codex_home.clone())
             .cli_overrides(merged_cli_overrides)
@@ -973,9 +956,37 @@ impl ConfigManager {
             .fallback_cwd(fallback_cwd)
             .cloud_config_bundle(policy_load.cloud_config.clone())
             .thread_config_loader(Arc::clone(&self.thread_config_loader))
-            .build_with_override_resolution(resolve_overrides)
+            .build_with_override_resolution(|config, overrides, layers, external_models| {
+                if has_request_provider {
+                    // The loader inserts the merged CLI/request layer before other session layers.
+                    let request_layer = layers
+                        .layers_low_to_high()
+                        .find(|layer| layer.name == ConfigLayerSource::SessionFlags);
+                    let base = layers.layers_high_to_low().find_map(|layer| {
+                        if request_layer.is_some_and(|request| std::ptr::eq(layer, request)) {
+                            cli_overrides
+                                .iter()
+                                .rev()
+                                .find_map(|(key, value)| (key == "model_provider").then_some(value))
+                        } else {
+                            layer.config.get("model_provider")
+                        }
+                    });
+                    let base = match base {
+                        None => OPENAI_PROVIDER_ID,
+                        Some(value) => value.as_str().ok_or_else(|| {
+                            std::io::Error::other("configured model_provider must be a string")
+                        })?,
+                    };
+                    base_model_provider_id = Some(base.to_owned());
+                }
+                resolve_overrides(config, overrides, layers, external_models)
+            })
             .await;
         let mut config = result?;
+        if let Some(provider_id) = base_model_provider_id {
+            config.set_subagent_base_model_provider_id(provider_id);
+        }
         self.check_application_policy_load(&policy_load)?;
         self.apply_network_policy(&mut config);
         self.apply_runtime_feature_enablement(&mut config);

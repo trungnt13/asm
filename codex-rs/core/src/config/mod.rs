@@ -198,6 +198,7 @@ use toml_edit::DocumentMut;
 mod auth_keyring;
 pub mod edit;
 mod external_model_provider;
+pub(crate) use external_model_provider::SubagentModelRoute;
 mod guardian_policy;
 mod managed_features;
 mod metrics;
@@ -743,6 +744,8 @@ pub struct Config {
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
+    // Keep the configured default separate from the provider assigned to a thread.
+    base_model_provider_id: String,
 
     /// Info needed to make an API request to the model.
     pub model_provider: ModelProviderInfo,
@@ -1210,9 +1213,6 @@ pub struct Config {
 
     /// Trusted external model routes for this configuration.
     pub external_models: Arc<ExternalModels>,
-
-    /// Provider selected before an external model route rewrote `model_provider`.
-    pub(crate) pre_route_model_provider: Option<ModelProviderInfo>,
 
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
     pub model_verbosity: Option<Verbosity>,
@@ -4511,10 +4511,12 @@ impl Config {
             }
         }
 
+        let base_model_provider_id = cfg
+            .model_provider
+            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
-            .or(cfg.model_provider)
-            .unwrap_or_else(|| "openai".to_string());
+            .unwrap_or_else(|| base_model_provider_id.clone());
         // Preserve retired selections for config reads and resume without registering a runnable
         // provider or silently selecting OpenAI when loading an old config.
         let retired_provider_name = match model_provider_id.as_str() {
@@ -4719,11 +4721,7 @@ impl Config {
         let notices = cfg.notice.unwrap_or_default();
         let uses_native_runtime = model
             .as_deref()
-            .is_some_and(|model| {
-                codex_protocol::openai_models::is_native_runtime_model(
-                    external_models.canonical_model(model).unwrap_or(model),
-                )
-            });
+            .is_some_and(codex_protocol::openai_models::is_native_runtime_model);
         let session_overrides_service_tier = config_layer_stack.layers_high_to_low().any(|layer| {
             is_session_layer(&layer.name) && layer.config.get("service_tier").is_some()
         });
@@ -4878,21 +4876,6 @@ impl Config {
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
-        if let Some(model) = model_catalog
-            .as_ref()
-            .into_iter()
-            .flat_map(|catalog| &catalog.models)
-            .find(|model| {
-                external_models
-                    .canonical_model(&model.slug)
-                    .is_some_and(|canonical| external_models.is_configured(canonical))
-            })
-        {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                format!("External model alias {:?} collides with a model ID in model_catalog_json", model.slug),
-            ));
-        }
 
         let log_dir = cfg
             .log_dir
@@ -5137,6 +5120,7 @@ impl Config {
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
             model_provider_id,
+            base_model_provider_id,
             model_provider,
             guardian_model_provider: None,
             cwd: resolved_cwd,
@@ -5311,7 +5295,6 @@ impl Config {
             load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
             model_picker_visibility: cfg.model_picker_visibility,
             external_models,
-            pre_route_model_provider: None,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),
             native_runtimes: cfg.native_runtimes,
             handoff: cfg.handoff,

@@ -160,9 +160,6 @@ impl ResolvedStepSettings {
         overrides: &ModelInfoOverrides,
         features: &Features,
     ) -> ConstraintResult<Self> {
-        if let Some(model) = update.requested_model() {
-            check_model_alias_collision(model, constraints.external_models, models_manager).await?;
-        }
         let selected = self.selected.apply(update, constraints)?;
         let model_info =
             if selected.collaboration_mode.model() == self.selected.collaboration_mode.model() {
@@ -296,33 +293,6 @@ pub(crate) struct StepSettingsUpdate {
     pub(crate) approvals_reviewer: Option<ApprovalsReviewer>,
 }
 
-impl StepSettingsUpdate {
-    pub(super) fn requested_model(&self) -> Option<&str> {
-        self.collaboration_mode
-            .as_ref()
-            .map(CollaborationMode::model)
-            .or(self.model.as_deref())
-    }
-}
-
-pub(super) async fn check_model_alias_collision(
-    model: &str,
-    external_models: &ExternalModels,
-    models_manager: &dyn ModelsManager,
-) -> ConstraintResult<()> {
-    if external_models.canonical_model(model).is_some()
-        && models_manager.catalog_contains_model(model).await
-    {
-        return Err(ConstraintError::InvalidValue {
-            field_name: "Model selector (both a configured alias and a catalog model ID)",
-            candidate: model.to_owned(),
-            allowed: "a model ID or an unambiguous alias".to_owned(),
-            requirement_source: codex_config::RequirementSource::Unknown,
-        });
-    }
-    Ok(())
-}
-
 /// Constraints used when applying and validating a candidate settings version.
 /// Each caller supplies the permissions of the target environment selection.
 pub(crate) struct StepSettingsConstraints<'a> {
@@ -367,12 +337,6 @@ impl StepSettings {
                 /*developer_instructions*/ None,
             )
         });
-        if let Some(model) = constraints
-            .external_models
-            .canonical_model(next.collaboration_mode.model())
-        {
-            next.collaboration_mode.settings.model = model.to_owned();
-        }
         if let Some(summary) = update.reasoning_summary {
             next.reasoning_summary = Some(summary);
         }

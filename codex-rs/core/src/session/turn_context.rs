@@ -9,6 +9,7 @@ use super::token_budget::has_explicit_settings;
 use super::token_budget::official_context_is_eligible;
 use super::token_budget::resolve_token_budget;
 use super::*;
+use crate::agent::model_catalog::subagent_catalog_enabled;
 use crate::agent::model_catalog::turn_model_catalog;
 use crate::config::TokenBudgetConfig;
 use crate::cyber_access_program;
@@ -35,12 +36,14 @@ use codex_file_system::FileSystemEnvironmentAccessor;
 use codex_file_system::FileSystemSandboxContext;
 use codex_model_provider::SharedModelProvider;
 use codex_model_provider_info::WireApi;
+use codex_models_manager::manager::ModelsManager;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
@@ -974,6 +977,7 @@ impl TurnContext {
         let (available_models, subagent_context_windows) = turn_model_catalog(
             models_manager.as_ref(),
             active_models,
+            /*base_catalog*/ None,
             &config,
             self.multi_agent_version,
         );
@@ -1203,6 +1207,7 @@ impl Session {
         per_turn_config: Config,
         step_settings: Arc<ResolvedStepSettings>,
         models_manager: &SharedModelsManager,
+        base_catalog: Option<(&dyn ModelsManager, Vec<ModelInfo>)>,
         network: Option<NetworkProxy>,
         environments: TurnEnvironmentSnapshot,
         cwd: AbsolutePathBuf,
@@ -1216,6 +1221,7 @@ impl Session {
         let (available_models, subagent_context_windows) = turn_model_catalog(
             models_manager.as_ref(),
             models_manager.try_get_remote_models().unwrap_or_default(),
+            base_catalog,
             &per_turn_config,
             multi_agent_version,
         );
@@ -1578,6 +1584,19 @@ impl Session {
             Arc::new(model_info),
             &self.features,
         ));
+        let base_manager = if subagent_catalog_enabled(&per_turn_config, multi_agent_version) {
+            self.services
+                .local_agent_runtime
+                .subagent_base_models_manager(&per_turn_config, self)
+                .await
+        } else {
+            None
+        };
+        let base_catalog = match base_manager.as_deref() {
+            // A catalog preview must not refresh another provider's credentials.
+            Some(manager) => Some((manager, manager.get_remote_models().await)),
+            None => None,
+        };
         let mut turn_context: TurnContext = Self::make_turn_context(
             self.thread_id(),
             self.session_id(),
@@ -1590,6 +1609,7 @@ impl Session {
             per_turn_config,
             step_settings,
             &self.services.models_manager,
+            base_catalog,
             self.services
                 .network_proxy
                 .load_full()

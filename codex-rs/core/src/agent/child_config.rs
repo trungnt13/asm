@@ -69,19 +69,11 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     let requested_model = options
         .model
-        .or(turn.config.agent_default_subagent_model.as_deref())
-        .map(|model| {
-            config
-                .external_models
-                .canonical_model(model)
-                .unwrap_or(model)
-                .to_owned()
-        });
-    if let Some(model) = &requested_model {
-        config.model = Some(model.clone());
+        .or(turn.config.agent_default_subagent_model.as_deref());
+    if let Some(model) = requested_model {
+        config.model = Some(model.to_owned());
     }
-    let model_before_role = config.model.clone();
-    let mut role_reasoning_effort = None;
+    let mut applied_role = super::role::AppliedRole::default();
     let shares_service_tier = match &session.agent_runtime {
         AgentRuntimeServices::Controller => true,
         AgentRuntimeServices::Host(services) => services.service_tier.is_some(),
@@ -96,26 +88,23 @@ pub(crate) async fn prepare_agent_spawn_config(
         config.service_tier = session.thread_settings_snapshot().await.service_tier;
     }
     if !options.full_history_fork || options.role_name.is_some() {
-        role_reasoning_effort = apply_role_to_config(&mut config, options.role_name).await?;
+        applied_role = apply_role_to_config(&mut config, options.role_name).await?;
         if options.full_history_fork && config.developer_instructions.is_none() {
             config
                 .developer_instructions
                 .clone_from(&turn.developer_instructions);
         }
     }
-    if options.model.is_some() {
-        config.model.clone_from(&requested_model);
-    }
-    if let Some(model) = config
-        .model
-        .as_deref()
-        .and_then(|model| config.external_models.canonical_model(model))
-    {
+    if let Some(model) = options.model {
         config.model = Some(model.to_owned());
     }
-    config
-        .apply_external_model_provider()
-        .map_err(|err| err.to_string())?;
+    let selected_by_role = options.model.is_none() && applied_role.selected_model;
+    if requested_model.is_some() || selected_by_role {
+        config.apply_subagent_model_provider()
+    } else {
+        config.apply_external_model_provider()
+    }
+    .map_err(|err| err.to_string())?;
     config
         .validate_external_subagent_model()
         .map_err(|err| err.to_string())?;
@@ -128,14 +117,6 @@ pub(crate) async fn prepare_agent_spawn_config(
         .model
         .as_deref()
         .ok_or_else(|| "spawn_agent could not resolve the child model".to_string())?;
-    let parent_manager = &session.services.models_manager;
-    if let Some(alias) = config.external_models.model_alias(model)
-        && parent_manager.catalog_contains_model(alias).await
-    {
-        return Err(format!(
-            "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-        ));
-    }
     let models_manager = if changed_provider {
         session
             .services
@@ -144,20 +125,21 @@ pub(crate) async fn prepare_agent_spawn_config(
             .map_err(|err| err.to_string())?
             .models_for_child_config(&config, session)
             .await
-            .map_err(|err| err.to_string())?
     } else {
-        Arc::clone(parent_manager)
+        Arc::clone(&session.services.models_manager)
     };
     let native_model = crate::external_runtime::is_native_model(model);
     let bound_model = config.external_models.provider_for_model(model).is_some();
-    let selected_by_request = requested_model.as_deref() == Some(model);
-    let changed_by_role = options.model.is_none() && config.model != model_before_role;
+    let selected_by_request = requested_model == Some(model);
+    let model_before_role = requested_model.unwrap_or(&step_context.settings.model_info.slug);
+    let role_changed_destination =
+        selected_by_role && (model != model_before_role || changed_provider);
     let catalog_bound_model = bound_model
         && config.model_catalog.is_none()
         && config.model_provider.model_catalog_url.is_none();
     if !native_model
         && !catalog_bound_model
-        && (selected_by_request || changed_by_role && bound_model)
+        && (selected_by_request || role_changed_destination && (bound_model || changed_provider))
     {
         let refresh_strategy = if changed_provider {
             RefreshStrategy::InMemory
@@ -179,8 +161,9 @@ pub(crate) async fn prepare_agent_spawn_config(
         return Err(format!("Model `{model}` does not support spawning."));
     }
     if !has_requested_reasoning_effort
-        && role_reasoning_effort.is_none()
-        && (selected_by_request || changed_by_role && (native_model || bound_model))
+        && applied_role.reasoning_effort.is_none()
+        && (selected_by_request
+            || role_changed_destination && (native_model || bound_model || changed_provider))
     {
         config.model_reasoning_effort =
             if native_model && model_info.origin == ModelOrigin::Synthetic {
@@ -191,7 +174,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     if turn.multi_agent_version.uses_v2_runtime()
         && !has_explicit_reasoning_effort
-        && role_reasoning_effort.is_none()
+        && applied_role.reasoning_effort.is_none()
         && let Some(reasoning_effort) = config
             .model
             .as_deref()
@@ -315,7 +298,6 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
     }
     config.model = Some(turn.model_info().slug.clone());
     config.model_provider = turn.provider.info().clone();
-    config.pre_route_model_provider = None;
     config.model_reasoning_effort = turn
         .reasoning_effort()
         .or(turn.model_info().default_reasoning_level.as_ref())
