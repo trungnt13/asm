@@ -26,6 +26,7 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
+let resumedWithoutCheckpoint = false;
 let blockedHttp2 = false;
 
 class Rejection extends Error {
@@ -59,7 +60,7 @@ process.on("unhandledRejection", reportFatalError);
 
 function ready() {
   emit({ type: "ready", id: agent.agentId, model: selection.id, effort: effectiveEffort,
-    baselineEffort, effortChoices, version: sdkVersion });
+    baselineEffort, effortChoices, resumedWithoutCheckpoint, version: sdkVersion });
 }
 
 function setEffort(value) {
@@ -415,6 +416,7 @@ async function init(frame) {
     if (!retry && root !== resume.checkpoint) throw new Rejection("checkpoint");
     // The base instructions were not saved if the agent has no checkpoint.
     firstPrompt = root === null;
+    resumedWithoutCheckpoint = retry && firstPrompt;
   } else {
     emit({ type: "setup_phase", phase: "agent_create" });
     agent = await sdk.Agent.create(options);

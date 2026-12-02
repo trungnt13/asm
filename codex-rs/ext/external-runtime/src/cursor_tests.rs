@@ -10,7 +10,7 @@ for line in sys.stdin:
     kind = json.loads(line)["type"]
     if kind == "init":
         frame = {"type": "ready", "id": "cursor", "model": "auto", "effort": None,
-                 "baselineEffort": None, "effortChoices": []}
+                 "baselineEffort": None, "effortChoices": [], "resumedWithoutCheckpoint": False}
     elif kind == "prompt":
         frame = {"type": "assistant_delta", "text": "working"}
     elif kind == "cancel":

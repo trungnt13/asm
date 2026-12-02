@@ -701,6 +701,8 @@ async fn run_conversation(
             .as_mut()
             .context("native session was not initialized")?;
         let prepared_step = Arc::clone(&prepared_context.step);
+        let refresh_project_instructions = runtime.checkpoint.in_flight
+            && matches!(&runtime.runtime, RuntimeProcess::Cursor(process) if process.resumed_without_checkpoint());
         {
             let runtime = &mut *runtime;
             let input = input.as_slice();
@@ -823,7 +825,13 @@ async fn run_conversation(
                     Ok::<(), anyhow::Error>(())
                 }
             };
-            Box::pin(context::record(session, prepared_context, admit)).await?;
+            Box::pin(context::record(
+                session,
+                prepared_context,
+                refresh_project_instructions,
+                admit,
+            ))
+            .await?;
         }
         for item in input.drain(..) {
             // Reject native setup or effort changes before recording input for later delivery.

@@ -112,6 +112,7 @@ pub(super) async fn capture(
 pub(super) async fn record<F>(
     session: &Session,
     prepared: PreparedContext,
+    refresh_project_instructions: bool,
     admit: impl FnOnce(&[ResponseItem], &[ResponseItem]) -> F + Send,
 ) -> anyhow::Result<()>
 where
@@ -123,7 +124,9 @@ where
         connectors,
     } = prepared;
     session
-        .record_context_updates_after(&step, |items| admit(items, &injections))
+        .record_context_updates_after(&step, refresh_project_instructions, |items| {
+            admit(items, &injections)
+        })
         .await?;
     session.merge_connector_selection(connectors).await;
     if !injections.is_empty() {

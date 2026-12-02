@@ -37,8 +37,10 @@ use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
+use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
+use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::split_prefix_updates;
@@ -4956,7 +4958,7 @@ impl Session {
             .lock()
             .await
             .history
-            .render_step_world_state(&world_state);
+            .render_step_world_state(&world_state, /*refresh_section*/ None);
         world_state.resolve_host_roster(&mut fragments).await;
         let items = crate::context_manager::updates::merge_world_state_updates(fragments);
         if !items.is_empty() {
@@ -6377,8 +6379,12 @@ impl Session {
         &self,
         step_context: &StepContext,
     ) -> CodexResult<Arc<WorldState>> {
-        self.record_context_updates_after(step_context, |_| std::future::ready(Ok(())))
-            .await
+        self.record_context_updates_after(
+            step_context,
+            /*refresh_project_instructions*/ false,
+            |_| std::future::ready(Ok(())),
+        )
+        .await
     }
 
     /// Admit the rendered input before publishing its history and context snapshots.
@@ -6386,6 +6392,7 @@ impl Session {
     pub(crate) async fn record_context_updates_after<E, F>(
         &self,
         step_context: &StepContext,
+        refresh_project_instructions: bool,
         admit: impl FnOnce(&[ResponseItem]) -> F + Send,
     ) -> Result<Arc<WorldState>, E>
     where
@@ -6408,12 +6415,11 @@ impl Session {
         let world_state = self
             .build_world_state_for_step(step_context, /*new_window*/ false)
             .await?;
-        let (snapshot, mut fragments, world_state_item) = self
-            .state
-            .lock()
-            .await
-            .history
-            .render_step_world_state(&world_state);
+        let (snapshot, mut fragments, world_state_item) =
+            self.state.lock().await.history.render_step_world_state(
+                &world_state,
+                refresh_project_instructions.then_some(AgentsMdState::ID),
+            );
         world_state.resolve_host_roster(&mut fragments).await;
         let items = crate::context_manager::updates::merge_world_state_updates(fragments);
         self.publish_step_context(

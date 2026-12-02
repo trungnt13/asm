@@ -88,6 +88,7 @@ struct Ready {
     effort: Option<String>,
     baseline_effort: Option<String>,
     effort_choices: Vec<String>,
+    resumed_without_checkpoint: bool,
 }
 
 impl CursorRuntime {
@@ -194,6 +195,10 @@ impl CursorRuntime {
         prompt_frame(prompt).map(|_| ())
     }
 
+    pub fn resumed_without_checkpoint(&self) -> bool {
+        self.ready.resumed_without_checkpoint
+    }
+
     pub fn session_id(&self) -> &str {
         &self.ready.id
     }
@@ -238,7 +243,8 @@ impl CursorRuntime {
                 ready.id == self.ready.id
                     && ready.model == self.ready.model
                     && ready.baseline_effort == self.ready.baseline_effort
-                    && ready.effort_choices == self.ready.effort_choices,
+                    && ready.effort_choices == self.ready.effort_choices
+                    && ready.resumed_without_checkpoint == self.ready.resumed_without_checkpoint,
                 "Cursor SDK did not confirm the existing session, model, and effort capabilities"
             );
             self.ready = ready;
@@ -409,6 +415,9 @@ impl Ready {
             effort: effort.map(str::to_owned),
             baseline_effort: baseline_effort.map(str::to_owned),
             effort_choices,
+            resumed_without_checkpoint: frame["resumedWithoutCheckpoint"]
+                .as_bool()
+                .context("Cursor SDK did not confirm whether it resumed with a checkpoint")?,
         })
     }
 }
