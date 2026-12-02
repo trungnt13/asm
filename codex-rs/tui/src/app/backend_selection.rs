@@ -300,7 +300,7 @@ impl App {
                     local_settings: &local_settings,
                     config: &config,
                 },
-                Some(choices),
+                crate::app_server_session::ThreadStartChoices::Launch(&choices),
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,
@@ -635,6 +635,10 @@ impl App {
             if self.windows_sandbox_blocks_thread_switch()
                 || self.reject_pending_permission_root_switch()
             {
+                return Ok(AppRunControl::Continue);
+            }
+            if self.voice_owner_thread_id().is_some() {
+                self.add_session_picker_error("End the voice call before switching.".into());
                 return Ok(AppRunControl::Continue);
             }
             if let Some(thread_id) = self.current_displayed_thread_id()

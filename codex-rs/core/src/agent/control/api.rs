@@ -165,7 +165,7 @@ impl AgentControl for LocalAgentControl {
                             Some((NativeRuntime::ClaudeCode, _))
                         )
                     };
-                    let mode = if mode == MessageDeliveryMode::WakeWorker
+                    let delivery_mode = if mode == MessageDeliveryMode::WakeWorker
                         && self
                             .runtime
                             .registry
@@ -178,7 +178,8 @@ impl AgentControl for LocalAgentControl {
                     } else {
                         mode
                     };
-                    let mut communication = message.into_communication(author, receiver_path, mode);
+                    let mut communication =
+                        message.into_communication(author, receiver_path, delivery_mode);
                     // Cold-restored children still reload lazily on any message. Only
                     // locally evicted recipients can retain mail without reloading.
                     // Loaded recipients go straight to delivery, which rejects sends
@@ -198,7 +199,7 @@ impl AgentControl for LocalAgentControl {
                     };
                     // V3 send_message must remain queue-only for Claude; followup_task
                     // and explicit user input retain their existing start semantics.
-                    if mode == MessageDeliveryMode::WakeWorker
+                    if delivery_mode == MessageDeliveryMode::WakeWorker
                         && communication.trigger_turn
                         && is_claude(
                             &state
@@ -215,6 +216,13 @@ impl AgentControl for LocalAgentControl {
                         start_options.parent_turn_id = None;
                     }
                     let kind = match mode {
+                        MessageDeliveryMode::WakeWorker
+                            if communication.author.as_str().rsplit_once('/').is_some_and(
+                                |(parent, _)| parent == communication.recipient.as_str(),
+                            ) =>
+                        {
+                            AgentCommunicationKind::ParentMessage
+                        }
                         MessageDeliveryMode::QueueOnly | MessageDeliveryMode::WakeWorker => {
                             AgentCommunicationKind::Message
                         }
@@ -360,6 +368,7 @@ impl AgentControl for LocalAgentControl {
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,
+        _version: MultiAgentVersion,
         trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()> {
         Box::pin(self.notify_parent_of_terminal_turn(outcome, trace))

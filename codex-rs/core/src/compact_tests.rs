@@ -274,6 +274,7 @@ fn compacted_user_message<'a>(text: &str, original: &'a ResponseItem) -> Compact
 
 fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseItemEnvelope> {
     build_compacted_history_with_limit(
+        &Default::default(),
         items,
         summary,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
@@ -595,6 +596,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
     Arc::make_mut(&mut original.item).set_id(Some(ResponseItemId::with_suffix("msg", "long-user")));
     original.metadata = Some(CodexHarnessMetadata::default());
     let history = super::build_compacted_history_with_limit(
+        &Default::default(),
         std::slice::from_ref(&original),
         "SUMMARY",
         max_tokens,
@@ -682,6 +684,7 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
     });
     let items = [ordinary.clone(), pin.clone()];
     let compacted = build_compacted_history_with_limit(
+        &Default::default(),
         &items,
         "summary",
         /*max_tokens*/ 1,

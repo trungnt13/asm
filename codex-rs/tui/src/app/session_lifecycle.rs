@@ -429,14 +429,20 @@ impl App {
         }
 
         use crate::app_server_session::ResumeModelSettings;
-        let side = self.side_threads.get(&thread_id);
-        let resume_settings = if side.is_some_and(|side| side.storage == SideChatStorage::Attached)
+        let saved_side = self
+            .side_threads
+            .get(&thread_id)
+            .is_some_and(|side| side.storage == SideChatStorage::Attached);
+        let resume_settings = if saved_side
             && self
                 .agent_navigation
                 .get(&thread_id)
                 .is_some_and(|entry| entry.is_closed)
         {
             ResumeModelSettings::PreserveSideConversation
+        } else if saved_side || self.primary_thread_id == Some(thread_id) {
+            // Offscreen conversations reattach on selection after a daemon restart.
+            ResumeModelSettings::Reconnect
         } else {
             ResumeModelSettings::PreserveExistingThread
         };
@@ -649,6 +655,7 @@ impl App {
         chat_widget.inherit_view_transition_key_guard(&mut self.chat_widget);
         chat_widget.fork_in_progress = self.chat_widget.fork_in_progress;
         self.pending_right_click_paste = None;
+        self.chat_widget.cancel_image_paste();
         self.config_notification_test_pending = None;
         if !self.chat_widget.realtime_conversation_is_running() {
             self.retain_realtime_replay_state_before_replace();
@@ -1638,7 +1645,7 @@ impl App {
                 local_settings: &local_settings,
                 config: &config,
             },
-            Some(choices),
+            crate::app_server_session::ThreadStartChoices::Launch(&choices),
             session_start_source,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,

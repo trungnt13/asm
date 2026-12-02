@@ -27,6 +27,7 @@ otlp = [
 ]
 
 [dependencies]
+arc-swap = { workspace = true }
 bytes = { workspace = true, optional = true }
 codex-http-client = { workspace = true }
 opentelemetry-http = { version = "0.31.0", optional = true }

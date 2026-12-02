@@ -1369,6 +1369,7 @@ pub(crate) struct McpToolApprovalMetadata {
 
 pub(crate) struct McpToolApprovalContext {
     pub(crate) invocation: Option<McpInvocation>,
+    pub(crate) invocation_trace: Option<codex_otel::SpanLink>,
     pub(crate) metadata: McpToolApprovalMetadata,
     pub(crate) review_context: GuardianReviewContext,
     pub(crate) requested_reviewer: ApprovalsReviewer,
@@ -1405,6 +1406,12 @@ impl Session {
             invocation: (invocation.server == CODEX_APPS_MCP_SERVER_NAME
                 || is_node_repl_backed_server(&invocation.server))
             .then(|| invocation.clone()),
+            invocation_trace: is_node_repl_backed_connector(
+                &invocation.server,
+                metadata.connector_id.as_deref(),
+            )
+            .then(|| codex_otel::SpanLink::capture(&Span::current()))
+            .flatten(),
             metadata,
             review_context,
             requested_reviewer,

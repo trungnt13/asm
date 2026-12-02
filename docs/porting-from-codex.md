@@ -229,7 +229,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/asm`](https://github.com/trungnt13/asm). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `84b853b217c6d43cef0b79391bd7d80f26680de3`, 2026-12-01. Subject: Allow larger text entries in Guardian context budgets (#65071).
+Last incorporated commit: `0f5e7be1a72a27341597f4ddf71ed90983e11093`, 2026-12-02. Subject: Show workload identity account details in login status (#65317).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
@@ -822,6 +822,8 @@ V2 uses plaintext between parents and children. Upstream marks `message` on `spa
 - After initialization, `asmTranscript/enable` with `version: 1` enables display for this connection. TUI opts in before reads and after reconnect. Without opt-in, omit `interAgentMessage` from snapshots, paginated display, and live notifications. Keep normal history, collaboration summaries, context, and storage cursors. For unsupported clients, skip display-only item or timeline pages until a visible row or EOF. Do not stop on empty filtered pages or show communication as user messages.
 - Check affected live display and Desktop rendering. A stock-reader pass does not prove Desktop rendering.
 - At upstream sync, search agent tools for `with_encrypted`, `encrypted` schema markers, and `AgentMessage::Encrypted` producers. Missed markers deliver ciphertext as plaintext.
+
+For retained V3 sessions, preserve automatic child completion results. Honor `disable_direct_message` in both versions, including when a message board is used through Code Mode. Do not require direct messaging to start or resume workers. Preserve V3 stop and durable explicit parent-message delivery where configured.
 
 ### Multiline-aware Enter
 

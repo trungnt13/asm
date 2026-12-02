@@ -3950,7 +3950,12 @@ async fn try_run_sampling_request(
                 end_turn,
                 ..
             } => {
-                let retry_prompt = resampling.finish_response(end_turn, token_usage.is_some());
+                let retry_prompt = resampling.finish_response(
+                    end_turn,
+                    token_usage.is_some(),
+                    stream.upstream_request_id.as_deref(),
+                    &response_id,
+                );
                 output_tokens_per_second = token_usage
                     .as_ref()
                     .zip(generation_duration_ms)
