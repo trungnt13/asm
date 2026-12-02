@@ -245,7 +245,15 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
-        let turn = self.state.turn.lock().await.take();
+        let (turn, cursor_slot) = {
+            let mut slot = self.state.turn.lock().await;
+            if self.state.runtime == NativeRuntime::CursorAgent {
+                // Keep the cancelled turn reachable if forced interruption drops the drain.
+                (slot.clone(), Some(slot))
+            } else {
+                (slot.take(), None)
+            }
+        };
         if let Some(turn) = turn {
             turn.cancel.cancel();
             // Yielded cells outlive exec: revoke them and drain callbacks before a clean checkpoint.
@@ -275,6 +283,9 @@ impl ExternalMessageBridge {
                     .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
                     .and_then(std::convert::identity)
             };
+            if let Some(mut slot) = cursor_slot {
+                *slot = None;
+            }
             if let Err(error) = result {
                 self.stop.cancel();
                 return Err(error);
