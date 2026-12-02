@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import platform
+import signal
 import statistics
 import tempfile
 from pathlib import Path
@@ -14,6 +15,9 @@ from bench_resume import measure_resume
 
 
 async def benchmark(args):
+    asyncio.get_running_loop().add_signal_handler(
+        signal.SIGTERM, asyncio.current_task().cancel
+    )
     packages = {
         "baseline": args.baseline.resolve(),
         "candidate": args.candidate.resolve(),
@@ -23,10 +27,21 @@ async def benchmark(args):
         hashes = {}
         components = [binary]
         if args.workload != "resume":
-            components.append(binary.with_name("codex-code-mode-host"))
+            host = binary.with_name("codex-code-mode-host")
+            if binary.parent.name == "codex-resources":
+                raise ValueError("Pass the packaged CLI from bin, not codex-resources")
+            package = binary.parent.parent
+            bundled = package / "codex-resources" / host.name
+            if (
+                binary.parent.name == "bin"
+                and (package / "codex-package.json").is_file()
+                and bundled.is_file()
+            ):
+                host = bundled
+            components.append(host)
         for component in components:
             with component.open("rb") as stream:
-                hashes[component.name] = hashlib.file_digest(
+                hashes[str(component)] = hashlib.file_digest(
                     stream, "sha256"
                 ).hexdigest()
         identities[label] = {"binary": str(binary), "sha256": hashes}

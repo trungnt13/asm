@@ -19,6 +19,8 @@ async def measure_resume(binary: Path, directory: Path) -> dict[str, float]:
     directory = directory.resolve(strict=True)
     home = directory / "resume-home"
     home.mkdir(mode=0o700)
+    scratch = directory / "tmp"
+    scratch.mkdir(mode=0o700)
     workspace = home / "workspace"
     workspace.mkdir()
     expected = _write_rollout(home, workspace)
@@ -63,7 +65,7 @@ trust_level = "untrusted"
                     "PATH": os.defpath,
                     "HOME": str(home),
                     "CODEX_HOME": str(home),
-                    "TMPDIR": str(home),
+                    "TMPDIR": str(scratch),
                     "GIT_CEILING_DIRECTORIES": str(home),
                 },
                 stdin=asyncio.subprocess.PIPE,
@@ -108,6 +110,7 @@ trust_level = "untrusted"
             )
             finished = time.perf_counter()
             _verify_resume(result, expected)
+            server.stdin.close()
             await server.communicate()
             if server.returncode:
                 raise RuntimeError(f"App-server exited with {server.returncode}")

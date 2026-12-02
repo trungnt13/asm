@@ -148,7 +148,7 @@ successful full build before claiming runner feasibility.
 
 ## Benchmark a PGO change
 
-Use the packaged CLI and its matching sibling Code Mode host on Linux with Python 3.11+. First
+Use the packaged CLI and its matching Code Mode host on Linux with Python 3.11+. First
 supply the same release binary twice to measure run-to-run noise. Then compare
 the current and proposed profiles using the same source, target, toolchain,
 V8 archive and build flags. Leave the machine idle. Do not time an instrumented
