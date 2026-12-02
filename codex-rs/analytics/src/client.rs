@@ -905,6 +905,15 @@ analytics_methods! {
         ));
     }
 
+    pub fn track_mcp_runtime_refresh(
+        &self,
+        event: crate::mcp_runtime_refresh::McpRuntimeRefreshEvent,
+    ) {
+        self.record_fact(AnalyticsFact::Custom(
+            CustomAnalyticsFact::McpRuntimeRefresh(Box::new(event)),
+        ));
+    }
+
     pub fn track_image_preparation(&self, fact: ImagePreparationFact) {
         self.record_fact(AnalyticsFact::Custom(
             CustomAnalyticsFact::ImagePreparation(Box::new(fact)),

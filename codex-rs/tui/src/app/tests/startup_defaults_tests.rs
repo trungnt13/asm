@@ -303,6 +303,7 @@ async fn fresh_startup_uses_server_defaults_with_explicit_and_managed_precedence
         ("cli_effort", true, None, Some("low"), None),
         ("cli_provider", false, None, None, Some("openai")),
         ("kv_provider", false, None, None, Some("openai")),
+        ("profile_workspace", false, None, None, None),
         ("profile_model", false, Some("profile-model"), None, None),
         ("profile_effort", false, None, Some("low"), None),
         ("managed", true, Some("managed-model"), Some("medium"), None),
@@ -358,6 +359,9 @@ requires_openai_auth = false
         let mut cli_kv_overrides = Vec::new();
         let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
         match choice {
+            "embedded_saved" => harness_overrides
+                .additional_writable_roots
+                .push(client_home.path().canonicalize()?.abs().into_path_buf()),
             "tier_reset" => harness_overrides.service_tier = Some(None),
             "disabled_fast" => cli_kv_overrides.extend([
                 ("service_tier".into(), "fast".into()),
@@ -395,16 +399,20 @@ requires_openai_auth = false
                         .map(|key| (format!("approval_policy.granular.{key}"), true.into())),
                 );
             }
-            "profile_model" | "profile_effort" => {
+            "profile_model" | "profile_effort" | "profile_workspace" => {
                 let path = client_home.path().join("work.config.toml");
-                std::fs::write(
-                    &path,
-                    if choice == "profile_model" {
-                        "model = \"profile-model\"\n"
-                    } else {
-                        "model_reasoning_effort = \"low\"\n"
-                    },
-                )?;
+                let profile = match choice {
+                    "profile_model" => "model = \"profile-model\"\n",
+                    "profile_effort" => "model_reasoning_effort = \"low\"\n",
+                    _ => {
+                        std::fs::write(
+                            client_home.path().join("config.toml"),
+                            "model = 'client-model'\n",
+                        )?;
+                        "default_permissions = ':workspace'\n"
+                    }
+                };
+                std::fs::write(&path, profile)?;
                 loader_overrides.user_config_path = Some(path.abs());
                 loader_overrides.user_config_profile = Some("work".parse()?);
             }
@@ -452,7 +460,7 @@ requires_openai_auth = false
             LoaderOverrides {
                 user_config_path: Some(server_home.path().join("config.toml").abs()),
                 system_requirements_path: Some(server_home.path().join("requirements.toml")),
-                ..LoaderOverrides::default()
+                ..LoaderOverrides::without_managed_config_for_tests()
             },
         )
         .await?;
@@ -533,8 +541,11 @@ requires_openai_auth = false
             serde_json::json!(expected_reviewer),
             "{choice}"
         );
+        if choice == "profile_workspace" {
+            assert_eq!(started.session.approvals_reviewer, ApprovalsReviewer::User);
+        }
         let expected_policy = match choice {
-            "typed_reviewer" => Some(AskForApproval::OnRequest),
+            "typed_reviewer" | "profile_workspace" => Some(AskForApproval::OnRequest),
             "kv_model" | "profile_model" | "profile_effort" => Some(AskForApproval::Never),
             _ => None,
         };
@@ -556,6 +567,12 @@ requires_openai_auth = false
             );
         }
         if choice == "embedded_saved" {
+            assert!(
+                started
+                    .session
+                    .runtime_workspace_roots
+                    .contains(&client_home.path().canonicalize()?.abs().into())
+            );
             assert_eq!(
                 started.session.approvals_reviewer,
                 ApprovalsReviewer::AutoReview
@@ -617,6 +634,8 @@ requires_openai_auth = false
                 .await?;
             let turn = &recorded_params(&requests, "turn/start")[0];
             assert!(turn["approvalsReviewer"].is_null());
+            assert!(turn["runtimeWorkspaceRoots"].is_null());
+            assert!(turn["cwd"].is_null());
             assert_eq!(
                 turn["approvalPolicy"],
                 serde_json::json!(expected_turn_policy)
@@ -625,6 +644,56 @@ requires_openai_auth = false
         server.shutdown().await?;
         proxy.await??;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_prompt_uses_the_workspace_selected_after_startup() -> Result<()> {
+    use codex_app_server_protocol::ThreadSettingsUpdateParams;
+    use codex_app_server_protocol::TurnEnvironmentParams;
+    use core_test_support::responses;
+
+    let (mut app, _events, mut ops) = make_test_app_with_channels().await;
+    let model = responses::start_mock_server().await;
+    let sent = responses::mount_sse_once(&model, responses::sse_completed("ok")).await;
+    app_test_support::MockResponsesConfig::new(&model.uri()).write(&app.config.codex_home)?;
+    app.config = app
+        .rebuild_config_for_cwd(app.config.cwd.to_path_buf())
+        .await?;
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let started = server.start_thread(&app.config).await?;
+    let thread_id = started.session.thread_id;
+    app.pending_startup_thread_start = true;
+    app.handle_startup_thread_started(&mut server, Ok(started))
+        .await?;
+
+    // Another client changes the environment before the TUI receives the update.
+    let workspace = tempdir()?;
+    let selected = dunce::canonicalize(workspace.path())?;
+    assert!(
+        server
+            .thread_settings_update(ThreadSettingsUpdateParams {
+                thread_id: thread_id.to_string(),
+                environments: Some(vec![TurnEnvironmentParams {
+                    environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+                    cwd: selected.clone().abs().into(),
+                    runtime_workspace_roots: None,
+                }]),
+                ..Default::default()
+            })
+            .await?
+    );
+    app.chat_widget.insert_str("first prompt");
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    app.submit_thread_op(&mut server, thread_id, next_user_turn_op(&mut ops))
+        .await?;
+    super::super::safety_buffering::wait_for_turn_completed(&mut app, &mut server, thread_id).await;
+    // Match the unique leaf so XML escaping in the temporary directory prefix is irrelevant.
+    let leaf = selected.file_name().unwrap().to_string_lossy();
+    let cwd = format!("{leaf}</cwd>");
+    let input = sent.single_request().message_input_texts("user");
+    assert!(input.iter().any(|message| message.contains(&cwd)));
+    server.shutdown().await?;
     Ok(())
 }
 
@@ -868,7 +937,7 @@ async fn startup_with_server_defaults() -> Result<()> {
     let projectless_cwd = tempdir()?;
     std::fs::write(
         client_home.path().join("config.toml"),
-        "model = \"client-model\"\nmodel_reasoning_effort = \"low\"\n",
+        "model = \"client-model\"\nmodel_reasoning_effort = \"low\"\napproval_policy = \"never\"\n",
     )?;
     std::fs::write(
         server_home.path().join("config.toml"),

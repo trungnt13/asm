@@ -330,9 +330,9 @@ async fn late_host_accounting_provider_is_not_used() -> Result<()> {
         .await?;
     let late = Arc::new(HostAccounting::default());
     // This real Guardian policy replays accepted text only after Completed.
-    test.codex
-        .thread_extension_data()
-        .insert(codex_guardian_reviewer::DenialResample::default());
+    test.codex.thread_extension_data().insert(
+        codex_guardian_reviewer::ReviewResponseSelection::new(/*reconsider_denials*/ true),
+    );
     test.codex
         .thread_extension_data()
         .insert(late.clone() as Arc<dyn AgentUsageAccounting>);

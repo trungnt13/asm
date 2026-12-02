@@ -136,12 +136,11 @@ pub trait AgentControl: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Report the terminal result to the parent and completion activity to the task
-    /// initiator. Local delivery remains best effort and uses the reporting runtime's
-    /// diagnostic trace; it is not deduplicated.
+    /// Report completion activity and deliver results. Local delivery is best effort.
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,
+        version: MultiAgentVersion,
         trace: &'a ThreadTraceContext,
     ) -> BoxFuture<'a, ()>;
 

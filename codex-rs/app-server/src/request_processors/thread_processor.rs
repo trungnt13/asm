@@ -720,6 +720,7 @@ impl ThreadRequestProcessor {
 
     pub(crate) async fn thread_sample(
         &self,
+        request_id: &ConnectionRequestId,
         params: ThreadSampleParams,
         rpc_gate: Arc<ConnectionRpcGate>,
         context: RequestContext,
@@ -747,6 +748,8 @@ impl ThreadRequestProcessor {
             },
             &self.background_tasks,
             rpc_gate,
+            &self.outgoing,
+            request_id,
         )
         .await
     }

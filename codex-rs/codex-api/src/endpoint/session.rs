@@ -105,6 +105,9 @@ impl<T: HttpTransport> EndpointSession<T> {
                 let transport = &self.transport;
                 async move {
                     let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+                    if let Some(telemetry) = &self.request_telemetry {
+                        telemetry.on_dispatch();
+                    }
                     transport.execute(req).await
                 }
             },
@@ -146,6 +149,9 @@ impl<T: HttpTransport> EndpointSession<T> {
                 let transport = &self.transport;
                 async move {
                     let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+                    if let Some(telemetry) = &self.request_telemetry {
+                        telemetry.on_dispatch();
+                    }
                     // Each retry gets its own start; failed attempts and backoff are excluded.
                     let request_started_at = Instant::now();
                     let stream = transport.stream(req).await?;

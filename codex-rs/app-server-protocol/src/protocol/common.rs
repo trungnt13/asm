@@ -2121,6 +2121,8 @@ server_notification_definitions! {
     #[experimental("thread/settings/updated")]
     ThreadSettingsUpdated => "thread/settings/updated" (v2::ThreadSettingsUpdatedNotification),
     ThreadTokenUsageUpdated => "thread/tokenUsage/updated" (v2::ThreadTokenUsageUpdatedNotification),
+    #[experimental("thread/sample/textDelta")]
+    ThreadSampleTextDelta => "thread/sample/textDelta" (v2::ThreadSampleTextDeltaNotification),
     TurnStarted => "turn/started" (v2::TurnStartedNotification),
     ReasoningEffortUpdated => "turn/reasoningEffortUpdated" (v2::ReasoningEffortUpdatedNotification),
     #[experimental("thread/system1Updated")]
