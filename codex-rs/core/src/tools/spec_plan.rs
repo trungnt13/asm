@@ -1374,7 +1374,14 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         .experimental_supported_tools
         .iter()
         .any(|tool| tool == "clock");
-    if current_time_reminder_enabled || model_has_clock {
+    if current_time_reminder_enabled
+        || model_has_clock
+        || context
+            .model_info
+            .experimental_supported_tools
+            .iter()
+            .any(|tool| tool == "clock_on_demand")
+    {
         registry.add(CurrentTimeHandler);
     }
     if features.enabled(Feature::SleepTool)

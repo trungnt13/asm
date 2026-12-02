@@ -48,7 +48,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 484000,
@@ -98,7 +98,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true
     },
@@ -146,7 +146,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true
     },
@@ -198,7 +198,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 372000
@@ -251,7 +251,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 372000
@@ -304,7 +304,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 300000
@@ -336,7 +336,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true
     },
@@ -384,7 +384,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 372000
@@ -429,7 +429,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "context_window": 372000
@@ -480,7 +480,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": false,
       "model_provider": "fireworks",
@@ -505,7 +505,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "model_provider": "fireworks",
       "input_modalities": ["text"],
@@ -559,7 +559,7 @@
         "mode": "tokens",
         "limit": 10000
       },
-      "experimental_supported_tools": [],
+      "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
       "model_provider": "gemini",
