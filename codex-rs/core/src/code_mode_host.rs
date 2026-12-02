@@ -332,7 +332,8 @@ impl HostRpc {
 
 struct HostConnection {
     io: tokio::io::Join<ChildStdout, ChildStdin>,
-    child: Option<Child>,
+    // Fields drop in order: close the transport before waiting for the host.
+    _child: ReapHost,
     alive: Arc<AtomicBool>,
 }
 
@@ -375,7 +376,7 @@ impl HostConnection {
         }
         Ok(Self {
             io: tokio::io::join(stdout, stdin),
-            child: Some(child),
+            _child: ReapHost(child),
             alive: Arc::new(AtomicBool::new(true)),
         })
     }
@@ -412,14 +413,23 @@ impl AsyncWrite for HostConnection {
 impl Drop for HostConnection {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
-        if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    let _ = child.wait().await;
-                });
+    }
+}
+
+struct ReapHost(Child);
+
+impl Drop for ReapHost {
+    fn drop(&mut self) {
+        // Runtime teardown can cancel async cleanup. Give the host a bounded
+        // chance to finish on EOF even when this is the last runtime worker.
+        let deadline = std::time::Instant::now() + Duration::from_secs(/*secs*/ 1);
+        while let Ok(None) = self.0.try_wait() {
+            if std::time::Instant::now() >= deadline {
+                break;
             }
+            std::thread::sleep(Duration::from_millis(/*millis*/ 5));
         }
+        // kill_on_drop handles a host that did not exit.
     }
 }
 
