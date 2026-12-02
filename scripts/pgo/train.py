@@ -195,7 +195,14 @@ async def session(index, turns, children, sandbox, raw):
             elif turn == 2:
                 prompt += "Recall the original output-format constraint from history, add optional --min-ms CLI filtering of totals, demonstrate default and threshold 5. Run unittest. "
             else:
-                prompt += f"Create scenario-{turn}.jsonl with varied valid data, verify default and --min-ms 5 output via actual tools, run unittest. Relate one result to previous turns without changing default behavior. "
+                prompt += (
+                    f"Create scenario-{turn}.jsonl with varied valid data. In one Code Mode cell, read the JSONL "
+                    "and run cli.py on it with and without --min-ms 5 in parallel. In JavaScript, parse the rows, "
+                    "sum durations by tool, then filter those totals at >= 5. Parse both CLI outputs as JSON and "
+                    "compare their keys and values against the respective expected totals. "
+                    "Emit a compact pass or the mismatches, not the raw rows. Run unittest and relate one "
+                    "result to previous turns without changing default behavior. "
+                )
             prompt += "Batch shell checks in one code-mode execution where practical; keep tool outputs short. Final answer below 80 words; finish TURN_OK only after checks pass."
             child_ids = []
             (d / f"prompt-{turn:02}.txt").write_text(prompt)
