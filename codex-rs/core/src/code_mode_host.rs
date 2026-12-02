@@ -376,7 +376,7 @@ impl HostConnection {
         }
         Ok(Self {
             io: tokio::io::join(stdout, stdin),
-            _child: ReapHost(child),
+            _child: ReapHost(Some(child)),
             alive: Arc::new(AtomicBool::new(true)),
         })
     }
@@ -416,20 +416,33 @@ impl Drop for HostConnection {
     }
 }
 
-struct ReapHost(Child);
+struct ReapHost(Option<Child>);
 
 impl Drop for ReapHost {
     fn drop(&mut self) {
-        // Runtime teardown can cancel async cleanup. Give the host a bounded
-        // chance to finish on EOF even when this is the last runtime worker.
-        let deadline = std::time::Instant::now() + Duration::from_secs(/*secs*/ 1);
-        while let Ok(None) = self.0.try_wait() {
-            if std::time::Instant::now() >= deadline {
-                break;
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        // The PGO trainer sets LLVM_PROFILE_FILE. Only it needs to wait for
+        // normal exit before merging counters; ordinary retirement must not block.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(/*secs*/ 1);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(/*millis*/ 5));
+                    }
+                    Ok(None) | Err(_) => break,
+                }
             }
-            std::thread::sleep(Duration::from_millis(/*millis*/ 5));
         }
-        // kill_on_drop handles a host that did not exit.
+        let _ = child.start_kill();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
     }
 }
 
