@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { Agent as HttpAgent, request as httpRequest } from "node:http";
-import { register } from "node:module";
+import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
+import http2 from "node:http2";
+import { register, syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,6 +24,7 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
+let blockedHttp2 = false;
 
 class Rejection extends Error {
   constructor(code) {
@@ -35,6 +37,8 @@ function errorCode(error) {
   if (error instanceof Rejection) return error.code;
   if (error?.name === "AuthenticationError" || error?.code === "unauthenticated") return "authentication";
   if (error?.name === "RateLimitError" || error?.code === "resource_exhausted") return "usage_limit";
+  if (blockedHttp2) return "proxy_http2";
+  if (error?.name === "NetworkError" || error?.name === "TimeoutError") return "network";
   return "sdk_error";
 }
 
@@ -276,8 +280,37 @@ async function completedCheckpoint(run, result) {
 }
 
 async function init(frame) {
+  emit({ type: "setup_phase", phase: "sdk_import" });
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
+  // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
+  const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
+  if (httpsProxy) {
+    if (typeof http.setGlobalProxyFromEnv !== "function") throw new Rejection("proxy_node");
+    const httpProxy = process.env.http_proxy || process.env.HTTP_PROXY || httpsProxy;
+    const proxyUrl = (value) => {
+      const url = URL.parse(value);
+      if (url?.protocol !== "http:" && url?.protocol !== "https:") throw new Rejection("proxy_config");
+      return url.href;
+    };
+    try {
+      // Node's fetch and HTTPS client disagree on bypass rules. The SDK uses the proxy;
+      // ASM's authenticated loopback requests already have their own direct agent.
+      delete process.env.no_proxy;
+      delete process.env.NO_PROXY;
+      http.setGlobalProxyFromEnv({
+        https_proxy: proxyUrl(httpsProxy),
+        http_proxy: proxyUrl(httpProxy),
+      });
+    } catch {
+      throw new Rejection("proxy_config");
+    }
+    http2.connect = () => {
+      blockedHttp2 = true;
+      throw new Rejection("proxy_http2");
+    };
+    syncBuiltinESMExports();
+  }
   const packageDir = join(sdkRoot, "node_modules/@cursor/sdk");
   let sdk;
   try {
@@ -304,7 +337,13 @@ async function init(frame) {
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("sdk_missing");
   }
+  if (httpsProxy) {
+    if (typeof sdk.Cursor.configure !== "function") throw new Rejection("sdk_version");
+    // Model discovery makes a privacy-mode RPC before it fetches the catalog.
+    sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
+  }
 
+  emit({ type: "setup_phase", phase: "local_setup" });
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
@@ -322,6 +361,7 @@ async function init(frame) {
   }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
+  emit({ type: "setup_phase", phase: "model_list" });
   const models = await sdk.Cursor.models.list({ apiKey });
   const id = parsed[1];
   const catalog = models.find((model) => model.id === id) ??
@@ -356,6 +396,7 @@ async function init(frame) {
     },
   };
   if (resume) {
+    emit({ type: "setup_phase", phase: "agent_resume" });
     agent = await sdk.Agent.resume(resume.agentId, options);
     if (agent.agentId !== resume.agentId) throw new Rejection("checkpoint");
     // Agent.resume closes an orphaned run only when its owner process is dead. ASM never forces preemption.
@@ -366,6 +407,7 @@ async function init(frame) {
     // Base instructions travel in the first prompt, so an interrupted first run without a checkpoint lost them.
     firstPrompt = resume.kind === "warm" && interruptedRoot === null;
   } else {
+    emit({ type: "setup_phase", phase: "agent_create" });
     agent = await sdk.Agent.create(options);
   }
   if (firstPrompt) baseInstructions = frame.systemInstructions;
@@ -375,6 +417,7 @@ async function init(frame) {
 }
 
 async function prompt(frame, turn) {
+  blockedHttp2 = false;
   try {
     if (frame.toolAccess !== "normal" && frame.toolAccess !== "recoveryReview") throw new Rejection("tool_boundary");
     const customTools = frame.toolAccess === "normal" ? await toolDefinitions(turn) : {};
@@ -425,7 +468,8 @@ async function prompt(frame, turn) {
     if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     emit({ type: "assistant_end" });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      receivedMailBatches: turn.receivedMailBatches, code: result.error && errorCode(result.error) };
+      receivedMailBatches: turn.receivedMailBatches,
+      code: result.status === "error" ? errorCode(result.error) : undefined };
     if (durableSession && result.status === "finished") {
       try {
         response.checkpoint = await completedCheckpoint(run, result);
