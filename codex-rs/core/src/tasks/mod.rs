@@ -852,7 +852,7 @@ impl Session {
         let can_continue = regular_output.is_some()
             && !crate::external_runtime::is_native_model(&turn_context.model_info().slug)
             && turn_context.terminal_error.lock().await.is_none()
-            && !self.work_budget().is_exhausted();
+            && !self.work_gate().is_exhausted();
         let finishing = CancellationToken::new();
         let finish_recording = finishing.clone().drop_guard();
         let (

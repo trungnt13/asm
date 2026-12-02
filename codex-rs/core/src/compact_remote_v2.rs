@@ -220,7 +220,7 @@ async fn run_remote_compact_task_inner(
             return Err(error);
         }
     }
-    let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
+    let started_item = if candidate.is_none() {
         let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
         sess.emit_turn_item_started(turn_context, &item).await;
         Some(item)
@@ -274,7 +274,10 @@ async fn run_remote_compact_task_inner(
     } else {
         result
     };
-    let result = sess.finish_compaction(turn_context, phase, result);
+    let result = result.and_then(|installed| {
+        sess.check_work_gate()?;
+        Ok(installed)
+    });
     match result {
         Ok(installed) => Ok(installed),
         Err(err)
@@ -474,7 +477,7 @@ async fn collect_compaction_output(
                                 charge: hook_output,
                             };
                             let _ = sess
-                                .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                                .report_inference_usage(&turn_context.sub_id, &usage)
                                 .await;
                         }
                         CompactionRequestKind::Foreground(_) => {
@@ -528,7 +531,7 @@ async fn collect_compaction_output(
                 }
                 // Both callers consumed this response. Whether it contains an
                 // installable summary is a separate decision below.
-                sess.record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                sess.report_inference_usage(&turn_context.sub_id, &usage)
                     .await?;
                 completed_response_id = Some(response_id);
                 completed_token_usage = usage.provider;
@@ -1584,13 +1587,13 @@ mod tests {
             assert!(
                 matches!(result, Err(ref err) if matches!(err.details(), CodexErrorDetails::TurnAborted))
             );
-            assert!(!sess.work_budget().is_exhausted());
+            assert!(!sess.work_gate().is_exhausted());
             assert!(accounting.reports.lock().unwrap().is_empty());
             return;
         }
         assert!(matches!(result, Err(ref err)
             if matches!(err.details(), CodexErrorDetails::ResponseIncomplete(_))));
-        assert!(sess.work_budget().is_exhausted());
+        assert!(sess.work_gate().is_exhausted());
         assert_eq!(
             *accounting.reports.lock().unwrap(),
             vec![AgentUsageReport {

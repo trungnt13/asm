@@ -329,7 +329,7 @@ impl ToolCallRuntime {
                 let _message_admission = message_admission?;
                 // A response replayed after settlement can already have exhausted the budget.
                 // Record its denial without waiting for a handler that will never start.
-                if session.work_budget().is_exhausted() {
+                if session.work_gate().is_exhausted() {
                     tracing::Span::current().record("aborted", true);
                     record_result_ready(&turn.sub_id, &dispatch_tool_name, &dispatch_call_id);
                     return Err(ToolDispatchError::Aborted(ToolAbort::BeforeDispatch));
@@ -1068,22 +1068,9 @@ mod tests {
         }
     }
 
-    #[test_case::test_case(false; "posted cost checked after the slot opens")]
     #[tokio::test]
-    async fn completed_and_budget_stopped_tools_report_their_own_lifecycle(
-        weighted: bool,
-    ) -> anyhow::Result<()> {
+    async fn completed_and_budget_stopped_tools_report_their_own_lifecycle() -> anyhow::Result<()> {
         let (mut session, turn_context) = crate::session::tests::make_session_and_context().await;
-        session
-            .work_budget()
-            .configure(crate::config::RolloutBudgetConfig {
-                enforce_limit: true,
-                limit_budget: 1.0,
-                reminder_at_context_start: weighted,
-                reminder_at_remaining_tokens: Vec::new(),
-                sampling_token_weight: if weighted { f64::MAX } else { 1.0 },
-                prefill_token_weight: 1.0,
-            });
         let lifecycle = Arc::new(PausedToolLifecycle::default());
         let mut builder =
             codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();
@@ -1169,19 +1156,12 @@ mod tests {
         })
         .await
         .expect("the tool should be queued behind the held slot");
-        let usage = codex_protocol::protocol::TokenUsage {
-            output_tokens: 2,
-            ..Default::default()
-        };
-        let bill = session
-            .record_rollout_budget_usage("peer-turn", &usage.into())
-            .await;
-        bill?;
-        assert!(session.work_budget().is_exhausted());
+        session.work_gate().stop_new_work();
+        assert!(session.work_gate().is_exhausted());
         cancellation_token.cancel();
         // Let the caller observe cancellation while the already-finished handler is held.
         assert!(futures::poll!(response.as_mut()).is_pending());
-        // Both waiting handlers must see the posted stop themselves.
+        // Both waiting handlers must see the shared stop themselves.
         lifecycle.release_start.notify_one();
         let held_reply = tokio::time::timeout(Duration::from_secs(1), held).await??;
         let expected_denial = "rollout budget exhausted";

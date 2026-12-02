@@ -303,16 +303,6 @@ async fn mcp_budget_stop_at_handoff(phase: McpPause) -> anyhow::Result<()> {
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     extensions.tool_lifecycle_contributor(observer.clone());
     session.services.extensions = Arc::new(extensions.build());
-    session
-        .work_budget()
-        .configure(crate::config::RolloutBudgetConfig {
-            enforce_limit: true,
-            limit_budget: 1.0,
-            reminder_at_context_start: false,
-            reminder_at_remaining_tokens: Vec::new(),
-            sampling_token_weight: 1.0,
-            prefill_token_weight: 1.0,
-        });
     {
         let mut state = session.state.lock().await;
         let config = Arc::make_mut(&mut state.session_configuration.original_config_do_not_use);
@@ -364,13 +354,7 @@ async fn mcp_budget_stop_at_handoff(phase: McpPause) -> anyhow::Result<()> {
         () = observer.entered.notified() => {}
         reply = &mut response => anyhow::bail!("MCP call finished before the observer paused: {reply:?}"),
     }
-    let usage = codex_protocol::protocol::TokenUsage {
-        output_tokens: 2,
-        ..Default::default()
-    };
-    session
-        .record_rollout_budget_usage("peer-turn", &usage.into())
-        .await?;
+    session.work_gate().stop_new_work();
     observer.release.notify_one();
     let reply = response.await?;
     let (count, outcome) = match phase {

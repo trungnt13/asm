@@ -449,7 +449,7 @@ pub struct ModelClient {
     subagent_collaboration_disabled: bool,
     continue_when_model_at_capacity: bool,
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
-    budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
+    work_gate: Option<Arc<crate::RolloutWorkGate>>,
     executed_tool_calls: Option<ExecutedToolCalls>,
     // Resolved once when the session is created, like other session feature flags.
     api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
@@ -871,7 +871,7 @@ impl ModelClient {
             subagent_collaboration_disabled: false,
             continue_when_model_at_capacity: false,
             request_contributors,
-            budget_policy: None,
+            work_gate: None,
             executed_tool_calls: None,
             api_key_cyber_access_programs:
                 cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
@@ -889,11 +889,8 @@ impl ModelClient {
         self
     }
 
-    pub(crate) fn with_budget_policy(
-        mut self,
-        policy: crate::rollout_budget::ThreadBudgetPolicy,
-    ) -> Self {
-        self.budget_policy = Some(policy);
+    pub(crate) fn with_work_gate(mut self, work_gate: Arc<crate::RolloutWorkGate>) -> Self {
+        self.work_gate = Some(work_gate);
         self
     }
 
@@ -1596,10 +1593,9 @@ impl ModelClient {
         Ok(request)
     }
 
-    fn check_generation_start(&self, metadata: &CodexResponsesMetadata) -> Result<()> {
-        if let Some(policy) = &self.budget_policy {
-            let _ = metadata;
-            policy.check_start()?;
+    fn check_generation_start(&self) -> Result<()> {
+        if let Some(work_gate) = &self.work_gate {
+            work_gate.check_start()?;
         }
         Ok(())
     }
@@ -2476,7 +2472,7 @@ impl ResponsesHttpExecutor<'_> {
             {
                 continue;
             }
-            self.client.check_generation_start(responses_metadata)?;
+            self.client.check_generation_start()?;
             let interceptors = crate::model_request::prepare(
                 &self.client.request_contributors,
                 &thread_id,
@@ -2892,7 +2888,7 @@ impl ModelClientSession {
                 &responses_headers,
             );
             if !warmup {
-                self.client.check_generation_start(responses_metadata)?;
+                self.client.check_generation_start()?;
             }
             let interceptors = crate::model_request::prepare(
                 &self.client.request_contributors,

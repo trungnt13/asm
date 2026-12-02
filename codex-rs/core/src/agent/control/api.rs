@@ -19,7 +19,6 @@ use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
 use crate::codex_thread::GuardianRootSnapshot;
 use crate::codex_thread::ThreadConfigSnapshot;
-use crate::rollout_budget::RolloutBudgetReminder;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -29,16 +28,11 @@ use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::TokenUsage;
 use codex_rollout_trace::ThreadTraceContext;
 use futures::future::BoxFuture;
 use std::collections::HashSet;
 
 impl AgentControl for LocalAgentControl {
-    fn native_rollout_budget(&self) -> Option<std::sync::Arc<crate::RolloutBudget>> {
-        Some(std::sync::Arc::clone(&self.runtime.rollout_budget))
-    }
-
     fn identity(&self) -> SessionId {
         self.session_id()
     }
@@ -349,14 +343,6 @@ impl AgentControl for LocalAgentControl {
         self.execution_guard(version, source)
     }
 
-    fn record_usage(
-        &self,
-        usage: Option<TokenUsage>,
-        hook_units: f64,
-    ) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.record_rollout_budget_usage(usage.as_ref(), hook_units) })
-    }
-
     fn turn_finished<'a>(
         &'a self,
         outcome: AgentTurnOutcome,
@@ -377,24 +363,5 @@ impl AgentControl for LocalAgentControl {
 
     fn get_guardian_package(&self, agent: ThreadId) -> BoxFuture<'_, Option<GuardianRootSnapshot>> {
         Box::pin(self.root_user_authorization(agent))
-    }
-
-    fn pending_budget_reminder<'a>(
-        &'a self,
-        agent: ThreadId,
-        window: &'a str,
-    ) -> BoxFuture<'a, Option<RolloutBudgetReminder>> {
-        Box::pin(async move { LocalAgentControl::pending_budget_reminder(self, agent, window) })
-    }
-
-    fn mark_budget_reminder_delivered<'a>(
-        &'a self,
-        agent: ThreadId,
-        window: &'a str,
-        reminder: RolloutBudgetReminder,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            LocalAgentControl::mark_budget_reminder_delivered(self, agent, window, reminder);
-        })
     }
 }

@@ -6310,8 +6310,7 @@ enum ToolDispatchCase {
     AfterComplete,
     SyncHook,
     InterruptedHook,
-    ExhaustedHook,
-    OverflowHook(AgentRuntimeOwnership),
+    OverflowHook,
 }
 
 #[test_case::test_case(ToolDispatchCase::Eager; "default runs the tool before the response ends")]
@@ -6319,45 +6318,37 @@ enum ToolDispatchCase {
 #[test_case::test_case(ToolDispatchCase::AfterComplete; "buffered text and tools wait for completion")]
 #[test_case::test_case(ToolDispatchCase::SyncHook; "streaming text and tools do not wait for synchronous pricing")]
 #[test_case::test_case(ToolDispatchCase::InterruptedHook; "interrupt discards the held response and its charge")]
-#[test_case::test_case(ToolDispatchCase::ExhaustedHook; "the response bill blocks its own tool")]
-#[test_case::test_case(ToolDispatchCase::OverflowHook(AgentRuntimeOwnership::Host); "an overflowing hook charge never reaches the host")]
-#[test_case::test_case(ToolDispatchCase::OverflowHook(AgentRuntimeOwnership::Controller); "a native overflow closes even the largest allowance")]
+#[test_case::test_case(ToolDispatchCase::OverflowHook; "an overflowing hook charge never reaches the host")]
 #[tokio::test]
 async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) -> Result<()> {
     skip_if_no_network!(Ok(()));
     use ToolDispatchCase::AfterComplete;
     use ToolDispatchCase::AsyncHook;
     use ToolDispatchCase::Eager;
-    use ToolDispatchCase::ExhaustedHook;
     use ToolDispatchCase::InterruptedHook;
     use ToolDispatchCase::OverflowHook;
     use ToolDispatchCase::SyncHook;
     const MARKER: &str = "tool-dispatched";
     const STREAMED: &str = "Still streaming.";
 
-    let buffered = matches!(
-        case,
-        AfterComplete | InterruptedHook | ExhaustedHook | OverflowHook(_)
-    );
+    let buffered = matches!(case, AfterComplete | InterruptedHook | OverflowHook);
     let hook_async = match case {
         Eager | AfterComplete => None,
         AsyncHook => Some(true),
-        SyncHook | InterruptedHook | ExhaustedHook | OverflowHook(_) => Some(false),
+        SyncHook | InterruptedHook | OverflowHook => Some(false),
     };
-    // The native controls both spend 98 of 100. Only the successful +3 price
-    // crosses the limit; the failed sibling's reported 999 never counts.
     let price_tools: &[&str] = match case {
+        Eager | AsyncHook | AfterComplete => &[],
         SyncHook => &["failed"],
-        InterruptedHook | ExhaustedHook => &["price", "failed"],
-        OverflowHook(_) => &["price", "second_price"],
-        _ => &[],
+        InterruptedHook => &["price", "failed"],
+        OverflowHook => &["price", "second_price"],
     };
     let pricing = if price_tools.is_empty() {
         None
     } else {
         let server = start_mock_server().await;
         mount_hook_mcp(&server, "billing", price_tools, move |params| {
-            if matches!(case, OverflowHook(_)) {
+            if case == OverflowHook {
                 let output = if params["arguments"]["response_id"] == "first" {
                     json!({"extra_codex_rollout_budget_units":1e308})
                 } else {
@@ -6369,12 +6360,11 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
                        "structuredContent":{"extra_codex_rollout_budget_units":999}})
             } else {
                 // Turn B must report its own 3, not the interrupted first response's 31.
-                let units =
-                    if case == InterruptedHook && params["arguments"]["response_id"] != "second" {
-                        31
-                    } else {
-                        3
-                    };
+                let units = if params["arguments"]["response_id"] == "second" {
+                    3
+                } else {
+                    31
+                };
                 json!({"content":[], "structuredContent":{"extra_codex_rollout_budget_units":units}})
             }
         })
@@ -6386,12 +6376,9 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
         .map(|server| format!("{}/repl", server.uri()));
     let (finish_stream, gate) = oneshot::channel();
     let mut completed = ev_completed_with_tokens("first", /*total_tokens*/ 42);
-    completed["response"]["usage"]["codex_rollout_budget_units"] =
-        json!(if matches!(case, SyncHook | ExhaustedHook) {
-            98
-        } else {
-            1
-        });
+    if matches!(case, InterruptedHook | OverflowHook) {
+        completed["response"]["usage"]["codex_rollout_budget_units"] = json!(1);
+    }
     let first = vec![
         StreamingSseChunk {
             gate: None,
@@ -6427,7 +6414,7 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
         body: sse(vec![ev_response_created("second"), second_bill]),
     }];
     let (server, _) = start_streaming_sse_server(vec![first, second]).await;
-    let accounting = Arc::new(super::rollout_budget::HostAccounting::default());
+    let accounting = Arc::new(super::host_accounting::HostAccounting::default());
     // The first post-hook blocks on this connection until the test closes it.
     let hook_gate = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = hook_gate.local_addr()?.port();
@@ -6460,14 +6447,6 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
             if hook_async.is_some() {
                 trust_discovered_hooks(config);
             }
-            if matches!(case, Eager | SyncHook | ExhaustedHook) {
-                config.rollout_budget = Some(super::rollout_budget::rollout_budget());
-            }
-            if case == OverflowHook(AgentRuntimeOwnership::Controller) {
-                let mut budget = super::rollout_budget::rollout_budget();
-                budget.limit_budget = f64::MAX;
-                config.rollout_budget = Some(budget);
-            }
             // The builder changes cwd after loading config, so bind the write grant to that cwd.
             config.workspace_roots = vec![config.cwd.clone()];
             config.permissions.set_workspace_roots(config.workspace_roots.clone());
@@ -6475,10 +6454,7 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
             config.permissions.set_permission_profile(restrictive_workspace_write_profile())
                 .expect("allow the fixture's patch inside its temporary workspace");
         });
-    if matches!(
-        case,
-        InterruptedHook | OverflowHook(AgentRuntimeOwnership::Host)
-    ) {
+    if matches!(case, InterruptedHook | OverflowHook) {
         let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
         extensions.thread_lifecycle_contributor(accounting.clone());
         builder = builder.with_extensions(Arc::new(extensions.build()));
@@ -6616,15 +6592,13 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
         _ => None,
     })
     .await;
-    if let OverflowHook(owner) = case {
+    if case == OverflowHook {
         assert!(
             done.error
                 .is_some_and(|error| error.message.contains("total hook cost exceeds f64 range"))
         );
         assert!(!marker.exists());
-        if owner == AgentRuntimeOwnership::Host {
-            assert!(accounting.reports.lock().expect("usage reports").is_empty());
-        }
+        assert!(accounting.reports.lock().expect("usage reports").is_empty());
         test.codex
             .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
                 text: "try the next turn".into(),
@@ -6636,54 +6610,15 @@ async fn model_request_post_hook_orders_tool_dispatch(case: ToolDispatchCase) ->
             _ => None,
         })
         .await;
-        match owner {
-            AgentRuntimeOwnership::Host => assert!(done.error.is_none()),
-            AgentRuntimeOwnership::Controller => assert_eq!(
-                done.error.and_then(|error| error.codex_error_info),
-                Some(codex_protocol::protocol::CodexErrorInfo::SessionBudgetExceeded),
-            ),
-        }
+        assert!(done.error.is_none());
         return Ok(());
     }
-    if case == ExhaustedHook {
-        assert_eq!(
-            done.error.and_then(|error| error.codex_error_info),
-            Some(codex_protocol::protocol::CodexErrorInfo::SessionBudgetExceeded)
-        );
-        assert!(!marker.exists());
-        test.codex.ensure_rollout_materialized().await;
-        let history = test.codex.load_history(/*include_archived*/ false).await?;
-        let recorded = history
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                RolloutItem::ResponseItem(envelope) => match envelope.item.as_ref() {
-                    ResponseItem::Message { role, content, .. } if role == "assistant" && content.iter().any(
-                        |part| matches!(part, ContentItem::OutputText { text, .. } if text == STREAMED)
-                    ) => Some("assistant message"),
-                    ResponseItem::CustomToolCall { call_id, .. } if call_id == "call" => {
-                        Some("tool call")
-                    }
-                    ResponseItem::CustomToolCallOutput {
-                        call_id, output, ..
-                    } if call_id == "call" => output.text_content(),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            recorded,
-            ["tool call", "assistant message", "aborted before dispatch"]
-        );
-    } else {
-        assert!(
-            done.error.is_none(),
-            "unexpected turn error: {:?}",
-            done.error
-        );
-        assert_eq!(fs::read_to_string(marker)?, "ran\n");
-    }
+    assert!(
+        done.error.is_none(),
+        "unexpected turn error: {:?}",
+        done.error
+    );
+    assert_eq!(fs::read_to_string(marker)?, "ran\n");
     Ok(())
 }
 

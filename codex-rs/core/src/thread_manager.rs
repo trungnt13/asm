@@ -336,9 +336,8 @@ pub struct ThreadManager {
     _test_codex_home_guard: Option<TempCodexHomeGuard>,
 }
 
-/// Captured parent identity for an internal child, including inline parents that
-/// do not have a public entry in the thread manager. Authentication and the shared
-/// agent budget remain bound to the parent that created this value.
+/// Captures an internal session's parent, even if it is not in the thread registry.
+/// Authentication and agent coordination stay bound to the parent.
 #[derive(Clone)]
 pub struct InternalSessionParent {
     pub(crate) thread_id: ThreadId,
@@ -1489,8 +1488,9 @@ impl ThreadManager {
 
     /// Starts an internal session from an explicitly selected, committed history.
     ///
-    /// The caller selects the history; this never reads an in-flight parent turn or
-    /// appends an interruption marker. Authentication and budget still come from the parent.
+    /// The caller selects the history.
+    /// This does not read an active parent turn or append an interruption marker.
+    /// Authentication and agent coordination come from the parent.
     pub async fn fork_internal_session(
         &self,
         parent_thread_id: ThreadId,
@@ -1565,7 +1565,7 @@ impl ThreadManager {
             request.forked_from_thread_id = request.options.initial_history.forked_from_id();
             request
         } else {
-            let agent_control = self.agent_control_for_config(&options.config);
+            let agent_control = self.agent_control();
             let mut request = ThreadSpawnRequest::new(
                 options,
                 Arc::clone(&self.state.auth_manager),
@@ -1687,7 +1687,7 @@ impl ThreadManager {
         parent_trace: Option<W3cTraceContext>,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let (session_source, thread_source) = initial_history
             .get_resumed_session_sources()
             .unwrap_or_else(|| (self.state.session_source.clone(), None));
@@ -1714,7 +1714,7 @@ impl ThreadManager {
         user_shell_override: crate::shell::Shell,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let options = StartThreadOptions {
             client_mcp_extensions,
             ..StartThreadOptions::new(config)
@@ -1733,7 +1733,7 @@ impl ThreadManager {
         user_shell_override: crate::shell::Shell,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let initial_history = self
             .legacy_initial_history_from_rollout_path(rollout_path)
             .await?;
@@ -2161,7 +2161,7 @@ impl ThreadManager {
                 multi_agent_version,
             );
         }
-        let agent_control = self.agent_control_for_config(&options.config);
+        let agent_control = self.agent_control();
         let mut request =
             ThreadSpawnRequest::new(options, Arc::clone(&self.state.auth_manager), agent_control);
         request.forked_from_thread_id = source_thread_id;
@@ -2178,15 +2178,6 @@ impl ThreadManager {
         LocalAgentControl::new(
             Arc::downgrade(&self.state),
             self.state.thread_id_generator.clone(),
-            /*rollout_budget*/ None,
-        )
-    }
-
-    fn agent_control_for_config(&self, config: &Config) -> LocalAgentControl {
-        LocalAgentControl::new(
-            Arc::downgrade(&self.state),
-            self.state.thread_id_generator.clone(),
-            config.rollout_budget.clone(),
         )
     }
 

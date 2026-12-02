@@ -295,9 +295,9 @@ mod realtime_handoff;
 mod realtime_history;
 mod retained_context;
 mod review;
-mod rollout_budget;
 mod rollout_reconstruction;
 mod sampling_interrupt;
+mod usage_accounting;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
@@ -6709,7 +6709,7 @@ impl Session {
             None
         };
         let budget_result = self
-            .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+            .report_inference_usage(&turn_context.sub_id, &usage)
             .await;
         if let Some(token_info) = token_info.as_ref() {
             for contributor in self.services.extensions.token_usage_contributors() {

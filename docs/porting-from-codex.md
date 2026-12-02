@@ -274,6 +274,10 @@ ASM does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud V
 
 ASM does not support AWS signing for exec-server or the Direct remote transport that required it. Preserve local execution, remote Noise transport, and the Desktop SSH proxy. Keep the managed network proxy's independent signing support.
 
+### Retired native rollout budget
+
+Do not restore the native shared rollout allowance, enforcement, or reminders during upstream sync. Remove `[features.rollout_budget]` from local config: normal loading warns and ignores it, and strict loading rejects it. Keep context-window `token_budget`, `/goal`, saved rollouts, provider usage, and host-injected work controls independent.
+
 ### Catalog-bound model providers
 
 See [model-providers.md](model-providers.md) for the model provider, catalog, routing, and picker resolution overview with full `config.toml` examples.

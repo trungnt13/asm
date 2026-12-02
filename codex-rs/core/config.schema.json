@@ -1485,9 +1485,6 @@
             "retain_client_tool_outputs": {
               "type": "boolean"
             },
-            "rollout_budget": {
-              "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
-            },
             "runtime_agent_instances": {
               "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
             },
@@ -2122,16 +2119,6 @@
         },
         {
           "$ref": "#/definitions/NonPrefixedMcpToolNamesConfigToml"
-        }
-      ]
-    },
-    "FeatureToml_for_RolloutBudgetConfigToml": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "$ref": "#/definitions/RolloutBudgetConfigToml"
         }
       ]
     },
@@ -5174,53 +5161,6 @@
           "type": "string"
         }
       ]
-    },
-    "RolloutBudgetConfigToml": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "enforce_limit": {
-          "description": "Stop when the shared budget is exhausted. Defaults to true.",
-          "type": "boolean"
-        },
-        "limit_budget": {
-          "description": "Positive, finite allowance in budget units. Set either limit_tokens or limit_budget. Spending exactly this amount is allowed.",
-          "exclusiveMinimum": 0.0,
-          "format": "double",
-          "type": "number"
-        },
-        "limit_tokens": {
-          "description": "Positive whole-token allowance. Set either limit_tokens or limit_budget.",
-          "format": "int64",
-          "minimum": 1.0,
-          "type": "integer"
-        },
-        "prefill_token_weight": {
-          "format": "double",
-          "minimum": 0.0,
-          "type": "number"
-        },
-        "reminder_at_context_start": {
-          "description": "Restate the balance when a thread starts or its context is compacted. Defaults to true. Set false with an empty threshold list for no budget reminders.",
-          "type": "boolean"
-        },
-        "reminder_at_remaining_tokens": {
-          "description": "Remaining weighted-token values that trigger reminders when crossed.",
-          "items": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "sampling_token_weight": {
-          "format": "double",
-          "minimum": 0.0,
-          "type": "number"
-        }
-      },
-      "type": "object"
     },
     "RolloutTraceToml": {
       "additionalProperties": false,
@@ -9336,9 +9276,6 @@
         },
         "retain_client_tool_outputs": {
           "type": "boolean"
-        },
-        "rollout_budget": {
-          "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
         },
         "runtime_agent_instances": {
           "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"

@@ -92,7 +92,7 @@ impl SamplingRequest {
         };
         // Hook input preparation may wait. Do not start a new hook pair after a stop;
         // the HTTP/WS send independently rechecks after a pre-hook has finished.
-        session.check_rollout_budget()?;
+        session.check_work_gate()?;
         let mut attempt = post_mode.map(|mode| SamplingAttempt {
             owner_cancellation: owner_cancellation.clone(),
             post: Some(PostHooks {

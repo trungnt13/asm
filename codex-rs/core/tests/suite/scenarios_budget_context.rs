@@ -1,8 +1,7 @@
 //! Host budgets and agent session reads use World State.
 
 use super::super::agent_control::HostSessionReader;
-use super::super::rollout_budget::HostAccounting;
-use super::super::rollout_budget::rollout_budget;
+use super::super::host_accounting::HostAccounting;
 use super::*;
 use codex_core::AgentRef;
 use codex_extension_api::ContextContributor;
@@ -115,7 +114,6 @@ async fn host_budget_context_refreshes_after_remote_compaction() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    // Host accounting and context must override the configured native budget.
     let remaining = Arc::new(AtomicI64::new(1_000));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.thread_lifecycle_contributor(Arc::new(HostAccounting::default()));
@@ -129,7 +127,6 @@ async fn host_budget_context_refreshes_after_remote_compaction() -> Result<()> {
         .with_config(|config| {
             configure_scenario_catalog(config);
             config.workspace_roots = vec![config.cwd.clone()];
-            config.rollout_budget = Some(rollout_budget());
             config
                 .features
                 .enable(Feature::MultiAgentV2)
@@ -257,7 +254,6 @@ async fn host_budget_context_refreshes_after_remote_compaction() -> Result<()> {
     let requests = received_responses_requests(&server).await;
     assert_eq!(requests.len(), 7);
     for request in &requests {
-        assert!(!request.has_content_kinds(&["rollout_budget.remaining_tokens"]));
         let input = serde_json::to_string(&request.input())?;
         assert!(input.contains("You are `/root`"));
     }

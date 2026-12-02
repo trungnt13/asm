@@ -131,9 +131,7 @@ impl ResponseDelivery {
                 provider: token_usage.clone(),
                 charge: std::mem::take(&mut terminal.hook_output),
             };
-            usage.charge.posting = match session
-                .record_rollout_budget_usage(&turn.sub_id, &usage)
-                .await
+            usage.charge.posting = match session.report_inference_usage(&turn.sub_id, &usage).await
             {
                 Ok(()) => ChargePosting::Posted,
                 Err(error)

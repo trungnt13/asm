@@ -259,9 +259,8 @@ async fn run_compact_task_inner(
             CompactionAnalyticsDetails::default(),
         )
         .await;
-    // Keep an installed checkpoint and its analytics. An inline stop hands control
-    // back to the root if the deadline permits its final answer.
-    let result = sess.finish_compaction(&turn_context, phase, result.map(|_| true));
+    // A work stop does not undo the installed checkpoint or its analytics.
+    let result = result.and_then(|_| sess.check_work_gate().map(|()| true));
     if let Err(err) = &result
         && !matches!(phase, CompactionPhase::PostTurn)
         && !matches!(err.details(), CodexErrorDetails::Interrupted)
@@ -290,11 +289,8 @@ async fn run_compact_task_inner_impl(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
-    let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
-    if !defer_start {
-        sess.emit_turn_item_started(&turn_context, &compaction_item)
-            .await;
-    }
+    sess.emit_turn_item_started(&turn_context, &compaction_item)
+        .await;
     let (initial_input_for_turn, _) =
         ResolvedUserInput::into_message(&input, LocalImagePreparation::Process);
 
@@ -478,10 +474,6 @@ async fn run_compact_task_inner_impl(
     let (prefix, context) = split_prefix_updates(updates);
     let new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
-    if defer_start {
-        sess.emit_turn_item_started(&turn_context, &compaction_item)
-            .await;
-    }
     sess.replace_compacted_history(
         new_history,
         replacement_step_context.to_turn_context_item(),

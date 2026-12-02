@@ -180,7 +180,7 @@ impl RegularTask {
                 // Preserve pending input for the next turn after an error, exhausted budget,
                 // or interrupt instead of reopening this turn.
                 if ctx.terminal_error.lock().await.is_some()
-                    || sess.work_budget().is_exhausted()
+                    || sess.work_gate().is_exhausted()
                     || SamplingInterrupt::is_requested_for(&sess, &ctx).await
                     || !sess.input_queue.has_pending_input(&sess.active_turn).await
                 {
