@@ -154,6 +154,14 @@ impl CursorRuntime {
                 "--eval",
                 include_str!("cursor_sdk.mjs"),
             ]);
+        if ["https_proxy", "HTTPS_PROXY"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .any(|value| !value.is_empty())
+        {
+            // Let the bridge validate proxy URLs without Node printing them during startup.
+            command.env_remove("NODE_USE_ENV_PROXY");
+        }
         let process =
             ExternalProcess::spawn(command, FramePolicy::CursorSdk, StderrPolicy::Discard)
                 .context("starting the Cursor SDK helper (requires Node.js)")?;
@@ -454,16 +462,46 @@ impl Ready {
 
 #[tracing::instrument(skip_all)]
 async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value> {
-    timeout(SETUP_TIMEOUT, async {
-        process.write_frame(request).await?;
-        process
-            .frames
-            .recv()
-            .await
-            .context("Cursor SDK closed during setup")?
-    })
-    .await
-    .context("Cursor SDK setup timed out")?
+    let init = request["type"] == "init";
+    let mut phase = if init {
+        "starting the helper"
+    } else {
+        "setting reasoning effort"
+    };
+    let response: Result<Value> = async {
+        timeout(SETUP_TIMEOUT, async {
+            process.write_frame(request).await?;
+            loop {
+                let frame = process
+                    .frames
+                    .recv()
+                    .await
+                    .context("Cursor SDK closed during setup")??;
+                if !init || frame["type"] != "setup_phase" {
+                    return Ok(frame);
+                }
+                phase = match frame["phase"].as_str() {
+                    Some("sdk_import") => "loading the SDK",
+                    Some("local_setup") => "opening local session state",
+                    Some("model_list") => "listing models",
+                    Some("agent_create") => "creating the local agent",
+                    Some("agent_resume") => "resuming the local agent",
+                    _ => bail!("Unexpected Cursor SDK setup phase"),
+                };
+            }
+        })
+        .await
+        .context("Cursor SDK setup timed out")?
+    }
+    .await;
+    let response = response.with_context(|| format!("Cursor SDK failed while {phase}"))?;
+    if init && response["type"] == "error" {
+        bail!(
+            "Cursor SDK failed while {phase}: {}",
+            response_error_message(&response)
+        );
+    }
+    Ok(response)
 }
 
 #[tracing::instrument(skip_all)]
@@ -539,6 +577,14 @@ fn response_error_message(frame: &Value) -> &'static str {
         Some("tool_boundary") => "Cursor SDK could not confirm the ASM tool boundary",
         Some("checkpoint") => "Cursor SDK checkpoint is missing, invalid, or no longer current",
         Some("usage_limit") => "Cursor SDK usage limit reached",
+        Some("network") => {
+            "Cursor SDK network request failed; check connectivity and any configured proxy"
+        }
+        Some("proxy_config") => "Cursor SDK requires valid HTTP or HTTPS proxy URLs",
+        Some("proxy_node") => "Cursor SDK proxy support requires Node.js 24.14+, 25.4+, or newer",
+        Some("proxy_http2") => {
+            "Cursor SDK requested HTTP/2 in proxy mode; direct fallback is blocked"
+        }
         _ => "Cursor SDK request failed",
     }
 }
