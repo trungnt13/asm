@@ -48,25 +48,18 @@ impl Session {
         })
     }
 
-    pub(crate) fn native_rollout_budget(&self) -> Option<std::sync::Arc<crate::RolloutBudget>> {
-        match &self.agent_runtime {
-            AgentRuntimeServices::Controller => self.services.agent_control.native_rollout_budget(),
-            AgentRuntimeServices::Host(_) => None,
-        }
+    /// Every thread consults the shared gate, independent of which host owns its usage.
+    pub(crate) fn work_gate(&self) -> &crate::RolloutWorkGate {
+        &self.services.local_agent_runtime.work_gate
     }
 
-    /// All threads consult the same work gate, even when a host owns one thread's bill.
-    pub(crate) fn work_budget(&self) -> &crate::RolloutBudget {
-        &self.services.local_agent_runtime.rollout_budget
-    }
-
-    pub(crate) fn check_rollout_budget(&self) -> CodexResult<()> {
-        self.services.budget_policy.check_start()
+    pub(crate) fn check_work_gate(&self) -> CodexResult<()> {
+        self.work_gate().check_start()
     }
 
     /// Return the diagnostic for a refused tool or propagate an accounting error.
     pub(crate) fn tool_start_denial(&self) -> CodexResult<Option<String>> {
-        match self.check_rollout_budget() {
+        match self.check_work_gate() {
             Ok(()) => Ok(None),
             Err(error) => match error.details() {
                 CodexErrorDetails::SessionBudgetExceeded => {
@@ -77,43 +70,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn inline_compaction_allowed(&self, _turn: &TurnContext) -> CodexResult<bool> {
-        self.check_rollout_budget().map(|()| true)
-    }
-
-    /// A final-only root can decline an inline compaction before it sends anything.
-    /// Do not show the client a live compaction item unless a checkpoint will install.
-    pub(crate) fn defer_compaction_start(
-        &self,
-        turn: &TurnContext,
-        phase: codex_analytics::CompactionPhase,
-    ) -> bool {
-        self.services
-            .budget_policy
-            .defer_compaction_start(&turn.session_source, phase)
-    }
-
-    pub(crate) fn finish_compaction(
-        &self,
-        turn: &TurnContext,
-        phase: codex_analytics::CompactionPhase,
-        result: CodexResult<bool>,
-    ) -> CodexResult<bool> {
-        let standalone = matches!(phase, codex_analytics::CompactionPhase::StandaloneTurn);
-        match result {
-            Ok(installed) => {
-                if standalone {
-                    self.check_rollout_budget()?;
-                } else {
-                    self.inline_compaction_allowed(turn)?;
-                }
-                Ok(installed)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    pub(crate) async fn record_rollout_budget_usage(
+    pub(crate) async fn report_inference_usage(
         &self,
         turn_id: &str,
         usage: &SamplingUsage,
@@ -142,11 +99,6 @@ impl Session {
         let hook_units = match report.charge.hooks.charge {
             codex_hooks::HookCharge::Units(units) => units,
             codex_hooks::HookCharge::Overflow => {
-                if let Some(account) = self.native_rollout_budget()
-                    && account.config().is_some_and(|config| config.enforce_limit)
-                {
-                    account.stop_on_overflow();
-                }
                 return Err(CodexErr::UsageAccountingFailed(
                     "responseChargeAmount: total hook cost exceeds f64 range".into(),
                 ));
@@ -163,14 +115,11 @@ impl Session {
                 .await
             {
                 Ok(()) => Ok(()),
-                // A legacy controller can report a posted bill and a stop through this error.
-                // A native account has already chosen its own deadline action.
+                // The controller has already recorded the bill while stopping new work.
                 Err(error)
                     if matches!(error.details(), CodexErrorDetails::SessionBudgetExceeded) =>
                 {
-                    if self.native_rollout_budget().is_none() {
-                        self.work_budget().stop_new_work();
-                    }
+                    self.work_gate().stop_new_work();
                     Ok(())
                 }
                 Err(error) => Err(CodexErr::UsageAccountingFailed(error.to_string())),
@@ -195,7 +144,7 @@ impl Session {
                     .await
                     .map_err(host_error)?;
                 if decision == UsageAccountingDecision::Exhausted {
-                    self.work_budget().stop_new_work();
+                    self.work_gate().stop_new_work();
                 }
                 match decision {
                     UsageAccountingDecision::Continue | UsageAccountingDecision::Exhausted => {

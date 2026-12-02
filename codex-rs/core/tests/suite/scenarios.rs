@@ -1933,7 +1933,7 @@ async fn async_compaction_reuses_pending_work(
     outcome: PendingCompactionOutcome,
     trigger: CompactionTrigger,
 ) -> Result<()> {
-    use super::rollout_budget::HostAccounting;
+    use super::host_accounting::HostAccounting;
 
     const BACKGROUND_TOKENS: i64 = 3_001;
 

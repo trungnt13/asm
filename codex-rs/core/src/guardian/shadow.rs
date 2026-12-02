@@ -57,8 +57,6 @@ pub(in crate::guardian) fn start(
             live.context.approval_policy,
             live.context.approvals_reviewer,
         )
-        // Even an unenforced budget can add reminders to the live agent's prompt.
-        || live.session.work_budget().config().is_some()
         || live.validate_action().is_err()
     {
         return None;

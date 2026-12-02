@@ -1719,7 +1719,7 @@ async fn steer_interrupts_and_drains_websocket(
         ],
     ]])
     .await;
-    let accounting = Arc::new(super::rollout_budget::HostAccounting::default());
+    let accounting = Arc::new(super::host_accounting::HostAccounting::default());
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(accounting.clone());
     let test = test_codex()

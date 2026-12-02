@@ -337,6 +337,24 @@ pub struct ConfigToml {
     #[schemars(range(min = 0, max = 100))]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
 
+    /// Minimum percentage of the usable context window for idle compaction.
+    /// Omit to disable idle compaction.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_idle_compaction_limit::<_, _, 100>"
+    )]
+    #[schemars(range(min = 1, max = 100))]
+    pub idle_compaction_min_percent: Option<u8>,
+
+    /// Seconds to wait after a completed root turn before attempting idle compaction.
+    /// Defaults to 1500 seconds.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_idle_compaction_limit::<_, _, 1740>"
+    )]
+    #[schemars(range(min = 1, max = 1740))]
+    pub idle_compaction_delay_secs: Option<u64>,
+
     /// Default approval policy for executing commands.
     #[schemars(with = "Option<crate::schema::ConfigAskForApproval>")]
     pub approval_policy: Option<AskForApproval>,
@@ -1248,6 +1266,20 @@ where
     let model_providers = HashMap::<String, ModelProviderInfo>::deserialize(deserializer)?;
     validate_model_providers(&model_providers).map_err(serde::de::Error::custom)?;
     Ok(model_providers)
+}
+
+fn deserialize_idle_compaction_limit<'de, D, T, const MAX: u64>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Copy + Into<u64>,
+{
+    let value = Option::<T>::deserialize(deserializer)?;
+    if value.is_some_and(|value| !(1..=MAX).contains(&value.into())) {
+        return Err(D::Error::custom(format!("must be between 1 and {MAX}")));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

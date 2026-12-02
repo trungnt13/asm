@@ -128,6 +128,8 @@ mod hooks_executor;
 #[cfg(not(target_os = "windows"))]
 mod hooks_mcp;
 mod hooks_plugin_policy_refresh;
+#[path = "host_accounting_tests.rs"]
+mod host_accounting;
 mod image_rollout;
 mod injected_models_cache;
 #[cfg(not(target_os = "windows"))]
@@ -208,7 +210,6 @@ mod resume_warning;
 mod retry_after;
 mod review;
 mod rmcp_client;
-mod rollout_budget;
 mod rollout_compression;
 mod rollout_list_find;
 mod runtime_auth;

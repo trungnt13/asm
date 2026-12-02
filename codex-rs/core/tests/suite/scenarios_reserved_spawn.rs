@@ -2,7 +2,7 @@
 
 use super::super::agent_control::TestAgentControl;
 use super::super::agents_md::RecordingThreadInstructionsProvider;
-use super::super::rollout_budget::HostAccounting;
+use super::super::host_accounting::HostAccounting;
 use super::*;
 use anyhow::Context;
 use codex_core::AgentControl;

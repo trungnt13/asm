@@ -110,9 +110,20 @@ enum CompactionRequestKind<'a> {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackgroundCompactionAdmission {
+    DuringTurn,
+    WhileIdle,
+}
+
 enum CompactionRequestTransport<'a> {
     Foreground(&'a mut ModelClientSession),
-    Background(Option<String>, Option<AuthOwner>),
+    Background {
+        turn_state: Option<String>,
+        auth_owner: Option<AuthOwner>,
+        cancellation: &'a CancellationToken,
+        admission: BackgroundCompactionAdmission,
+    },
 }
 
 /// The caller decides whether a declined prepared result needs a foreground request.
@@ -121,6 +132,7 @@ pub(crate) enum CompactionFallback {
     Foreground,
     ForegroundOnly,
     Skip,
+    CandidateOnly,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -190,6 +202,13 @@ async fn run_remote_compact_task_inner(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
+    if fallback == CompactionFallback::CandidateOnly
+        && candidate
+            .as_ref()
+            .is_none_or(|candidate| !candidate.matches_model(&step_context.settings.model_info))
+    {
+        return Ok(false);
+    }
     let turn_context = &step_context.turn;
     let trigger = compaction_metadata.trigger();
     let reason = compaction_metadata.reason();
@@ -224,7 +243,7 @@ async fn run_remote_compact_task_inner(
             return Err(error);
         }
     }
-    let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
+    let started_item = if candidate.is_none() {
         let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
         sess.emit_turn_item_started(turn_context, &item).await;
         Some(item)
@@ -251,7 +270,8 @@ async fn run_remote_compact_task_inner(
     ))
     .await;
     // Keep the registration through installation, not just through receiving the summary.
-    let interrupted = SamplingInterrupt::enabled(turn_context)
+    let interrupted = fallback != CompactionFallback::CandidateOnly
+        && SamplingInterrupt::enabled(turn_context)
         && SamplingInterrupt::unregister(sess, turn_context).await;
     if matches!(result, Ok(false)) && !interrupted {
         if let Some(item) = started_item {
@@ -278,7 +298,10 @@ async fn run_remote_compact_task_inner(
     } else {
         result
     };
-    let result = sess.finish_compaction(turn_context, phase, result);
+    let result = result.and_then(|installed| {
+        sess.check_work_gate()?;
+        Ok(installed)
+    });
     match result {
         Ok(installed) => Ok(installed),
         Err(err)
@@ -318,9 +341,14 @@ async fn run_remote_compaction_request_v2(
 ) -> CodexResult<RemoteCompactionV2Output> {
     let turn_context = &step_context.turn;
     let client_session = match transport {
-        CompactionRequestTransport::Background(turn_state, auth_owner) => {
+        CompactionRequestTransport::Background {
+            turn_state,
+            auth_owner,
+            cancellation,
+            admission,
+        } => {
             let settings = &step_context.settings;
-            let cancellation = crate::session::async_compaction::shutdown_cancellation(sess).await;
+            let cancellation = *cancellation;
             let effort = sess
                 .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
                 .await;
@@ -343,17 +371,27 @@ async fn run_remote_compaction_request_v2(
                 responses_metadata,
                 &trace,
             );
+            let send = async {
+                if *admission == BackgroundCompactionAdmission::WhileIdle {
+                    let active = sess.active_turn.lock().await;
+                    if active.is_some() || cancellation.is_cancelled() {
+                        return Err(CodexErr::TurnAborted);
+                    }
+                    // Authorize dispatch with admission locked; never hold it over HTTP.
+                }
+                send.await
+            };
             let stream = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
-                stream = request.open(sess, step_context, &settings.model_info.slug, &cancellation, send) => stream?,
+                stream = request.open(sess, step_context, &settings.model_info.slug, cancellation, send) => stream?,
             };
             return collect_compaction_output(
                 sess,
                 turn_context,
                 stream,
                 CompactionRequestKind::Background {
-                    cancellation: &cancellation,
+                    cancellation,
                     model: &settings.model_info.slug,
                 },
             )
@@ -493,7 +531,7 @@ async fn collect_compaction_output(
                                 charge: hook_output,
                             };
                             let _ = sess
-                                .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                                .report_inference_usage(&turn_context.sub_id, &usage)
                                 .await;
                         }
                         CompactionRequestKind::Foreground(_) => {
@@ -562,7 +600,7 @@ async fn collect_compaction_output(
                 }
                 // Both callers consumed this response. Whether it contains an
                 // installable summary is a separate decision below.
-                sess.record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                sess.report_inference_usage(&turn_context.sub_id, &usage)
                     .await?;
                 completed_response_id = Some(response_id);
                 completed_token_usage = usage.provider;
@@ -1770,13 +1808,13 @@ mod tests {
             assert!(
                 matches!(result, Err(ref err) if matches!(err.details(), CodexErrorDetails::TurnAborted))
             );
-            assert!(!sess.work_budget().is_exhausted());
+            assert!(!sess.work_gate().is_exhausted());
             assert!(accounting.reports.lock().unwrap().is_empty());
             return;
         }
         assert!(matches!(result, Err(ref err)
             if matches!(err.details(), CodexErrorDetails::ResponseIncomplete(_))));
-        assert!(sess.work_budget().is_exhausted());
+        assert!(sess.work_gate().is_exhausted());
         assert_eq!(
             *accounting.reports.lock().unwrap(),
             vec![AgentUsageReport {

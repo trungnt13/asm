@@ -23,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::debug;
 
+#[path = "idle_compaction.rs"]
+pub(crate) mod idle;
+
 #[derive(PartialEq, Eq)]
 struct CompactionAttempt {
     history_version: u64,
@@ -34,6 +37,8 @@ struct CompactionAttempt {
 #[derive(Default)]
 pub(crate) struct AsyncCompactionState {
     last_attempt: Option<CompactionAttempt>,
+    idle: Option<idle::IdleJob>,
+    idle_seed: Option<idle::IdleSeed>,
     // Keep prepared request state off the turn stack while checkpoints await adoption.
     result: Option<oneshot::Receiver<Box<BackgroundCompactionCandidate>>>,
     tasks: TaskTracker,
@@ -86,7 +91,7 @@ pub(super) async fn maybe_start(
             .thread_extension_data
             .get::<AutoCompactionDisabled>()
             .is_some()
-        || sess.work_budget().is_exhausted()
+        || sess.work_gate().is_exhausted()
         || token_status.token_limit_reached
         || (matches!(phase, CompactionPhase::PostTurn)
             && token_status.turn_end_compaction_threshold_reached)
@@ -150,6 +155,7 @@ pub(super) async fn maybe_start(
             phase,
             prepared_input,
             &shutdown_cancellation,
+            crate::compact_remote_v2::BackgroundCompactionAdmission::DuringTurn,
         )
         .await
         {
@@ -211,20 +217,13 @@ pub(crate) async fn wait_for_pending(
     result.await.ok()
 }
 
-pub(crate) async fn shutdown_cancellation(sess: &Session) -> CancellationToken {
-    sess.state
-        .lock()
-        .await
-        .async_compaction
-        .shutdown_cancellation
-        .clone()
-}
-
 pub(super) async fn shutdown(sess: &Session) {
     let tasks = {
         let mut state = sess.state.lock().await;
         let async_compaction = &mut state.async_compaction;
         async_compaction.result = None;
+        async_compaction.idle = None;
+        async_compaction.idle_seed = None;
         async_compaction.tasks.close();
         async_compaction.shutdown_cancellation.cancel();
         async_compaction.tasks.clone()
@@ -239,6 +238,14 @@ pub(crate) async fn wait_for_background_compaction_for_test(sess: &Session) {
     // Closing only enables waiting; it neither cancels tasks nor prevents future launches.
     tasks.close();
     tasks.wait().await;
+}
+
+// The caller holds the turn admission lock so wakeups cannot start a second request.
+#[tracing::instrument(skip_all)]
+pub(crate) async fn freeze_idle_on_admission(sess: &Session) {
+    if let Some(job) = sess.state.lock().await.async_compaction.idle.as_mut() {
+        job.freeze();
+    }
 }
 
 #[cfg(test)]

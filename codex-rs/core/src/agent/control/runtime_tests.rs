@@ -8,11 +8,7 @@ use tokio::sync::Barrier;
 use tokio::sync::oneshot;
 
 fn runtime() -> LocalAgentRuntime {
-    LocalAgentRuntime::new(
-        Weak::default(),
-        default_thread_id_generator(),
-        /*rollout_budget*/ None,
-    )
+    LocalAgentRuntime::new(Weak::default(), default_thread_id_generator())
 }
 
 #[tokio::test]

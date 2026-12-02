@@ -1488,9 +1488,6 @@
             "retain_client_tool_outputs": {
               "type": "boolean"
             },
-            "rollout_budget": {
-              "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
-            },
             "runtime_agent_instances": {
               "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
             },
@@ -2125,16 +2122,6 @@
         },
         {
           "$ref": "#/definitions/NonPrefixedMcpToolNamesConfigToml"
-        }
-      ]
-    },
-    "FeatureToml_for_RolloutBudgetConfigToml": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "$ref": "#/definitions/RolloutBudgetConfigToml"
         }
       ]
     },
@@ -5181,53 +5168,6 @@
           "type": "string"
         }
       ]
-    },
-    "RolloutBudgetConfigToml": {
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "enforce_limit": {
-          "description": "Stop when the shared budget is exhausted. Defaults to true.",
-          "type": "boolean"
-        },
-        "limit_budget": {
-          "description": "Positive, finite allowance in budget units. Set either limit_tokens or limit_budget. Spending exactly this amount is allowed.",
-          "exclusiveMinimum": 0.0,
-          "format": "double",
-          "type": "number"
-        },
-        "limit_tokens": {
-          "description": "Positive whole-token allowance. Set either limit_tokens or limit_budget.",
-          "format": "int64",
-          "minimum": 1.0,
-          "type": "integer"
-        },
-        "prefill_token_weight": {
-          "format": "double",
-          "minimum": 0.0,
-          "type": "number"
-        },
-        "reminder_at_context_start": {
-          "description": "Restate the balance when a thread starts or its context is compacted. Defaults to true. Set false with an empty threshold list for no budget reminders.",
-          "type": "boolean"
-        },
-        "reminder_at_remaining_tokens": {
-          "description": "Remaining weighted-token values that trigger reminders when crossed.",
-          "items": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "sampling_token_weight": {
-          "format": "double",
-          "minimum": 0.0,
-          "type": "number"
-        }
-      },
-      "type": "object"
     },
     "RolloutTraceToml": {
       "additionalProperties": false,
@@ -9355,9 +9295,6 @@
         "retain_client_tool_outputs": {
           "type": "boolean"
         },
-        "rollout_budget": {
-          "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
-        },
         "runtime_agent_instances": {
           "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
         },
@@ -9648,6 +9585,22 @@
         }
       ],
       "description": "Lifecycle hooks configured inline in TOML plus user-level overrides."
+    },
+    "idle_compaction_delay_secs": {
+      "default": null,
+      "description": "Seconds to wait after a completed root turn before attempting idle compaction. Defaults to 1500 seconds.",
+      "format": "uint64",
+      "maximum": 1740.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
+    "idle_compaction_min_percent": {
+      "default": null,
+      "description": "Minimum percentage of the usable context window for idle compaction. Omit to disable idle compaction.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "type": "integer"
     },
     "include_apps_instructions": {
       "description": "Whether to inject the `<apps_instructions>` developer block.",

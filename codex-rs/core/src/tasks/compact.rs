@@ -39,7 +39,7 @@ impl SessionTask for CompactTask {
         );
         // Preparation errors must reach the task runner, which reports them to the client.
         session.emit_turn_started(&ctx, TaskKind::Compact).await;
-        session.check_rollout_budget()?;
+        session.check_work_gate()?;
         let step_context = session
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;

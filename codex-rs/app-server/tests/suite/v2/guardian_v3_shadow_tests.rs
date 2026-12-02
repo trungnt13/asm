@@ -12,23 +12,20 @@ use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 
-#[test_case("node_repl", "js", "auto", None, None, 0; "immediate approval")]
-#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", None, None, 2; "ordinary sync reviews")]
-#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), None, 2; "sensitive elicitation requires fresh review")]
-#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), Some(true), 2; "enforced budget leaves fresh reviews to GV2")]
-#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), Some(false), 2; "unenforced budget leaves fresh reviews to GV2")]
+#[test_case("node_repl", "js", "auto", None, 0; "immediate approval")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", None, 2; "ordinary sync reviews")]
+#[test_case(TEST_SERVER_NAME, TEST_TOOL_NAME, "prompt", Some(true), 2; "sensitive elicitation requires fresh review")]
 #[tokio::test]
 async fn only_fresh_reviews_start_a_nonblocking_shadow(
     name: &'static str,
     tool: &'static str,
     approval_mode: &str,
     sensitive_action: Option<bool>,
-    enforce_budget: Option<bool>,
     expected_reviews: usize,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let expect_shadow = sensitive_action == Some(true) && enforce_budget.is_none();
+    let expect_shadow = sensitive_action == Some(true);
     let (stop_holds, stop_gates): (Vec<_>, Vec<_>) =
         (0..4).map(|_| tokio::sync::oneshot::channel()).unzip();
     let (release, gate) = tokio::sync::oneshot::channel();
@@ -94,13 +91,7 @@ async fn only_fresh_reviews_start_a_nonblocking_shadow(
     let (mcp_url, mcp) =
         start_mcp_server_with_tools(&["js", TEST_TOOL_NAME], sensitive_action).await?;
     let home = TempDir::new()?;
-    let mut config = MockResponsesConfig::new(&server.uri());
-    if let Some(enforce_limit) = enforce_budget {
-        config = config.with_extra_config(&format!(
-            "[features.rollout_budget]\nenabled = true\nenforce_limit = {enforce_limit}\nlimit_budget = 100000.0\nreminder_at_remaining_tokens = []"
-        ));
-    }
-    config
+    MockResponsesConfig::new(&server.uri())
         .with_provider_config("supports_websockets = false")
         .with_approval_policy("on-request")
         .with_root_config("approvals_reviewer = \"auto_review\"")

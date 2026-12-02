@@ -12,7 +12,6 @@ use crate::agent_communication::AgentCommunicationContext;
 use crate::agent_communication::AgentCommunicationKind;
 use crate::agent_communication::MessageDelivery;
 use crate::config::Config;
-use crate::config::RolloutBudgetConfig;
 use crate::context::ContextualUserFragment;
 use crate::context::SubagentNotification;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -67,7 +66,6 @@ pub(in crate::agent) use spawn_guard::PendingSpawn;
 pub(in crate::agent) use spawn_guard::SpawnOwner;
 
 mod api;
-mod budget;
 mod completion;
 mod delivery;
 mod execution;
@@ -104,11 +102,7 @@ pub(crate) struct LocalAgentControl {
 
 impl Default for LocalAgentControl {
     fn default() -> Self {
-        Self::new(
-            Weak::default(),
-            default_thread_id_generator(),
-            /*rollout_budget*/ None,
-        )
+        Self::new(Weak::default(), default_thread_id_generator())
     }
 }
 
@@ -117,11 +111,10 @@ impl LocalAgentControl {
     pub(crate) fn new(
         manager: Weak<ThreadManagerState>,
         thread_id_generator: ThreadIdGenerator,
-        rollout_budget: Option<RolloutBudgetConfig>,
     ) -> Self {
         Self {
             session_id: SessionId::default(),
-            runtime: LocalAgentRuntime::new(manager, thread_id_generator, rollout_budget),
+            runtime: LocalAgentRuntime::new(manager, thread_id_generator),
         }
     }
 

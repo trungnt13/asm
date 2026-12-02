@@ -41,7 +41,6 @@ pub use feature_configs::NetworkProxyUnixSocketPermissionToml;
 pub use feature_configs::NonPrefixedMcpToolNamesConfigToml;
 pub use feature_configs::RemoteMessageBoardConfigToml;
 use feature_configs::RemovedAppsMcpPathOverrideConfigToml;
-pub use feature_configs::RolloutBudgetConfigToml;
 pub use feature_configs::SendMessageToUserAsyncConfigToml;
 pub use feature_configs::SleepToolConfigToml;
 pub use feature_configs::SleepToolMode;
@@ -506,8 +505,6 @@ pub enum Feature {
     TokenBudget,
     /// Enables experimental context management.
     ContextManagement,
-    /// Track and report a shared token budget across a session's agent threads.
-    RolloutBudget,
     /// Append trusted response configuration items when the selected reasoning effort changes.
     ReasoningEffortOverride,
     /// Add current-time reminders to model-visible context.
@@ -1054,8 +1051,6 @@ pub struct FeaturesToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_management: Option<FeatureToml<ContextManagementConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rollout_budget: Option<FeatureToml<RolloutBudgetConfigToml>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_time_reminder: Option<FeatureToml<CurrentTimeReminderConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_message_to_user_async: Option<FeatureToml<SendMessageToUserAsyncConfigToml>>,
@@ -1066,6 +1061,10 @@ pub struct FeaturesToml {
     #[serde(default, rename = "apps_mcp_path_override", skip_serializing)]
     #[schemars(skip)]
     removed_apps_mcp_path_override: Option<FeatureToml<RemovedAppsMcpPathOverrideConfigToml>>,
+    // The flattened boolean map would reject legacy tables before unknown-key diagnostics run.
+    #[serde(default, rename = "rollout_budget", skip_serializing)]
+    #[schemars(skip)]
+    _removed_rollout_budget: serde::de::IgnoredAny,
     pub network_proxy: Option<FeatureToml<NetworkProxyConfigToml>>,
     /// Boolean feature toggles keyed by canonical or legacy feature name.
     #[serde(flatten)]
@@ -1139,9 +1138,6 @@ impl FeaturesToml {
             .and_then(FeatureToml::enabled)
         {
             entries.insert(Feature::ContextManagement.key().to_string(), enabled);
-        }
-        if let Some(enabled) = self.rollout_budget.as_ref().and_then(FeatureToml::enabled) {
-            entries.insert(Feature::RolloutBudget.key().to_string(), enabled);
         }
         if let Some(enabled) = self
             .current_time_reminder
@@ -2435,12 +2431,6 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::ContextManagement,
         key: "context_management",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
-    },
-    FeatureSpec {
-        id: Feature::RolloutBudget,
-        key: "rollout_budget",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

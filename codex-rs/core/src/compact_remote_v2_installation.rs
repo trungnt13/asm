@@ -29,8 +29,7 @@ pub(super) async fn run_compaction(
     candidate: Option<BackgroundCompactionCandidate>,
     fallback: CompactionFallback,
 ) -> CodexResult<bool> {
-    let mut installed_prefix = false;
-    if let Some(candidate) = candidate {
+    let installed_prefix = if let Some(candidate) = candidate {
         let installed = build_and_install_compaction(
             sess,
             step_context,
@@ -43,8 +42,12 @@ pub(super) async fn run_compaction(
             Some(candidate),
         )
         .await?;
+        if fallback == CompactionFallback::CandidateOnly
+            || (!installed && fallback == CompactionFallback::Skip)
+        {
+            return Ok(installed);
+        }
         if installed {
-            installed_prefix = true;
             let status = crate::session::context_window::context_window_token_status(
                 sess,
                 &replacement_step_context.turn,
@@ -56,10 +59,13 @@ pub(super) async fn run_compaction(
             // The live suffix can leave an adopted prefix over budget. Try the existing
             // foreground path once, with a new item: adoption already completed its item.
             started_item = None;
-        } else if fallback == CompactionFallback::Skip {
-            return Ok(false);
         }
-    }
+        installed
+    } else if fallback == CompactionFallback::CandidateOnly {
+        return Ok(false);
+    } else {
+        false
+    };
     let foreground = build_and_install_compaction(
         sess,
         step_context,
@@ -92,8 +98,7 @@ async fn build_and_install_compaction(
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
     if let Some(candidate) = &candidate
-        && (candidate.model_info.slug != step_context.settings.model_info.slug
-            || candidate.model_info.comp_hash != step_context.settings.model_info.comp_hash)
+        && !candidate.matches_model(&step_context.settings.model_info)
     {
         return Ok(false);
     }
@@ -112,8 +117,7 @@ async fn build_and_install_compaction(
             }),
         turn_context.provider.info().name.as_str(),
     );
-    let defer_start = sess.defer_compaction_start(turn_context, compaction_metadata.phase());
-    if needs_start && candidate.is_none() && !defer_start {
+    if needs_start && candidate.is_none() {
         sess.emit_turn_item_started(turn_context, &compaction_item)
             .await;
     }
@@ -288,10 +292,6 @@ async fn build_and_install_compaction(
             compaction_model_hash: compaction_turn_context.model_info().comp_hash.clone(),
             reviewer_compaction_hash,
         };
-        if needs_start && defer_start {
-            sess.emit_turn_item_started(turn_context, &compaction_item)
-                .await;
-        }
         sess.replace_compacted_history(
             new_history,
             replacement_step_context.to_turn_context_item(),

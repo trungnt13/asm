@@ -707,8 +707,9 @@ async fn start_if_idle(
         // Idle observers can retry a failed turn. Check before reserving so a permanent
         // stop cannot create a loop of new turns that never reach the provider.
         if kind != TurnStartKind::User {
-            session.check_rollout_budget()?;
+            session.check_work_gate()?;
         }
+        super::async_compaction::freeze_idle_on_admission(session).await;
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
     };
@@ -963,7 +964,7 @@ impl Session {
         }
         // Triggered mail and durable sleep bypass start_if_idle. Leave their mail
         // pending rather than consuming it to start a turn that the work gate will refuse.
-        if let Err(error) = self.check_rollout_budget() {
+        if let Err(error) = self.check_work_gate() {
             tracing::debug!(%error, "rollout budget stopped a pending-work wake");
             return None;
         }
@@ -979,6 +980,7 @@ impl Session {
         } else {
             Some(self.services.extensions.admit_turn_start()?)
         };
+        super::async_compaction::freeze_idle_on_admission(self).await;
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         let previous_options = if has_trigger_turn {
             Default::default()

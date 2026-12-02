@@ -269,6 +269,7 @@ pub use windows_sandbox_config::windows_mxc_allowed_by_config;
 const DEFAULT_IGNORE_LARGE_UNTRACKED_DIRS: i64 = 200;
 const DEFAULT_IGNORE_LARGE_UNTRACKED_FILES: i64 = 10 * 1024 * 1024;
 pub(crate) const DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT: u8 = 65;
+const DEFAULT_IDLE_COMPACTION_DELAY_SECS: u64 = 1_500;
 
 /// Signals that a public config selected the retired `untrusted` approval policy.
 #[derive(Debug, thiserror::Error)]
@@ -742,6 +743,12 @@ pub struct Config {
 
     /// Percentage of the model's full context window at which background compaction starts.
     pub async_compaction_threshold_percent: u8,
+
+    /// Minimum percentage of usable context for idle compaction. Omission disables it.
+    pub idle_compaction_min_percent: Option<u8>,
+
+    /// Seconds to wait after a completed root turn before attempting idle compaction.
+    pub idle_compaction_delay_secs: u64,
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
@@ -1317,8 +1324,6 @@ pub struct Config {
     pub token_budget: Option<TokenBudgetConfig>,
     /// Runtime snapshot of configured token-budget preferences before startup activation.
     pub token_budget_startup_config: Option<TokenBudgetStartupConfig>,
-    /// Shared token budget for the root thread and its sub-agents.
-    pub rollout_budget: Option<RolloutBudgetConfig>,
     /// Current-time reminder and clock tool configuration, when enabled.
     pub current_time_reminder: Option<CurrentTimeReminderConfig>,
     /// How the sleep tool is selected when its feature gate is enabled.
@@ -1521,24 +1526,6 @@ impl Default for TokenBudgetConfig {
             auto_compact_fallback_buffer_tokens: None,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RolloutBudgetConfig {
-    pub enforce_limit: bool,
-    /// Positive, finite allowance, including fractional opaque units.
-    pub limit_budget: f64,
-    pub reminder_at_context_start: bool,
-    pub reminder_at_remaining_tokens: Vec<i64>,
-    pub sampling_token_weight: f64,
-    pub prefill_token_weight: f64,
-}
-
-/// An integer threshold is reached when the actual fractional balance is at
-/// or below it. Round the balance up, not the threshold to `f64`: an `i64`
-/// threshold above 2^53 is still exact, and every threshold fits in `i128`.
-pub(crate) fn rollout_budget_threshold_reached(remaining_units: f64, threshold: i64) -> bool {
-    remaining_units.ceil() as i128 <= i128::from(threshold)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -3312,92 +3299,6 @@ pub(crate) fn resolve_token_budget_config(
     Ok(Some(token_budget))
 }
 
-fn resolve_rollout_budget_config(
-    config_toml: &ConfigToml,
-    features: &ManagedFeatures,
-) -> std::io::Result<Option<RolloutBudgetConfig>> {
-    let config = config_toml
-        .features
-        .as_ref()
-        .and_then(|features| features.rollout_budget.as_ref());
-    if let Some(FeatureToml::Config(config)) = config
-        && config.limit_tokens.is_some()
-        && config.limit_budget.is_some()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget.limit_tokens and limit_budget cannot both be set",
-        ));
-    }
-    if !features.enabled(Feature::RolloutBudget) {
-        return Ok(None);
-    }
-    let missing_limit_error = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget requires limit_tokens or limit_budget when enabled",
-        )
-    };
-    let Some(FeatureToml::Config(config)) = config else {
-        return Err(missing_limit_error());
-    };
-    let limit_budget = config
-        .limit_budget
-        .or_else(|| config.limit_tokens.map(|tokens| tokens as f64))
-        .ok_or_else(missing_limit_error)?;
-    if !limit_budget.is_finite() || limit_budget <= 0.0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget allowance must be finite and positive",
-        ));
-    }
-    let reminder_at_context_start = config.reminder_at_context_start.unwrap_or(true);
-    let reminder_at_remaining_tokens =
-        config
-            .reminder_at_remaining_tokens
-            .clone()
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "features.rollout_budget.reminder_at_remaining_tokens is required when rollout_budget is enabled",
-                )
-            })?;
-    if reminder_at_remaining_tokens.iter().any(|&tokens| {
-        // Persisted token allowances and thresholds are exact integers, including above 2^53.
-        tokens <= 0
-            || match config.limit_tokens {
-                Some(limit) => tokens >= limit,
-                None => rollout_budget_threshold_reached(limit_budget, tokens),
-            }
-    }) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget.reminder_at_remaining_tokens must contain only positive values below the rollout allowance",
-        ));
-    }
-    let sampling_token_weight = config.sampling_token_weight.unwrap_or(1.0);
-    let prefill_token_weight = config.prefill_token_weight.unwrap_or(1.0);
-    for (field, weight) in [
-        ("sampling_token_weight", sampling_token_weight),
-        ("prefill_token_weight", prefill_token_weight),
-    ] {
-        if !weight.is_finite() || weight < 0.0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("features.rollout_budget.{field} must be finite and non-negative"),
-            ));
-        }
-    }
-    Ok(Some(RolloutBudgetConfig {
-        enforce_limit: config.enforce_limit.unwrap_or(true),
-        limit_budget,
-        reminder_at_context_start,
-        reminder_at_remaining_tokens,
-        sampling_token_weight,
-        prefill_token_weight,
-    }))
-}
-
 fn resolve_current_time_reminder_config(
     config_toml: &ConfigToml,
     features: &ManagedFeatures,
@@ -4479,7 +4380,6 @@ impl Config {
         let code_mode = resolve_code_mode_config(&cfg);
         let multi_agent_v2 = resolve_multi_agent_v2_config(&cfg);
         let token_budget = resolve_token_budget_config(&cfg, &features)?;
-        let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
         let current_time_reminder = resolve_current_time_reminder_config(&cfg, &features)?;
         let sleep_tool_mode = cfg
             .features
@@ -5159,6 +5059,10 @@ impl Config {
                 .model_post_turn_compact_threshold_percent
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
+            idle_compaction_min_percent: cfg.idle_compaction_min_percent,
+            idle_compaction_delay_secs: cfg
+                .idle_compaction_delay_secs
+                .unwrap_or(DEFAULT_IDLE_COMPACTION_DELAY_SECS),
             model_provider_id,
             base_model_provider_id,
             model_provider,
@@ -5387,7 +5291,6 @@ impl Config {
             multi_agent_v2,
             token_budget,
             token_budget_startup_config: None,
-            rollout_budget,
             current_time_reminder,
             sleep_tool_mode,
             runtime_auth_mode,

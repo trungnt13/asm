@@ -4,10 +4,9 @@
 use super::LocalAgentControl;
 use super::execution::AgentExecutionLimiter;
 use super::residency::V2Residency;
+use crate::RolloutWorkGate;
 use crate::agent::api::AgentControl;
 use crate::agent::registry::AgentRegistry;
-use crate::config::RolloutBudgetConfig;
-use crate::rollout_budget::RolloutBudget;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use crate::thread_manager::AgentTreeShutdownFailureReason;
 use crate::thread_manager::AgentTreeShutdownReport;
@@ -228,8 +227,8 @@ pub(crate) struct LocalAgentRuntime {
     /// Captured at construction so delegates retain their manager's allocation policy.
     pub(super) thread_id_generator: ThreadIdGenerator,
     pub(super) agent_execution_limiter: Arc<AgentExecutionLimiter>,
-    /// Session-scoped state shared by the root thread and every cloned sub-agent control handle.
-    pub(crate) rollout_budget: Arc<RolloutBudget>,
+    /// Lets an accounting provider fence new work across the tree.
+    pub(crate) work_gate: Arc<RolloutWorkGate>,
     /// The user-selected root routing tier, shared by the entire agent tree.
     pub(super) root_service_tier: Arc<ArcSwapOption<String>>,
     /// Retains the root's opt-in instruction provider even when the root is unloaded.
@@ -248,9 +247,8 @@ impl LocalAgentRuntime {
     pub(super) fn new(
         manager: Weak<ThreadManagerState>,
         thread_id_generator: ThreadIdGenerator,
-        rollout_budget: Option<RolloutBudgetConfig>,
     ) -> Self {
-        let runtime = Self {
+        Self {
             manager,
             thread_id_generator,
             registry: Arc::default(),
@@ -260,14 +258,10 @@ impl LocalAgentRuntime {
             shutdown: CancellationToken::new(),
             shutdown_state: Arc::default(),
             agent_execution_limiter: Arc::default(),
-            rollout_budget: Arc::default(),
+            work_gate: Arc::default(),
             root_service_tier: Arc::new(ArcSwapOption::from(None)),
             shared_thread_instructions_provider: Arc::default(),
-        };
-        if let Some(rollout_budget) = rollout_budget {
-            runtime.rollout_budget.configure(rollout_budget);
         }
-        runtime
     }
 
     pub(crate) async fn wait_for_children(&self, parent: ThreadId) {

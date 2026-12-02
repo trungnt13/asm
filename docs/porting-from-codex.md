@@ -274,6 +274,10 @@ ASM does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud V
 
 ASM does not support AWS signing for exec-server or the Direct remote transport that required it. Preserve local execution, remote Noise transport, and the Desktop SSH proxy. Keep the managed network proxy's independent signing support.
 
+### Retired native rollout budget
+
+Do not restore the native shared rollout allowance, enforcement, or reminders during upstream sync. Remove `[features.rollout_budget]` from local config: normal loading warns and ignores it, and strict loading rejects it. Keep context-window `token_budget`, `/goal`, saved rollouts, provider usage, and host-injected work controls independent.
+
 ### Catalog-bound model providers
 
 See [model-providers.md](model-providers.md) for the model provider, catalog, routing, and picker resolution overview with full `config.toml` examples.
@@ -789,6 +793,12 @@ Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct chi
 ### Context budget and compaction
 
 `token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
+
+Top-level `idle_compaction_min_percent` opts in to idle compaction. Accept whole percentages from 1 to 100 of the usable context window. Omit it to disable. Top-level `idle_compaction_delay_secs` accepts 1 to 1740 seconds and defaults to 1500. The delay starts after a completed root turn.
+
+- Start with `gpt-6.2-sol` and `gpt-6.2-astra` on the direct OpenAI Responses API with API-key auth. Skip ChatGPT sign-in, custom endpoints, native runtimes, other models, and unknown routes.
+- After the delay, make at most one background attempt for the completed turn if eligible. Apply only a ready, still-valid result at the next normal turn. Do not wait for it or retry it in the foreground.
+- Keep `model_post_turn_compact_threshold_percent` separate. Preserve ordinary foreground, turn-end, and in-turn background compaction.
 
 ### Subagent context windows, reasoning defaults, service tiers, and picker
 

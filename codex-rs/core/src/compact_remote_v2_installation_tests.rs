@@ -203,7 +203,7 @@ async fn prepared_prefix_rejection_respects_caller_intent(
     );
     let after = sess.clone_history().await;
     match fallback {
-        CompactionFallback::Skip => {
+        CompactionFallback::Skip | CompactionFallback::CandidateOnly => {
             assert!(!installed);
             assert_eq!(analytics.retained_image_count, None);
             assert_eq!(requests.requests().len(), 0);

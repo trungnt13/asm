@@ -381,6 +381,9 @@ impl Session {
                     reason: NotSubmittedReason::Superseded,
                 };
             }
+            if active.is_none() {
+                crate::session::async_compaction::freeze_idle_on_admission(self).await;
+            }
             let turn = active.get_or_insert_with(ActiveTurn::default);
             if turn.turn_id.is_some() || turn.task.is_some() || turn.finishing.is_some() {
                 return TurnInputSubmission::NotSubmitted {
@@ -854,7 +857,7 @@ impl Session {
         let can_continue = regular_output.is_some()
             && !crate::external_runtime::is_native_model(&turn_context.model_info().slug)
             && turn_context.terminal_error.lock().await.is_none()
-            && !self.work_budget().is_exhausted();
+            && !self.work_gate().is_exhausted();
         let finishing = CancellationToken::new();
         let finish_recording = finishing.clone().drop_guard();
         let (
@@ -1140,6 +1143,10 @@ impl Session {
                 time_to_first_token_ms,
             })
         };
+        let idle_compaction_eligible = matches!(
+            &event, EventMsg::TurnComplete(completion)
+                if completion.error.is_none() && completion.last_agent_message.is_some()
+        );
         let saved_guardian_completion =
             matches!(event, EventMsg::TurnComplete(_)) && self.is_private_guardian_reviewer().await;
         self.finish_turn_diff(&turn_context, &event).await;
@@ -1169,6 +1176,12 @@ impl Session {
         if cleared_active_turn {
             self.maybe_start_turn_for_pending_work().await;
         }
+        crate::session::async_compaction::idle::finish_turn(
+            self,
+            &turn_context,
+            cleared_active_turn && idle_compaction_eligible && !sampling_interrupted,
+        )
+        .await;
         None
     }
 

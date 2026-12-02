@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -45,8 +44,6 @@ use crate::responses_retry::ResponsesStreamRequest;
 use crate::responses_retry::ResponsesStreamRetryState;
 use crate::responses_retry::handle_response_stream_error;
 use crate::responses_retry::is_terminal_sampling_outcome;
-use crate::rollout_budget::ResponseWork;
-use crate::rollout_budget::TurnWork;
 use crate::session::InputQueueEntry;
 use crate::session::PreviousTurnSettings;
 use crate::session::SubmittedAdditionalContext;
@@ -578,13 +575,6 @@ pub(crate) async fn run_turn(
     track_turn_resolved_config_analytics(&sess, &first_step_context, &input).await;
 
     let mut last_agent_message: Option<String> = None;
-    let mut work = TurnWork::new(
-        &sess.services.budget_policy,
-        sess.thread_id(),
-        &turn_context.sub_id,
-        &turn_context.session_source,
-    );
-    let mut completion_hooks = TurnCompletionHooks::default();
     let mut stop_hook_active = false;
     // A steer can reopen sampling within the same turn. Keep its aggregate until the turn ends.
     let turn_diff_tracker = turn_context
@@ -613,11 +603,7 @@ pub(crate) async fn run_turn(
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = if can_drain_pending_input
-            && sess
-                .work_budget()
-                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
-        {
+        let pending_input = if can_drain_pending_input && !sess.work_gate().is_exhausted() {
             sess.input_queue
                 .get_pending_input(&sess.active_turn)
                 .await
@@ -642,7 +628,7 @@ pub(crate) async fn run_turn(
         // Input and turn-start injections are recorded before recovery can continue this turn.
         turn_context.extension_data.insert(RecordedTurnInput);
         let window_id = sess.current_window_id().await;
-        super::rollout_budget::maybe_record_reminder(
+        super::usage_accounting::maybe_record_reminder(
             sess.as_ref(),
             turn_context.as_ref(),
             &window_id,
@@ -709,6 +695,8 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        let idle_sampling =
+            super::async_compaction::idle::observe_sampling(&sess, &step_context).await;
         let sampling_request_result: CodexResult<_> = async {
             super::time_reminder::maybe_record_current_time_reminder(
                 sess.as_ref(),
@@ -759,16 +747,29 @@ pub(crate) async fn run_turn(
             .await
         }
         .await;
-        let sampling_request_result =
-            sampling_request_result.and_then(|(output, notifications)| {
-                let has_final_answer =
-                    !output.mailbox_preempted && output.last_agent_message.final_answer.is_some();
-                let next = work.accept_response(has_final_answer)?;
-                Ok((output, notifications, next))
-            });
+        let sampling_request_result = sampling_request_result.and_then(|outcome| {
+            sess.check_work_gate()?;
+            Ok(outcome)
+        });
         match sampling_request_result {
-            Ok((sampling_request_output, notify_messages, next)) => {
+            Ok((sampling_request_output, notify_messages)) => {
                 guardian_budget_compacted = false;
+                if let Some(witness) = idle_sampling
+                    && !sampling_request_output.mailbox_preempted
+                    && sampling_request_output
+                        .last_agent_message
+                        .final_answer
+                        .is_some()
+                {
+                    super::async_compaction::idle::record_final_sample(
+                        &sess,
+                        &step_context,
+                        &world_state,
+                        &client_session,
+                        witness,
+                    )
+                    .await;
+                }
 
                 let SamplingRequestResult {
                     needs_follow_up: model_needs_follow_up,
@@ -782,13 +783,6 @@ pub(crate) async fn run_turn(
                 } = sampling_request_last_agent_message;
                 // Self-stop skips the follow-up that would normally replace progress with an answer.
                 let trailing_commentary = trailing_commentary.filter(|_| !worker_self_stop);
-                let sampling_request_last_agent_message =
-                    work.assistant_message(final_answer, trailing_commentary);
-                completion_hooks = TurnCompletionHooks {
-                    last_assistant_message: sampling_request_last_agent_message,
-                    notify_messages: Some(notify_messages),
-                    stop_ran: false,
-                };
                 if model_needs_follow_up {
                     sess.input_queue
                         .accept_mailbox_delivery_for_current_turn(
@@ -800,14 +794,6 @@ pub(crate) async fn run_turn(
                 can_drain_pending_input = true;
                 // Process async hooks only after sampling and its tools have finished.
                 drain_async_hook_results(&sess, &turn_context, /*before_user_prompt*/ false).await;
-                if next.should_retry(model_needs_follow_up) {
-                    continue;
-                }
-                if next.is_finished() {
-                    return completion_hooks
-                        .finish(&sess, &step_context, stop_hook_active, work.take_answer())
-                        .await;
-                }
                 let (has_pending_input, token_status) = async {
                     // Tool output can add audio without a queued user input. Resolve its
                     // duration before checking the continuation's compaction threshold.
@@ -985,19 +971,14 @@ pub(crate) async fn run_turn(
                 }
 
                 if !needs_follow_up {
-                    last_agent_message.clone_from(&completion_hooks.last_assistant_message);
-                    let stop_outcome = completion_hooks
-                        .run_stop(&sess, &step_context, stop_hook_active)
-                        .await;
-                    let after_stop = work.after_stop_hook()?;
-                    if after_stop.is_finished() {
-                        return completion_hooks
-                            .finish(&sess, &step_context, stop_hook_active, work.take_answer())
-                            .await;
-                    }
-                    if after_stop.should_return(&stop_outcome) {
-                        return Ok(work.take_answer());
-                    }
+                    last_agent_message = trailing_commentary.or(final_answer);
+                    let stop_outcome = run_turn_stop_hooks(
+                        &sess,
+                        &step_context,
+                        stop_hook_active,
+                        last_agent_message.clone(),
+                    )
+                    .await;
                     if matches!(
                         turn_context.session_source,
                         SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
@@ -1039,7 +1020,14 @@ pub(crate) async fn run_turn(
                     if stop_outcome.should_stop {
                         break;
                     }
-                    if completion_hooks.run_after_agent(&sess, &turn_context).await {
+                    if run_legacy_after_agent_hook(
+                        &sess,
+                        &turn_context,
+                        notify_messages,
+                        last_agent_message.clone(),
+                    )
+                    .await
+                    {
                         return Ok(None);
                     }
                     // Keep compaction in this task to serialize history updates.
@@ -1091,9 +1079,6 @@ pub(crate) async fn run_turn(
                             }
                             warn!(error = %err, "Post-turn compaction failed; preserving the completed turn");
                         }
-                    }
-                    if work.should_finish_after_compaction()? {
-                        return Ok(work.take_answer());
                     }
                     break;
                 }
@@ -1155,17 +1140,6 @@ pub(crate) async fn run_turn(
                 break;
             }
             Err(e) => {
-                let e = match work.on_error(e)? {
-                    ControlFlow::Break(next) => {
-                        if next.is_finished() {
-                            return completion_hooks
-                                .finish(&sess, &step_context, stop_hook_active, work.take_answer())
-                                .await;
-                        }
-                        continue;
-                    }
-                    ControlFlow::Continue(e) => e,
-                };
                 info!("Turn error: {e:#}");
                 if matches!(
                     e.details(),
@@ -1197,60 +1171,6 @@ pub(crate) async fn run_turn(
     }
 
     Ok(last_agent_message)
-}
-
-/// Both completion hooks observe the same accepted response, even if the root
-/// budget stops between them. The turn's returned final answer is chosen separately.
-#[derive(Default)]
-struct TurnCompletionHooks {
-    last_assistant_message: Option<String>,
-    notify_messages: Option<Vec<String>>,
-    stop_ran: bool,
-}
-
-impl TurnCompletionHooks {
-    async fn run_stop(
-        &mut self,
-        sess: &Arc<Session>,
-        step_context: &Arc<StepContext>,
-        stop_hook_active: bool,
-    ) -> codex_hooks::StopOutcome {
-        debug_assert!(!self.stop_ran);
-        let outcome = run_turn_stop_hooks(
-            sess,
-            step_context,
-            stop_hook_active,
-            self.last_assistant_message.clone(),
-        )
-        .await;
-        self.stop_ran = true;
-        if outcome.should_stop {
-            self.notify_messages = None;
-        }
-        outcome
-    }
-
-    async fn run_after_agent(&mut self, sess: &Arc<Session>, turn: &Arc<TurnContext>) -> bool {
-        let Some(messages) = self.notify_messages.take() else {
-            return false;
-        };
-        run_legacy_after_agent_hook(sess, turn, messages, self.last_assistant_message.clone()).await
-    }
-    async fn finish(
-        mut self,
-        sess: &Arc<Session>,
-        step_context: &Arc<StepContext>,
-        stop_hook_active: bool,
-        answer: Option<String>,
-    ) -> CodexResult<Option<String>> {
-        if !self.stop_ran {
-            self.run_stop(sess, step_context, stop_hook_active).await;
-        }
-        if self.run_after_agent(sess, &step_context.turn).await {
-            return Ok(None);
-        }
-        Ok(answer)
-    }
 }
 
 #[instrument(level = "trace", skip_all)]
@@ -1913,6 +1833,45 @@ async fn run_pre_sampling_compact(
 ) -> CodexResult<()> {
     maybe_run_previous_model_inline_compact(sess, turn_context, client_session, cancellation_token)
         .await?;
+    let idle_candidate = super::async_compaction::idle::take_ready(sess, turn_context).await;
+    if let Some(candidate) = idle_candidate
+        && !cancellation_token.is_cancelled()
+        && matches!(
+            turn_context.provider.capabilities().remote_compaction,
+            RemoteCompactionSupport::V2
+        )
+    {
+        let result = async {
+            let step = sess
+                .capture_step_context(Arc::clone(turn_context), cancellation_token)
+                .await?;
+            let world_state = Arc::new(
+                sess.build_world_state_for_step(&step, /*new_window*/ true)
+                    .await?,
+            );
+            run_inline_remote_auto_compact_task_v2(
+                Arc::clone(sess),
+                Arc::clone(&step),
+                step,
+                client_session,
+                world_state,
+                CompactionReason::ContextLimit,
+                CompactionPhase::PreTurn,
+                Some(candidate),
+                crate::compact_remote_v2::CompactionFallback::CandidateOnly,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            if crate::tasks::ends_turn_as_interrupted(&error)
+                || matches!(error.details(), CodexErrorDetails::Interrupted)
+            {
+                return Err(error);
+            }
+            tracing::debug!(%error, "idle compaction candidate was not applied normally");
+        }
+    }
     let token_status =
         super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
             .await;
@@ -2050,9 +2009,7 @@ async fn run_auto_compact(
     candidate: Option<Box<BackgroundCompactionCandidate>>,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
-    if !sess.inline_compaction_allowed(turn_context)? {
-        return Ok(false);
-    }
+    sess.check_work_gate()?;
     if matches!(phase, CompactionPhase::PreTurn)
         && crate::guardian::is_basic_session_source(&turn_context.session_source)
         && !crate::guardian::should_compact_guardian_input(sess)?
@@ -3426,7 +3383,6 @@ async fn try_run_sampling_request(
         == codex_config::config_toml::ResponseProcessMode::Streaming;
     let mut wait_for_bill_only = false;
     let mut in_flight = FuturesOrdered::new();
-    let mut response_work = ResponseWork::default();
     let mut needs_follow_up = false;
     let mut last_agent_message = AssistantMessages::default();
     let mut active_item = None;
@@ -4012,8 +3968,6 @@ async fn try_run_sampling_request(
                     usage_metadata.as_ref(),
                 )
                 .await;
-                let mut hook_output = hook_output;
-                response_work.accept_charge(&mut hook_output);
                 let budget_result = sess
                     .record_token_usage_info(
                         &turn_context,
@@ -4247,7 +4201,6 @@ async fn try_run_sampling_request(
         return Err(CodexErr::TurnAborted);
     }
 
-    response_work.finish(&sess.services.budget_policy)?;
     outcome
 }
 
