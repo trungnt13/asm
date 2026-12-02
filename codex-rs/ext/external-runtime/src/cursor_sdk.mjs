@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
 import http2 from "node:http2";
+import https from "node:https";
 import { register, syncBuiltinESMExports } from "node:module";
+import { BlockList, isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL, urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
 
 const minSdkMinor = 5;
@@ -285,32 +287,7 @@ async function init(frame) {
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
   // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
   const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
-  if (httpsProxy) {
-    if (typeof http.setGlobalProxyFromEnv !== "function") throw new Rejection("proxy_node");
-    const httpProxy = process.env.http_proxy || process.env.HTTP_PROXY || httpsProxy;
-    const proxyUrl = (value) => {
-      const url = URL.parse(value);
-      if (url?.protocol !== "http:" && url?.protocol !== "https:") throw new Rejection("proxy_config");
-      return url.href;
-    };
-    try {
-      // Node's fetch and HTTPS client disagree on bypass rules. The SDK uses the proxy;
-      // ASM's authenticated loopback requests already have their own direct agent.
-      delete process.env.no_proxy;
-      delete process.env.NO_PROXY;
-      http.setGlobalProxyFromEnv({
-        https_proxy: proxyUrl(httpsProxy),
-        http_proxy: proxyUrl(httpProxy),
-      });
-    } catch {
-      throw new Rejection("proxy_config");
-    }
-    http2.connect = () => {
-      blockedHttp2 = true;
-      throw new Rejection("proxy_http2");
-    };
-    syncBuiltinESMExports();
-  }
+  if (httpsProxy) configureProxy(httpsProxy);
   const packageDir = join(sdkRoot, "node_modules/@cursor/sdk");
   let sdk;
   try {
@@ -414,6 +391,107 @@ async function init(frame) {
   if (!isLocalAgentId(agent.agentId) || durableSession?.storeFailed) throw new Rejection("checkpoint");
   if (agent.model?.id !== selection.id) throw new Rejection("invalid_model");
   ready();
+}
+
+function configureProxy(httpsProxy) {
+  if (typeof http.setGlobalProxyFromEnv !== "function") throw new Rejection("proxy_node");
+  const httpProxy = process.env.http_proxy || process.env.HTTP_PROXY || httpsProxy;
+  const bypass = proxyExclusions(process.env.NO_PROXY ?? process.env.no_proxy ?? "");
+  delete process.env.NO_PROXY;
+  delete process.env.no_proxy;
+  try {
+    const env = { https_proxy: proxyUrl(httpsProxy), http_proxy: proxyUrl(httpProxy) };
+    if (bypass) routeProxyExclusions(env, bypass);
+    else http.setGlobalProxyFromEnv(env);
+  } catch (error) {
+    throw error instanceof Rejection ? error : new Rejection("proxy_config");
+  }
+  const connect = http2.connect;
+  http2.connect = (authority, ...args) => {
+    // The SDK can still select HTTP/2. Only explicit exclusions may use it directly.
+    if (bypass?.(URL.parse(authority)?.hostname)) return connect(authority, ...args);
+    blockedHttp2 = true;
+    throw new Rejection("proxy_http2");
+  };
+  syncBuiltinESMExports();
+}
+
+function proxyUrl(value) {
+  const url = URL.parse(value);
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") throw new Rejection("proxy_config");
+  return url.href;
+}
+
+function routeProxyExclusions(env, bypass) {
+  // Undici publishes its bundled dispatcher under .2, or .1 on older Node versions.
+  // Keep the built-in agents and pools, but make one routing decision for every origin.
+  const modern = Symbol.for("undici.globalDispatcher.2");
+  const previous = globalThis[modern];
+  http.setGlobalProxyFromEnv({ ...env, no_proxy: "*" });
+  const slot = previous === globalThis[modern] ? Symbol.for("undici.globalDispatcher.1") : modern;
+  const direct = globalThis[slot];
+  http.setGlobalProxyFromEnv(env);
+  const proxy = globalThis[slot];
+  if (typeof direct?.dispatch !== "function" || typeof proxy?.dispatch !== "function" || direct === proxy) {
+    throw new Rejection("proxy_node");
+  }
+  const proxiedDispatch = proxy.dispatch.bind(proxy);
+  proxy.dispatch = (options, handler) => bypass(URL.parse(options.origin)?.hostname)
+    ? direct.dispatch(options, handler) : proxiedDispatch(options, handler);
+
+  for (const [client, agent] of [[http, directAgent], [https, new https.Agent({ keepAlive: true })]]) {
+    const request = client.request;
+    client.request = (input, options, callback) => {
+      const url = typeof input === "string" ? new URL(input) : input instanceof URL ? input : undefined;
+      const overrides = url && typeof options !== "function" ? options : undefined;
+      const requestOptions = url ? { ...urlToHttpOptions(url), ...overrides } : input;
+      // Node adds proxy credentials during ClientRequest construction, before Agent.addRequest.
+      if (!requestOptions?.socketPath && bypass(requestOptions?.hostname || requestOptions?.host) &&
+          (requestOptions.agent === undefined || requestOptions.agent === client.globalAgent)) {
+        return request({ ...requestOptions, agent }, url && typeof options !== "function" ? callback : options);
+      }
+      return request(input, options, callback);
+    };
+    client.get = (...args) => {
+      const request = client.request(...args);
+      request.end();
+      return request;
+    };
+  }
+}
+
+function proxyExclusions(value) {
+  const entries = value.split(",").map((entry) => entry.trim()).filter(Boolean);
+  if (!entries.length) return undefined;
+  const allDomains = entries.includes("*");
+  const domains = [];
+  // Keep the address families separate: BlockList otherwise matches IPv4-mapped IPv6.
+  const ipv4 = new BlockList();
+  const ipv6 = new BlockList();
+  for (const entry of entries) {
+    const [address, prefix, extra] = entry.split("/");
+    if (address.includes("%")) continue;
+    const version = isIP(address);
+    if (!version) {
+      if (prefix === undefined && entry !== "*") domains.push(entry.toLowerCase().replace(/^\./, ""));
+      continue;
+    }
+    const family = version === 4 ? "ipv4" : "ipv6";
+    const subnets = version === 4 ? ipv4 : ipv6;
+    const bits = version === 4 ? 32 : 128;
+    if (prefix === undefined) subnets.addAddress(address, family);
+    else if (extra === undefined && /^\d+$/.test(prefix) && Number(prefix) <= bits) {
+      subnets.addSubnet(address, Number(prefix), family);
+    }
+  }
+  return (hostname) => {
+    if (!hostname) return false;
+    const host = hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+    const version = isIP(host);
+    if (version === 4) return ipv4.check(host, "ipv4");
+    if (version === 6) return ipv6.check(host, "ipv6");
+    return allDomains || domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  };
 }
 
 async function prompt(frame, turn) {
