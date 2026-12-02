@@ -23,52 +23,6 @@ luna = next(m for m in cache["models"] if m["slug"] == "gpt-6-luna")
 (R / "cheap-model-catalog.json").write_text(json.dumps({"models": [luna]}))
 
 
-# Use the same cell in each root session; time tool work, not provider latency.
-BENCH_CELL = """const samples = [];
-for (let i = 0; i < 5; i++) {
-    const start = Date.now();
-    const results = await Promise.all(["wc -l < sample.jsonl", "grep -c shell sample.jsonl"].map(
-        cmd => tools.exec_command({cmd, login: false, max_output_tokens: 32})));
-    const elapsed = Date.now() - start;
-    if (results.some((r, n) => r.exit_code !== 0 || r.output.trim() !== ["3", "2"][n]))
-        throw Error("Unexpected PGO fixture result");
-    samples.push(elapsed);
-}
-text(samples);"""
-
-
-def benchmark_samples(rollout):
-    call_ids = set()
-    with rollout.open() as stream:
-        for line in stream:
-            record = json.loads(line)
-            if record["type"] != "response_item":
-                continue
-            item = record["payload"]
-            if (
-                item["type"] == "custom_tool_call"
-                and item["name"] == "exec"
-                and item["input"].strip() == BENCH_CELL
-            ):
-                call_ids.add(item["call_id"])
-            if (
-                item["type"] == "custom_tool_call_output"
-                and item["call_id"] in call_ids
-            ):
-                output = item["output"]
-                if len(output) == 2 and output[0]["text"].startswith(
-                    "Script completed\n"
-                ):
-                    samples = json.loads(output[1]["text"])
-                    if (
-                        isinstance(samples, list)
-                        and len(samples) == 5
-                        and all(type(ms) is int and ms >= 0 for ms in samples)
-                    ):
-                        return samples
-    raise RuntimeError("Training rollout lacks a verified Code Mode benchmark")
-
-
 async def session(index, turns, children, sandbox, raw):
     d = R / f"session-{index}"
     d.mkdir(mode=0o700)
@@ -239,10 +193,16 @@ async def session(index, turns, children, sandbox, raw):
             if turn == 1:
                 prompt += "Inspect source and existing tests. You own edits: fix read_events to skip blank lines while preserving JSON errors, summarize to ignore missing/invalid/negative/bool durations and missing/empty names. Run unittest and cli sample. "
             elif turn == 2:
-                prompt += f"First run this exact Code Mode cell, unchanged, on its own:\n{BENCH_CELL}\n"
                 prompt += "Recall the original output-format constraint from history, add optional --min-ms CLI filtering of totals, demonstrate default and threshold 5. Run unittest. "
             else:
-                prompt += f"Create scenario-{turn}.jsonl with varied valid data, verify default and --min-ms 5 output via actual tools, run unittest. Relate one result to previous turns without changing default behavior. "
+                prompt += (
+                    f"Create scenario-{turn}.jsonl with varied valid data. In one Code Mode cell, read the JSONL "
+                    "and run cli.py on it with and without --min-ms 5 in parallel. In JavaScript, parse the rows, "
+                    "sum durations by tool, then filter those totals at >= 5. Parse both CLI outputs as JSON and "
+                    "compare their keys and values against the respective expected totals. "
+                    "Emit a compact pass or the mismatches, not the raw rows. Run unittest and relate one "
+                    "result to previous turns without changing default behavior. "
+                )
             prompt += "Batch shell checks in one code-mode execution where practical; keep tool outputs short. Final answer below 80 words; finish TURN_OK only after checks pass."
             child_ids = []
             (d / f"prompt-{turn:02}.txt").write_text(prompt)
@@ -259,11 +219,6 @@ async def session(index, turns, children, sandbox, raw):
                     raise RuntimeError(
                         f"Session {index} turn {turn} ended with status {status}"
                     )
-            if turn == 2:
-                (rollout,) = (h / "sessions").rglob(f"rollout-*-{thread}.jsonl")
-                (d / "benchmark.json").write_text(
-                    json.dumps({"parallel_reads_ms": benchmark_samples(rollout)})
-                )
             (d / "progress.json").write_text(
                 json.dumps(
                     {

@@ -145,9 +145,3 @@ and update both hashes and provenance. Keep failed runs separate.
 Use the profile manifest for measured concurrency and provenance. Training does not
 cover every production path. Keep runner disk and swap checks, and require a
 successful full build before claiming runner feasibility.
-
-Each root session runs the same Code Mode cell on turn two. Its
-`benchmark.json` records five millisecond samples for parallel shell reads of
-the existing fixture. Samples exclude inference and cell startup, but include
-tool dispatch and shell execution under training load. Compare like builds and
-loads; instrumented training timings do not establish release performance.
