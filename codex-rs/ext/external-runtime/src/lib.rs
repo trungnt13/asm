@@ -17,12 +17,10 @@ pub use claude_owner::ClaudeContinuation;
 pub use claude_owner::ClaudeRuntime;
 pub use claude_steering::ClaudeSteering;
 pub use cursor::CursorEffortRejected;
-pub use cursor::CursorHelperExited;
 pub use cursor::CursorOptions;
 pub use cursor::CursorResume;
 pub use cursor::CursorRunFailed;
 pub use cursor::CursorRuntime;
-pub use cursor::CursorToolAccess;
 
 use serde_json::Value;
 

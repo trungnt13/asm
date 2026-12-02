@@ -10,7 +10,7 @@ for line in sys.stdin:
     kind = json.loads(line)["type"]
     if kind == "init":
         frame = {"type": "ready", "id": "cursor", "model": "auto", "effort": None,
-                 "baselineEffort": None, "effortChoices": []}
+                 "baselineEffort": None, "effortChoices": [], "resumedWithoutCheckpoint": False}
     elif kind == "prompt":
         frame = {"type": "assistant_delta", "text": "working"}
     elif kind == "cancel":
@@ -48,15 +48,12 @@ for line in sys.stdin:
     let (events, mut received) = mpsc::channel(/*buffer*/ 32);
     let cancel = CancellationToken::new();
     let prompt = Prompt::Text("hello".to_owned());
-    let (stopped, ()) = tokio::join!(
-        runtime.run_turn(&prompt, CursorToolAccess::Normal, events, cancel.clone()),
-        async {
-            if received.recv().await.is_some() {
-                cancel.cancel();
-            }
-            while received.recv().await.is_some() {}
+    let (stopped, ()) = tokio::join!(runtime.run_turn(&prompt, events, cancel.clone()), async {
+        if received.recv().await.is_some() {
+            cancel.cancel();
         }
-    );
+        while received.recv().await.is_some() {}
+    });
     bystander.kill()?;
     bystander.wait()?;
     assert!(stopped?.interrupted);

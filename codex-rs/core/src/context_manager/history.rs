@@ -647,13 +647,20 @@ impl ContextManager {
     pub(crate) fn render_step_world_state(
         &self,
         world_state: &WorldState,
+        refresh_section: Option<&str>,
     ) -> (
         WorldStateSnapshot,
         Vec<WorldStateUpdate>,
         Option<WorldStateItem>,
     ) {
+        let previous = self.world_state_baseline.as_ref();
+        let refreshed = refresh_section.zip(previous).map(|(section, baseline)| {
+            let mut baseline = baseline.clone();
+            baseline.invalidate_section(section);
+            baseline
+        });
         let (mut snapshot, fragments) =
-            world_state.render_history_diff(self.world_state_baseline.as_ref(), self.raw_items());
+            world_state.render_history_diff(refreshed.as_ref().or(previous), self.raw_items());
         if let Some(previous) = &self.world_state_baseline {
             snapshot.retain_input_context(previous);
         }

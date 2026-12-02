@@ -245,45 +245,56 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
-        let turn = self.state.turn.lock().await.take();
+        let (turn, cursor_slot) = {
+            let mut slot = self.state.turn.lock().await;
+            if self.state.runtime == NativeRuntime::CursorAgent {
+                // Keep the cancelled turn reachable if forced interruption drops the drain.
+                (slot.clone(), Some(slot))
+            } else {
+                (slot.take(), None)
+            }
+        };
         if let Some(turn) = turn {
             turn.cancel.cancel();
             // Yielded cells outlive exec: revoke them and drain callbacks before a clean checkpoint.
             let cleanup = async {
                 let _permit = turn.execution.acquire().await?;
                 if let Some(worker) = &turn.worker {
-                    turn.session
+                    let cells = turn
+                        .session
                         .upgrade()
                         .context("ASM thread stopped during cleanup")?
                         .services
                         .code_mode_service
                         .drain_active_cells()
-                        .await
-                        .map_err(anyhow::Error::msg)?;
-                    worker
-                        .lock()
-                        .await
-                        .drain()
-                        .await
-                        .map_err(anyhow::Error::msg)?;
+                        .await;
+                    let worker = worker.lock().await.drain().await;
+                    cells.and(worker).map_err(anyhow::Error::msg)?;
                 }
                 Ok::<_, anyhow::Error>(())
             };
-            match tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup).await {
-                Ok(Ok(())) => {
-                    if let Some(session) = turn.session.upgrade() {
-                        session
-                            .external_runtime
-                            .queued_input_count
-                            .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-                result => {
-                    self.stop.cancel();
-                    return result.context(
-                        "Native tool cleanup exceeded 5 seconds; bridge cannot be reused",
-                    )?;
-                }
+            // Cursor may reopen this chat after an unconfirmed turn. Wait for the old
+            // callbacks and worker before releasing ownership to the retry.
+            let result = if self.state.runtime == NativeRuntime::CursorAgent {
+                cleanup.await
+            } else {
+                tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup)
+                    .await
+                    .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
+                    .and_then(std::convert::identity)
+            };
+            if let Some(mut slot) = cursor_slot {
+                *slot = None;
+            }
+            if let Err(error) = result {
+                self.stop.cancel();
+                return Err(error);
+            }
+            if let Some(session) = turn.session.upgrade() {
+                session
+                    .external_runtime
+                    .queued_input_count
+                    .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
             }
         }
         Ok(())

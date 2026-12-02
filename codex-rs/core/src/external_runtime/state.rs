@@ -1,6 +1,5 @@
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
-use super::cursor_resume::CursorRecovery;
 use crate::context::world_state::WorldStateSnapshot;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
@@ -213,9 +212,6 @@ pub(super) enum SessionStart {
     Resume {
         id: String,
     },
-    RecoverCursor {
-        run_id: Option<String>,
-    },
     Fork {
         parent: String,
         at: String,
@@ -253,21 +249,6 @@ impl ExternalSession {
                     cursor_resume::check_directory(directory)?;
                     Some(cursor_resume::reference(checkpoint)?)
                 }
-                SessionStart::RecoverCursor { run_id } => {
-                    let directory = store_directory
-                        .as_deref()
-                        .context(cursor_resume::MISSING_CHECKPOINT)?;
-                    cursor_resume::check_directory(directory)?;
-                    Some(match run_id {
-                        Some(run_id) => codex_external_runtime::CursorResume::Warm {
-                            agent_id: checkpoint.session_id.clone(),
-                            start_checkpoint: checkpoint.cursor_checkpoint.clone(),
-                            run_id,
-                        },
-                        // Without an acknowledged run, only the previously verified idle root is safe.
-                        None => cursor_resume::reference(checkpoint)?,
-                    })
-                }
                 SessionStart::Fork { .. } => {
                     anyhow::bail!("Cursor SDK does not support native history forks");
                 }
@@ -294,9 +275,6 @@ impl ExternalSession {
             }
             SessionStart::New { id } => codex_external_runtime::ClaudeSession::NewTemporary { id },
             SessionStart::Resume { id } => codex_external_runtime::ClaudeSession::Resume { id },
-            SessionStart::RecoverCursor { .. } => {
-                anyhow::bail!("only Cursor can recover a lost Cursor helper");
-            }
             SessionStart::Fork { parent, at, id } => {
                 codex_external_runtime::ClaudeSession::Fork { parent, at, id }
             }
@@ -420,7 +398,6 @@ impl Default for RuntimeSlot {
 #[derive(Default)]
 struct SlotState {
     runtime: Option<ExternalSession>,
-    cursor_recovery: Option<CursorRecovery>,
     leased: bool,
     discard_on_return: bool,
     fork: Option<TemporaryFork>,
@@ -498,7 +475,6 @@ impl RuntimeSlot {
 pub(super) struct RuntimeLease<'a> {
     slot: &'a RuntimeSlot,
     pub(super) runtime: Option<ExternalSession>,
-    pub(super) cursor_recovery: Option<CursorRecovery>,
 }
 
 impl<'a> RuntimeLease<'a> {
@@ -533,12 +509,7 @@ impl<'a> RuntimeLease<'a> {
         );
         state.leased = true;
         let runtime = state.runtime.take();
-        let cursor_recovery = state.cursor_recovery.take();
-        Ok(Self {
-            slot,
-            runtime,
-            cursor_recovery,
-        })
+        Ok(Self { slot, runtime })
     }
 }
 
@@ -551,7 +522,6 @@ impl Drop for RuntimeLease<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.discard_on_return {
             state.runtime = self.runtime.take();
-            state.cursor_recovery = self.cursor_recovery.take();
         }
         state.leased = false;
         self.slot.returned.notify_waiters();

@@ -26,6 +26,7 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
+let resumedWithoutCheckpoint = false;
 let blockedHttp2 = false;
 
 class Rejection extends Error {
@@ -40,16 +41,26 @@ function errorCode(error) {
   if (error?.name === "AuthenticationError" || error?.code === "unauthenticated") return "authentication";
   if (error?.name === "RateLimitError" || error?.code === "resource_exhausted") return "usage_limit";
   if (blockedHttp2) return "proxy_http2";
+  const message = typeof error === "string" ? error : error?.message;
+  if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
+      message === "[unknown] Premature close" || message === "Premature close" ||
+      message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
   if (error?.name === "NetworkError" || error?.name === "TimeoutError") return "network";
   return "sdk_error";
 }
 
-process.on("uncaughtException", () => { emit({ type: "error", code: "sdk_error" }); process.exitCode = 1; input.close(); });
-process.on("unhandledRejection", () => { emit({ type: "error", code: "sdk_error" }); process.exitCode = 1; input.close(); });
+function reportFatalError(error) {
+  emit({ type: "error", code: errorCode(error) });
+  process.exitCode = 1;
+  input.close();
+}
+
+process.on("uncaughtException", reportFatalError);
+process.on("unhandledRejection", reportFatalError);
 
 function ready() {
   emit({ type: "ready", id: agent.agentId, model: selection.id, effort: effectiveEffort,
-    baselineEffort, effortChoices, version: sdkVersion });
+    baselineEffort, effortChoices, resumedWithoutCheckpoint, version: sdkVersion });
 }
 
 function setEffort(value) {
@@ -220,42 +231,68 @@ async function openDurableSession(sdk, root, resume) {
   return session;
 }
 
-async function checkpointRoot({ store, cwd }, agentId) {
+async function savedAgent({ store, cwd }, agentId) {
+  let saved;
   try {
-    const saved = await store.agents.get({ agentId });
-    if (saved?.agentId !== agentId || saved.cwd !== cwd || saved.status !== "idle" ||
-        saved.activeRunId != null) throw new Rejection("checkpoint");
-    return await verifiedRoot(store, agentId, saved.latestCheckpoint);
+    saved = await store.agents.get({ agentId });
   } catch {
     throw new Rejection("checkpoint");
   }
+  if (saved?.agentId !== agentId || saved.cwd !== cwd) throw new Rejection("checkpoint");
+  return saved;
 }
 
-// Returns the agent root only while the store still describes the run ASM saw start.
-async function interruptedRunRoot({ store, cwd }, { agentId, runId, startCheckpoint }, { resumed }) {
+async function savedRun({ store }, agentId, runId) {
+  if (!isId(runId)) throw new Rejection("checkpoint");
+  let run;
   try {
-    const run = await store.runs.get({ agentId, runId });
-    const saved = await store.agents.get({ agentId });
-    const ref = saved?.latestCheckpoint ?? null;
-    const root = ref?.rootBlobId ?? null;
-    const ended = terminalRunStatuses.has(run?.status);
-    const runStateMatches = resumed
-      ? saved?.status === "idle" && saved.activeRunId == null && ended
-      : saved?.activeRunId === runId || (saved?.activeRunId == null && ended);
-    if (run?.runId !== runId || run.agentId !== agentId || saved?.agentId !== agentId ||
-        saved.cwd !== cwd || !runStateMatches ||
-        (run.startCheckpointRef?.rootBlobId ?? null) !== startCheckpoint ||
-        (run.latestCheckpointRef?.rootBlobId ?? null) !== root ||
-        (root === null && startCheckpoint !== null)) throw new Rejection("checkpoint");
-    return ref === null ? null : await verifiedRoot(store, agentId, ref);
+    run = await store.runs.get({ agentId, runId });
   } catch {
     throw new Rejection("checkpoint");
   }
+  if (run?.agentId !== agentId || run.runId !== runId) throw new Rejection("checkpoint");
+  return run;
 }
 
-async function verifiedRoot(store, agentId, ref) {
+async function checkpointRoot(session, agentId) {
+  const saved = await savedAgent(session, agentId);
+  if (saved.status !== "idle" || saved.activeRunId != null) throw new Rejection("checkpoint");
+  return verifiedRoot(session, agentId, saved.latestCheckpoint);
+}
+
+async function retryCheckpointRoot(sdk, session, agentId) {
+  let saved = await savedAgent(session, agentId);
+  if (saved.status !== "idle" && saved.status !== "error" && saved.status !== "running") {
+    throw new Rejection("checkpoint");
+  }
+  if (saved.activeRunId != null) {
+    const run = await savedRun(session, agentId, saved.activeRunId);
+    // The SDK writes the terminal run before clearing activeRunId and accepts a follow-up in that gap.
+    if (!terminalRunStatuses.has(run.status)) {
+      if (run.status !== "queued" || run.startedAt != null || saved.status !== "idle") {
+        throw new Rejection("checkpoint");
+      }
+      // Under ASM's ownership lock, an idle queued run has no live executor: the SDK
+      // persists the agent as running before execution and does not reconcile a never-started queue entry.
+      if (typeof sdk.Agent.cancelRun !== "function") throw new Rejection("sdk_version");
+      await sdk.Agent.cancelRun(run.runId, { runtime: "local", cwd: session.cwd, store: session.store });
+      saved = await savedAgent(session, agentId);
+      if (saved.status !== "idle" || saved.activeRunId != null) throw new Rejection("checkpoint");
+    }
+  } else if (saved.status === "running") {
+    throw new Rejection("checkpoint");
+  }
+  return saved.latestCheckpoint == null ? null : verifiedRoot(session, agentId, saved.latestCheckpoint);
+}
+
+async function verifiedRoot(session, agentId, ref) {
   if (ref?.schemaVersion !== 1 || !isId(ref.rootBlobId)) throw new Rejection("checkpoint");
-  const blob = await store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
+  let blob;
+  try {
+    blob = await session.store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
+  } catch {
+    throw new Rejection("checkpoint");
+  }
   // Schema 1 uses the SHA-256 of the checkpoint bytes as its root blob ID.
   if (!(blob instanceof Uint8Array) || !blob.byteLength ||
       createHash("sha256").update(blob).digest("hex") !== ref.rootBlobId) throw new Rejection("checkpoint");
@@ -268,16 +305,12 @@ async function completedCheckpoint(run, result) {
     throw new Rejection("checkpoint");
   }
   const root = await checkpointRoot(durableSession, agentId);
-  let savedRun;
-  try {
-    savedRun = await durableSession.store.runs.get({ agentId, runId: run.id });
-  } catch {
+  const persisted = await savedRun(durableSession, agentId, run.id);
+  // The SDK initializes a run's latest checkpoint from its start checkpoint.
+  if (persisted.status !== "finished" || persisted.latestCheckpointRef?.schemaVersion !== 1 ||
+      persisted.latestCheckpointRef.rootBlobId !== root || persisted.startCheckpointRef?.rootBlobId === root) {
     throw new Rejection("checkpoint");
   }
-  // The SDK initializes a run's latest checkpoint from its start checkpoint.
-  if (savedRun?.status !== "finished" || savedRun.agentId !== agentId || savedRun.runId !== run.id ||
-      savedRun.latestCheckpointRef?.schemaVersion !== 1 || savedRun.latestCheckpointRef.rootBlobId !== root ||
-      savedRun.startCheckpointRef?.rootBlobId === root) throw new Rejection("checkpoint");
   return root;
 }
 
@@ -326,15 +359,15 @@ async function init(frame) {
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
   const resume = frame.resume;
   if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
-      !(resume.kind === "clean" ? isId(resume.checkpoint) : resume.kind === "warm" && isId(resume.runId) &&
-        (resume.startCheckpoint === null || isId(resume.startCheckpoint))))) throw new Rejection("checkpoint");
-  let interruptedRoot;
+      !(resume.kind === "retry" || (resume.kind === "clean" && isId(resume.checkpoint))))) {
+    throw new Rejection("checkpoint");
+  }
   if (frame.storeDirectory != null) {
     durableSession = await openDurableSession(sdk, frame.storeDirectory, resume);
     if (resume?.kind === "clean" && (await checkpointRoot(durableSession, resume.agentId)) !== resume.checkpoint) {
       throw new Rejection("checkpoint");
     }
-    if (resume?.kind === "warm") interruptedRoot = await interruptedRunRoot(durableSession, resume, { resumed: false });
+    if (resume?.kind === "retry") await savedAgent(durableSession, resume.agentId);
   }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
@@ -374,15 +407,16 @@ async function init(frame) {
   };
   if (resume) {
     emit({ type: "setup_phase", phase: "agent_resume" });
+    // Let the SDK close orphaned runs; it does not preempt live owners.
     agent = await sdk.Agent.resume(resume.agentId, options);
     if (agent.agentId !== resume.agentId) throw new Rejection("checkpoint");
-    // Agent.resume closes an orphaned run only when its owner process is dead. ASM never forces preemption.
-    if (resume.kind === "warm" &&
-        (await interruptedRunRoot(durableSession, resume, { resumed: true })) !== interruptedRoot) {
-      throw new Rejection("checkpoint");
-    }
-    // Base instructions travel in the first prompt, so an interrupted first run without a checkpoint lost them.
-    firstPrompt = resume.kind === "warm" && interruptedRoot === null;
+    const retry = resume.kind === "retry";
+    const root = retry ? await retryCheckpointRoot(sdk, durableSession, resume.agentId) :
+      await checkpointRoot(durableSession, resume.agentId);
+    if (!retry && root !== resume.checkpoint) throw new Rejection("checkpoint");
+    // The base instructions were not saved if the agent has no checkpoint.
+    firstPrompt = root === null;
+    resumedWithoutCheckpoint = retry && firstPrompt;
   } else {
     emit({ type: "setup_phase", phase: "agent_create" });
     agent = await sdk.Agent.create(options);
@@ -497,8 +531,7 @@ function proxyExclusions(value) {
 async function prompt(frame, turn) {
   blockedHttp2 = false;
   try {
-    if (frame.toolAccess !== "normal" && frame.toolAccess !== "recoveryReview") throw new Rejection("tool_boundary");
-    const customTools = frame.toolAccess === "normal" ? await toolDefinitions(turn) : {};
+    const customTools = await toolDefinitions(turn);
     if (turn.cancelled) {
       emit({ type: "result", status: "cancelled" });
       return;

@@ -189,7 +189,8 @@ impl ContextManager {
         &mut self,
         world_state: &WorldState,
     ) -> (Vec<WorldStateUpdate>, Option<WorldStateItem>) {
-        let (snapshot, updates, item) = self.render_step_world_state(world_state);
+        let (snapshot, updates, item) =
+            self.render_step_world_state(world_state, /*refresh_section*/ None);
         self.set_world_state_baseline(snapshot);
         (updates, item)
     }
@@ -747,7 +748,8 @@ fn world_state_transitions_persist_changed_state_and_skip_unchanged_state() {
     let full = full.expect("full checkpoint");
     assert!(full.full);
 
-    let (snapshot, fragments, patch) = history.render_step_world_state(&world_state("after"));
+    let (snapshot, fragments, patch) =
+        history.render_step_world_state(&world_state("after"), /*refresh_section*/ None);
     let WorldStateUpdateContent::Fragment(fragment) = &fragments[0].content else {
         panic!("expected a text fragment");
     };
@@ -759,7 +761,8 @@ fn world_state_transitions_persist_changed_state_and_skip_unchanged_state() {
     assert_eq!(snapshot, replayed);
     history.set_world_state_baseline(snapshot.clone());
 
-    let (unchanged, fragments, patch) = history.render_step_world_state(&world_state("after"));
+    let (unchanged, fragments, patch) =
+        history.render_step_world_state(&world_state("after"), /*refresh_section*/ None);
     assert_eq!(unchanged, snapshot);
     assert!(fragments.is_empty());
     assert_eq!(patch, None);
@@ -775,7 +778,8 @@ fn world_state_reconciles_matching_legacy_history_once() {
     let mut world_state = WorldState::default();
     world_state.add_section(TestWorldStateSection);
 
-    let (snapshot, fragments, rollout_item) = history.render_step_world_state(&world_state);
+    let (snapshot, fragments, rollout_item) =
+        history.render_step_world_state(&world_state, /*refresh_section*/ None);
     history.set_world_state_baseline(snapshot);
     assert_eq!(
         vec!["\n\n<INSTRUCTIONS>\nunknown\n"],
