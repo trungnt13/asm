@@ -202,6 +202,7 @@ use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ResumeThreadParams;
 use codex_thread_store::ThreadStore;
+use codex_thread_store::ThreadStoreCreatePreparation;
 use codex_thread_store::ThreadStoreResumePreparation;
 use codex_utils_audio::prepare_response_items as prepare_audio_response_items;
 use codex_utils_audio::prepare_shared_response_item as prepare_shared_audio_response_item;
@@ -294,9 +295,10 @@ mod realtime_handoff;
 mod realtime_history;
 mod retained_context;
 mod review;
-mod rollout_budget;
 mod rollout_reconstruction;
 mod sampling_interrupt;
+mod usage_accounting;
+mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
 #[allow(clippy::module_inception)]
@@ -565,6 +567,7 @@ pub(crate) struct SessionSpawnArgs {
     pub(crate) code_mode_session_provider: Arc<dyn codex_code_mode::CodeModeSessionProvider>,
     pub(crate) extensions: Arc<codex_extension_api::ExtensionRegistry<crate::config::Config>>,
     pub(crate) conversation_history: InitialHistory,
+    pub(crate) create_preparation: Option<ThreadStoreCreatePreparation>,
     pub(crate) resume_preparation: Option<ThreadStoreResumePreparation>,
     pub(crate) history_initialization: HistoryInitialization,
     pub(crate) disabled_plugin_ids: Option<Vec<String>>,
@@ -668,19 +671,11 @@ pub(crate) fn prepare_external_model_route(
     let latest_model = saved_models.next();
     let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
         && latest_model.is_some_and(|saved| {
-            config.model.as_deref().is_some_and(|target| {
-                target != saved && external_models.canonical_model(saved) != Some(target)
-            })
+            config
+                .model
+                .as_deref()
+                .is_some_and(|target| target != saved)
         });
-    // A saved canonical model may now be an alias or carry a different binding.
-    // Check it separately unless a same-provider fork explicitly switches away from it.
-    if !forks_to_other_model
-        && latest_model.is_some_and(|model| external_models.canonical_model(model).is_some())
-    {
-        return Err(CodexErr::InvalidRequest(
-            "A saved model ID is now an alias; start a fresh thread".to_string(),
-        ));
-    }
     if let Some(saved_provider) = history
         .get_session_meta()
         .and_then(|meta| meta.model_provider.as_deref())
@@ -828,13 +823,6 @@ impl Session {
                 "No models are available. Set `model` explicitly or check your model catalog configuration.".to_string(),
             ));
         }
-        // The catalog returns canonical IDs, not user selectors. Do not reinterpret a
-        // catalog-selected ID as an alias when the provider adds that ID remotely.
-        if config.external_models.canonical_model(&model).is_some() {
-            return Err(CodexErr::InvalidRequest(format!(
-                "Model selector `{model}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-            )));
-        }
         if let Some(provider_id) = config.external_models.provider_for_model(&model) {
             if config.model_provider_id != provider_id {
                 return Err(CodexErr::InvalidRequest(format!(
@@ -842,20 +830,6 @@ impl Session {
                 )));
             }
             config.resolve_catalog_model_provider(provider_id)?;
-        }
-        if let Some(alias) = config.external_models.model_alias(&model) {
-            // Native models skip ordinary discovery, but their aliases still share
-            // the active catalog's selector namespace.
-            if uses_native_runtime {
-                models_manager
-                    .ensure_initialized(config.http_client_factory())
-                    .await;
-            }
-            if models_manager.catalog_contains_model(alias).await {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-                )));
-            }
         }
         let model_info = models_manager
             .get_model_info(model.as_str(), &config.to_models_manager_config())
@@ -926,9 +900,6 @@ impl Session {
                 ),
             );
         }
-        args.config
-            .config_layer_stack
-            .ensure_config_server_applied()?;
         args.config.validate_windows_mxc_requirement()?;
         let SessionSpawnArgs {
             attached_thread,
@@ -951,6 +922,7 @@ impl Session {
             code_mode_session_provider,
             extensions,
             conversation_history,
+            create_preparation,
             resume_preparation,
             history_initialization,
             disabled_plugin_ids,
@@ -1099,15 +1071,6 @@ impl Session {
             .as_deref()
             .and_then(codex_protocol::openai_models::NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        let cursor_runtime = Some(codex_protocol::openai_models::NativeRuntime::CursorAgent);
-        if matches!(&conversation_history, InitialHistory::Resumed(_))
-            && (native_runtime == cursor_runtime
-                || history_native_runtime(&conversation_history) == cursor_runtime)
-        {
-            return Err(CodexErr::InvalidRequest(
-                crate::external_runtime::CURSOR_COLD_RESUME.to_owned(),
-            ));
-        }
         let uses_native_runtime = native_runtime.is_some();
         if uses_native_runtime
             && service_tier
@@ -1138,6 +1101,16 @@ impl Session {
             return Err(CodexErr::InvalidRequest(
                 "Native runtimes do not support history forks or cross-runtime resume; start a fresh thread".to_string(),
             ));
+        }
+        if let (InitialHistory::Resumed(resumed), Some(model)) =
+            (&conversation_history, config.model.as_deref())
+            && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
+        {
+            crate::external_runtime::admit_cursor_resume(
+                &config.codex_home,
+                resumed.conversation_id,
+                model,
+            )?;
         }
         let configured_runtime = crate::runtime_auth::runtime_for_config(
             &runtime_auth,
@@ -1513,6 +1486,7 @@ impl Session {
             analytics_events_client,
             image_store,
             thread_store,
+            create_preparation,
             resume_preparation,
             parent_rollout_thread_trace,
             attestation_provider,
@@ -1802,6 +1776,23 @@ async fn thread_title_from_thread_store(
 
     let title = thread.name.as_deref()?.trim();
     (!title.is_empty() && thread.preview.trim() != title).then(|| title.to_string())
+}
+
+#[instrument(
+    name = "tool_contributor.prepare_for_step",
+    level = "info",
+    skip_all,
+    fields(contributor = contributor.trace_name())
+)]
+async fn prepare_tool_contributor_for_step(
+    contributor: &dyn codex_extension_api::ToolContributor,
+    input: codex_extension_api::StepPreparationInput<'_>,
+    cancellation_token: &CancellationToken,
+) -> Result<(), codex_async_utils::CancelErr> {
+    contributor
+        .prepare_for_step(input)
+        .or_cancel(cancellation_token)
+        .await
 }
 
 impl Session {
@@ -2621,7 +2612,6 @@ impl Session {
         updates: SessionSettingsUpdate,
         should_commit: impl FnOnce(&SessionConfiguration, &SessionConfiguration) -> bool + Send,
     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
-        self.check_settings_model_selector(&updates).await?;
         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
         let windows_sandbox_changed;
         let (
@@ -2765,7 +2755,6 @@ impl Session {
         &self,
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<ThreadConfigSnapshot> {
-        self.check_settings_model_selector(updates).await?;
         let configuration = {
             let state = self.state.lock().await;
             self.apply_session_settings(&state.session_configuration, updates)?
@@ -2773,30 +2762,6 @@ impl Session {
         Ok(self
             .effective_thread_config_snapshot(&configuration, configuration.environments.clone())
             .await)
-    }
-
-    async fn check_settings_model_selector(
-        &self,
-        updates: &SessionSettingsUpdate,
-    ) -> ConstraintResult<()> {
-        if let Some(model) = updates.step_settings.requested_model() {
-            let external_models = Arc::clone(
-                &self
-                    .state
-                    .lock()
-                    .await
-                    .session_configuration
-                    .original_config_do_not_use
-                    .external_models,
-            );
-            step_settings::check_model_alias_collision(
-                model,
-                &external_models,
-                self.services.models_manager.as_ref(),
-            )
-            .await?;
-        }
-        Ok(())
     }
 
     pub(crate) async fn selected_model_info(&self) -> Arc<ModelInfo> {
@@ -4564,11 +4529,9 @@ impl Session {
         // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
         let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
-            .turn_state
-            .lock()
-            .await
-            .remove_pending_approval(approval_id, expected_turn_id)?;
-        (!pending.sender.is_closed()).then(|| (pending, turn_id.cloned()))
+            .take_pending_approval(approval_id, expected_turn_id)
+            .await?;
+        Some((pending, turn_id.cloned()))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
@@ -5375,8 +5338,9 @@ impl Session {
                 })
                 .collect::<Vec<_>>();
             for contributor in self.services.extensions.tool_contributors() {
-                contributor
-                    .prepare_for_step(codex_extension_api::StepPreparationInput {
+                prepare_tool_contributor_for_step(
+                    contributor.as_ref(),
+                    codex_extension_api::StepPreparationInput {
                         turn_id: &turn_context.sub_id,
                         ready_selected_capability_roots: &accessed_roots,
                         executor_capability_discovery: skill_discovery,
@@ -5386,9 +5350,10 @@ impl Session {
                         thread_store: &self.services.thread_extension_data,
                         turn_store: turn_context.extension_data.as_ref(),
                         step_store: &extension_data,
-                    })
-                    .or_cancel(cancellation_token)
-                    .await?;
+                    },
+                    cancellation_token,
+                )
+                .await?;
             }
             drop(catalogs);
             extension_data.insert(selected_plugins);
@@ -5416,8 +5381,10 @@ impl Session {
         Ok(Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
+            worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
+            hook_rewrote_input: false,
             turn_cancellation: cancellation_token.clone(),
             preempt: turn_context
                 .config
@@ -6585,13 +6552,14 @@ impl Session {
     pub(crate) async fn record_incomplete_response_usage(
         &self,
         turn_context: &TurnContext,
-        settings: &ResolvedStepSettings,
+        sampling_settings: Option<&ResolvedStepSettings>,
         incomplete: &ResponseIncompleteError,
         charge: crate::client_common::SamplingCharge,
     ) {
         if let Some(response_id) = &incomplete.response_id {
             self.record_response_token_usage(
                 turn_context,
+                sampling_settings,
                 response_id,
                 incomplete.token_usage.as_ref(),
             )
@@ -6601,7 +6569,7 @@ impl Session {
         let _ = self
             .record_token_usage_info(
                 turn_context,
-                settings,
+                sampling_settings.unwrap_or(&turn_context.initial_settings),
                 crate::client_common::SamplingUsage {
                     provider: incomplete.token_usage.clone(),
                     charge,
@@ -6636,6 +6604,7 @@ impl Session {
     pub(crate) async fn record_observed_response_completed(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
         usage_metadata: Option<&ResponseUsageMetadata>,
@@ -6649,13 +6618,14 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(turn_context, response_id, usage)
+        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
             .await;
     }
 
     pub(crate) async fn record_response_token_usage(
         &self,
         turn_context: &TurnContext,
+        sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
     ) {
@@ -6664,13 +6634,10 @@ impl Session {
         };
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
-            &turn_context.sub_id,
+            turn_context,
             self.session_id(),
-            turn_context
-                .turn_metadata_state
-                .root_turn_id()
-                .unwrap_or_else(|| turn_context.sub_id.clone()),
             response_id.to_string(),
+            sampling_settings.map(|settings| settings.model_info.slug.as_str()),
             usage,
         );
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])
@@ -6742,7 +6709,7 @@ impl Session {
             None
         };
         let budget_result = self
-            .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+            .report_inference_usage(&turn_context.sub_id, &usage)
             .await;
         if let Some(token_info) = token_info.as_ref() {
             for contributor in self.services.extensions.token_usage_contributors() {

@@ -6,7 +6,6 @@ mod helper_daybreak;
 use super::*;
 use crate::ThreadStoreBuilder;
 use crate::agent::types::SpawnAgentOptions;
-use crate::config::RolloutBudgetConfig;
 use crate::config::ThreadStoreConfig;
 use crate::config::test_config;
 use crate::init_state_db;
@@ -58,7 +57,6 @@ use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
-use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnAbortedEvent;
 use codex_protocol::protocol::TurnStartedEvent;
@@ -143,6 +141,8 @@ async fn live_fork_keeps_instructions_when_source_is_unloaded_during_setup() {
     let fork = manager.fork_thread_from_history(
         ForkSnapshot::Interrupted,
         StartThreadOptions {
+            // The synthetic history has no persisted session metadata.
+            fork_source_provider: Some(config.model_provider_id.clone()),
             environments: Some(Vec::new()),
             ..StartThreadOptions::new(config)
         },
@@ -1472,7 +1472,6 @@ async fn mcp_invalidation_refreshes_threads_that_are_still_starting() {
             ))
             .into_bundle(),
         )),
-        config_server: None,
         binding: None,
     };
     policy.publish_snapshot(&mut cloud);
@@ -1833,14 +1832,6 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
 
     let temp_dir = tempdir().expect("tempdir");
     let mut config = test_config().await;
-    config.rollout_budget = Some(RolloutBudgetConfig {
-        enforce_limit: true,
-        limit_budget: 100.0,
-        reminder_at_context_start: true,
-        reminder_at_remaining_tokens: vec![75, 50, 25],
-        sampling_token_weight: 1.0,
-        prefill_token_weight: 1.0,
-    });
     config.codex_home = temp_dir.path().join("codex-home").abs();
     config.cwd = config.codex_home.abs();
     std::fs::create_dir_all(&config.codex_home).expect("create codex home");
@@ -1981,29 +1972,6 @@ async fn spawn_internal_session_preserves_parent_lineage_without_forking_history
         reviewer.session_configured.session_id,
         parent.session_configured.session_id
     );
-    reviewer
-        .thread
-        .session
-        .services
-        .agent_control
-        .record_usage(
-            Some(TokenUsage {
-                output_tokens: 25,
-                ..Default::default()
-            }),
-            /*hook_units*/ 0.0,
-        )
-        .await
-        .expect("record reviewer usage");
-    let reminder = parent
-        .thread
-        .session
-        .services
-        .agent_control
-        .pending_budget_reminder(parent.thread_id, "window")
-        .await
-        .expect("parent budget reminder");
-    assert_eq!(reminder.remaining_units, 75.0);
     assert_eq!(reviewer_config.parent_thread_id, Some(parent.thread_id));
     assert_eq!(reviewer_config.forked_from_thread_id, None);
     assert_eq!(reviewer_config.originator, "codex_work_desktop");

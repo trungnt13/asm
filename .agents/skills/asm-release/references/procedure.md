@@ -21,9 +21,9 @@ The owner separately approved superseding cancelled run `42465703649` on 2026-11
 
 ## Completion
 
-A platform is ready after its checked archive and platform checksum manifest are published. Candidate completion requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks/current metadata; do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
+A target is ready after all six checked archives and the pinned installer are published and `SHA256SUMS-<target>` has been uploaded last. The base workflow requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks and current asset metadata. Do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
 
-A release request includes Linux v3. Follow the [v3 upload steps](linux.md#linux-v3-package). Report the release complete only after v3 passes or the owner approves a skip. Report an approved skip explicitly.
+A release request includes the full Linux v3 target set. Follow the [v3 upload steps](linux.md#linux-v3-package). Report the release complete only after v3 passes or the owner approves a skip. An approved skip must be recorded for the exact tag and commit before selecting another version. Report the skip explicitly.
 
 ## Release notes
 

@@ -28,8 +28,6 @@ use crate::openai_models::ReasoningEffort;
 pub struct ExternalModelRoute {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alias: Option<String>,
 }
 
 /// Default activation settings for installed plugins.

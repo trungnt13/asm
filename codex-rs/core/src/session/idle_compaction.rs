@@ -259,7 +259,7 @@ async fn run(
     let step = &seed.step;
     let turn = &step.turn;
     if Instant::now() >= seed.deadline
-        || sess.work_budget().is_exhausted()
+        || sess.work_gate().is_exhausted()
         || sess.input_queue.has_pending_input(&sess.active_turn).await
     {
         return;

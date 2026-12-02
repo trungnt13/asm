@@ -148,6 +148,7 @@ use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::permissions::DenyReadValidator;
 use codex_protocol::permissions::DenyReadViolation;
+use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
@@ -198,6 +199,7 @@ use toml_edit::DocumentMut;
 mod auth_keyring;
 pub mod edit;
 mod external_model_provider;
+pub(crate) use external_model_provider::SubagentModelRoute;
 mod guardian_policy;
 mod managed_features;
 mod metrics;
@@ -750,6 +752,8 @@ pub struct Config {
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
+    // Keep the configured default separate from the provider assigned to a thread.
+    base_model_provider_id: String,
 
     /// Info needed to make an API request to the model.
     pub model_provider: ModelProviderInfo,
@@ -1218,9 +1222,6 @@ pub struct Config {
     /// Trusted external model routes for this configuration.
     pub external_models: Arc<ExternalModels>,
 
-    /// Provider selected before an external model route rewrote `model_provider`.
-    pub(crate) pre_route_model_provider: Option<ModelProviderInfo>,
-
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
     pub model_verbosity: Option<Verbosity>,
 
@@ -1323,8 +1324,6 @@ pub struct Config {
     pub token_budget: Option<TokenBudgetConfig>,
     /// Runtime snapshot of configured token-budget preferences before startup activation.
     pub token_budget_startup_config: Option<TokenBudgetStartupConfig>,
-    /// Shared token budget for the root thread and its sub-agents.
-    pub rollout_budget: Option<RolloutBudgetConfig>,
     /// Current-time reminder and clock tool configuration, when enabled.
     pub current_time_reminder: Option<CurrentTimeReminderConfig>,
     /// How the sleep tool is selected when its feature gate is enabled.
@@ -1527,24 +1526,6 @@ impl Default for TokenBudgetConfig {
             auto_compact_fallback_buffer_tokens: None,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RolloutBudgetConfig {
-    pub enforce_limit: bool,
-    /// Positive, finite allowance, including fractional opaque units.
-    pub limit_budget: f64,
-    pub reminder_at_context_start: bool,
-    pub reminder_at_remaining_tokens: Vec<i64>,
-    pub sampling_token_weight: f64,
-    pub prefill_token_weight: f64,
-}
-
-/// An integer threshold is reached when the actual fractional balance is at
-/// or below it. Round the balance up, not the threshold to `f64`: an `i64`
-/// threshold above 2^53 is still exact, and every threshold fits in `i128`.
-pub(crate) fn rollout_budget_threshold_reached(remaining_units: f64, threshold: i64) -> bool {
-    remaining_units.ceil() as i128 <= i128::from(threshold)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2027,7 +2008,7 @@ impl Config {
     pub(crate) fn compatible_model_multi_agent_version(
         preference: Option<MultiAgentVersion>,
     ) -> Option<MultiAgentVersion> {
-        // Published stock readers cannot read a session whose metadata contains V3 yet.
+        // Current stable stock Codex cannot read session metadata containing V3.
         // Leave recorded V3 selections intact and delay catalog-driven V3 activation.
         preference.map(|version| match version {
             MultiAgentVersion::V3 => MultiAgentVersion::V2,
@@ -2299,6 +2280,7 @@ impl Config {
         }
 
         McpConfig {
+            parent_bindings: Default::default(),
             executor_discovery_v2: None,
             client: McpClientConfig {
                 chatgpt_base_url: self.chatgpt_base_url.clone(),
@@ -2442,7 +2424,6 @@ impl Config {
             refreshed_layers.requirements_toml().clone(),
         )?
         .with_cloud_config_binding(refreshed_layers.cloud_config_binding().cloned())
-        .with_applied_config_server(refreshed_layers.applied_config_server().cloned())
         .with_user_and_project_exec_policy_rules_ignored(
             refreshed_layers.ignore_user_and_project_exec_policy_rules(),
         ))
@@ -3318,92 +3299,6 @@ pub(crate) fn resolve_token_budget_config(
     Ok(Some(token_budget))
 }
 
-fn resolve_rollout_budget_config(
-    config_toml: &ConfigToml,
-    features: &ManagedFeatures,
-) -> std::io::Result<Option<RolloutBudgetConfig>> {
-    let config = config_toml
-        .features
-        .as_ref()
-        .and_then(|features| features.rollout_budget.as_ref());
-    if let Some(FeatureToml::Config(config)) = config
-        && config.limit_tokens.is_some()
-        && config.limit_budget.is_some()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget.limit_tokens and limit_budget cannot both be set",
-        ));
-    }
-    if !features.enabled(Feature::RolloutBudget) {
-        return Ok(None);
-    }
-    let missing_limit_error = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget requires limit_tokens or limit_budget when enabled",
-        )
-    };
-    let Some(FeatureToml::Config(config)) = config else {
-        return Err(missing_limit_error());
-    };
-    let limit_budget = config
-        .limit_budget
-        .or_else(|| config.limit_tokens.map(|tokens| tokens as f64))
-        .ok_or_else(missing_limit_error)?;
-    if !limit_budget.is_finite() || limit_budget <= 0.0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget allowance must be finite and positive",
-        ));
-    }
-    let reminder_at_context_start = config.reminder_at_context_start.unwrap_or(true);
-    let reminder_at_remaining_tokens =
-        config
-            .reminder_at_remaining_tokens
-            .clone()
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "features.rollout_budget.reminder_at_remaining_tokens is required when rollout_budget is enabled",
-                )
-            })?;
-    if reminder_at_remaining_tokens.iter().any(|&tokens| {
-        // Persisted token allowances and thresholds are exact integers, including above 2^53.
-        tokens <= 0
-            || match config.limit_tokens {
-                Some(limit) => tokens >= limit,
-                None => rollout_budget_threshold_reached(limit_budget, tokens),
-            }
-    }) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "features.rollout_budget.reminder_at_remaining_tokens must contain only positive values below the rollout allowance",
-        ));
-    }
-    let sampling_token_weight = config.sampling_token_weight.unwrap_or(1.0);
-    let prefill_token_weight = config.prefill_token_weight.unwrap_or(1.0);
-    for (field, weight) in [
-        ("sampling_token_weight", sampling_token_weight),
-        ("prefill_token_weight", prefill_token_weight),
-    ] {
-        if !weight.is_finite() || weight < 0.0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("features.rollout_budget.{field} must be finite and non-negative"),
-            ));
-        }
-    }
-    Ok(Some(RolloutBudgetConfig {
-        enforce_limit: config.enforce_limit.unwrap_or(true),
-        limit_budget,
-        reminder_at_context_start,
-        reminder_at_remaining_tokens,
-        sampling_token_weight,
-        prefill_token_weight,
-    }))
-}
-
 fn resolve_current_time_reminder_config(
     config_toml: &ConfigToml,
     features: &ManagedFeatures,
@@ -4068,10 +3963,30 @@ impl Config {
             && permission_profile.is_none()
             && default_permissions_override.is_none()
             && persisted_permission_profile_id.is_none();
-        let persisted_read_only = restore_persisted_profile
-            && persisted_permission_profile
-                .as_ref()
-                .is_some_and(|profile| *profile == PermissionProfile::read_only());
+        let persisted_permission_profile =
+            persisted_permission_profile.filter(|_| restore_persisted_profile);
+        let can_reuse_saved_profile = persisted_permission_profile.as_ref().is_some_and(|profile| {
+            requirements_toml.allowed_permission_profiles.is_none()
+                && !matches!(profile, PermissionProfile::External { .. })
+                && !profile.file_system_sandbox_policy().entries.iter().any(|entry| {
+                    entry.access.can_read()
+                        && matches!(entry.path, FileSystemPath::Path { .. } | FileSystemPath::GlobPattern { .. })
+                })
+                && permission_profile_catalog::permission_profile_satisfies_requirements(
+                    &config_layer_stack,
+                    profile,
+                )
+        });
+        // A checkpoint can contain concrete reads from a previous read-only recovery.
+        // When those grants cannot be reused, derive reads from today's configuration
+        // while keeping the saved restriction on writes and network access.
+        let persisted_read_only = persisted_permission_profile.as_ref().is_some_and(|profile| {
+            *profile == PermissionProfile::read_only()
+                || (!can_reuse_saved_profile
+                    && sandbox_mode_requirement_for_permission_profile(profile)
+                        == SandboxModeRequirement::ReadOnly
+                    && profile.network_sandbox_policy() == NetworkSandboxPolicy::Restricted)
+        });
         if persisted_read_only
             && !permission_profile_is_allowed(
                 &config_layer_stack,
@@ -4084,21 +3999,8 @@ impl Config {
                 "The saved read-only permission profile is disallowed by requirements. Select a permission profile explicitly to continue.",
             ));
         }
-        let persisted_permission_profile = persisted_permission_profile.filter(|profile| {
-            restore_persisted_profile
-                && (persisted_read_only || requirements_toml.allowed_permission_profiles.is_none())
-                // Executor-owned enforcement and materialized grants are not portable
-                // thread defaults. Reject the original mode before preserving denials.
-                && !matches!(profile, PermissionProfile::External { .. })
-                && !profile.file_system_sandbox_policy().entries.iter().any(|entry| {
-                    entry.access.can_read()
-                        && matches!(entry.path, FileSystemPath::Path { .. } | FileSystemPath::GlobPattern { .. })
-                })
-                && permission_profile_catalog::permission_profile_satisfies_requirements(
-                    &config_layer_stack,
-                    profile,
-                )
-        });
+        let persisted_permission_profile = persisted_permission_profile
+            .filter(|_| can_reuse_saved_profile || persisted_read_only);
         let persisted_permission_profile_id = if sandbox_mode.is_some()
             || permission_profile.is_some()
             || default_permissions_override.is_some()
@@ -4364,23 +4266,43 @@ impl Config {
             )
         };
         if let Some(saved) = persisted_permission_profile {
-            // Canonical read-only recovery can remove writes without replacing a
-            // narrower read allowlist from the current configuration.
-            let saved = if persisted_read_only
-                && (!file_system_sandbox_policy.has_full_disk_read_access()
-                    || matches!(permission_profile, PermissionProfile::External { .. }))
-            {
-                permission_profile.intersect_with_read_only().ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "Could not restore the saved read-only permission profile under external enforcement. Select a permission profile explicitly to continue.",
-                    )
-                })?
-            } else {
-                saved
-            };
             let (mut saved_file_system, saved_network) = saved.to_runtime_permissions();
-            saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
+            if persisted_read_only {
+                let read_only = if file_system_sandbox_policy.has_full_disk_read_access()
+                    && !matches!(permission_profile, PermissionProfile::External { .. })
+                {
+                    PermissionProfile::read_only()
+                } else {
+                    permission_profile.intersect_with_read_only().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Could not restore the saved read-only permission profile under external enforcement. Select a permission profile explicitly to continue.",
+                        )
+                    })?
+                };
+                // Only policies with deny globs contribute a scan depth. An
+                // unbounded scan must stay unbounded; bounded scans use the larger depth.
+                let glob_scan_max_depth = [&saved_file_system, &file_system_sandbox_policy]
+                    .into_iter()
+                    .filter(|policy| {
+                        policy.entries.iter().any(|entry| {
+                            entry.access == FileSystemAccessMode::Deny
+                                && matches!(entry.path, FileSystemPath::GlobPattern { .. })
+                        })
+                    })
+                    .map(|policy| policy.glob_scan_max_depth)
+                    .reduce(|saved, configured| {
+                        saved.zip(configured).map(|(saved, configured)| saved.max(configured))
+                    })
+                    .flatten();
+                let mut reads = read_only.file_system_sandbox_policy();
+                reads.preserve_deny_read_restrictions_from(&saved_file_system);
+                reads.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
+                reads.glob_scan_max_depth = glob_scan_max_depth;
+                saved_file_system = reads;
+            } else {
+                saved_file_system.preserve_deny_read_restrictions_from(&file_system_sandbox_policy);
+            }
             let restored = PermissionProfile::from_runtime_permissions_with_enforcement(
                 saved.enforcement(),
                 &saved_file_system,
@@ -4473,7 +4395,6 @@ impl Config {
         let code_mode = resolve_code_mode_config(&cfg);
         let multi_agent_v2 = resolve_multi_agent_v2_config(&cfg);
         let token_budget = resolve_token_budget_config(&cfg, &features)?;
-        let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
         let current_time_reminder = resolve_current_time_reminder_config(&cfg, &features)?;
         let sleep_tool_mode = cfg
             .features
@@ -4518,10 +4439,12 @@ impl Config {
             }
         }
 
+        let base_model_provider_id = cfg
+            .model_provider
+            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
         let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
             .or(model_provider)
-            .or(cfg.model_provider)
-            .unwrap_or_else(|| "openai".to_string());
+            .unwrap_or_else(|| base_model_provider_id.clone());
         // Preserve retired selections for config reads and resume without registering a runnable
         // provider or silently selecting OpenAI when loading an old config.
         let retired_provider_name = match model_provider_id.as_str() {
@@ -4726,11 +4649,7 @@ impl Config {
         let notices = cfg.notice.unwrap_or_default();
         let uses_native_runtime = model
             .as_deref()
-            .is_some_and(|model| {
-                codex_protocol::openai_models::is_native_runtime_model(
-                    external_models.canonical_model(model).unwrap_or(model),
-                )
-            });
+            .is_some_and(codex_protocol::openai_models::is_native_runtime_model);
         let session_overrides_service_tier = config_layer_stack.layers_high_to_low().any(|layer| {
             is_session_layer(&layer.name) && layer.config.get("service_tier").is_some()
         });
@@ -4885,21 +4804,6 @@ impl Config {
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
-        if let Some(model) = model_catalog
-            .as_ref()
-            .into_iter()
-            .flat_map(|catalog| &catalog.models)
-            .find(|model| {
-                external_models
-                    .canonical_model(&model.slug)
-                    .is_some_and(|canonical| external_models.is_configured(canonical))
-            })
-        {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                format!("External model alias {:?} collides with a model ID in model_catalog_json", model.slug),
-            ));
-        }
 
         let log_dir = cfg
             .log_dir
@@ -5148,6 +5052,7 @@ impl Config {
                 .idle_compaction_delay_secs
                 .unwrap_or(DEFAULT_IDLE_COMPACTION_DELAY_SECS),
             model_provider_id,
+            base_model_provider_id,
             model_provider,
             guardian_model_provider: None,
             cwd: resolved_cwd,
@@ -5322,7 +5227,6 @@ impl Config {
             load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
             model_picker_visibility: cfg.model_picker_visibility,
             external_models,
-            pre_route_model_provider: None,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),
             native_runtimes: cfg.native_runtimes,
             handoff: cfg.handoff,
@@ -5376,7 +5280,6 @@ impl Config {
             multi_agent_v2,
             token_budget,
             token_budget_startup_config: None,
-            rollout_budget,
             current_time_reminder,
             sleep_tool_mode,
             runtime_auth_mode,

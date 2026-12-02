@@ -24,7 +24,7 @@ pub(crate) fn delete_thread_data(codex_home: &Path, thread_ids: &[ThreadId]) -> 
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    // Every `<thread>.*` entry is private to that thread: linkage, Cursor configuration,
+    // Every `<thread>.*` entry is private to that thread: linkage, Cursor checkpoints,
     // diagnostics, login markers, and interrupted checkpoint writes.
     for entry in entries {
         let entry = entry?;

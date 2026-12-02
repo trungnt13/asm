@@ -37,6 +37,7 @@ use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
 use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
 use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
+use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
 use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
 use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
@@ -752,7 +753,15 @@ fn required_child_management_tool_names(
 
     let (namespace, names): (_, &[&str]) = match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled | MultiAgentVersion::V1 => return Vec::new(),
-        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
+        MultiAgentVersion::V3 => (
+            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
+            if turn_context.config.multi_agent_v2.disable_direct_message {
+                &["stop_agent", "list_agents"]
+            } else {
+                &["send_message", "followup_task", "stop_agent", "list_agents"]
+            },
+        ),
+        MultiAgentVersion::V2 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
@@ -946,7 +955,23 @@ fn register_code_mode_executors(
     let mut included_deferred_mcp_output_schema = false;
     let deferred_tools_guidance_enabled = model_info.supports_search_tool;
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
-        code_mode_tool_names.insert(name, tool.runtime.tool_name());
+        let tool_name = tool.runtime.tool_name();
+        // The function wrapper is for direct provider calls, not the nested catalog.
+        let spec = match spec.as_ref() {
+            ToolSpec::Function(function)
+                if tool.is_trusted
+                    && tool_name.is_default_namespace()
+                    && tool_name.name == TOOL_SEARCH_TOOL_NAME =>
+            {
+                Arc::new(ToolSpec::ToolSearch {
+                    execution: "client".to_string(),
+                    description: function.description.clone(),
+                    parameters: function.parameters.clone(),
+                })
+            }
+            _ => spec,
+        };
+        code_mode_tool_names.insert(name, tool_name);
         let exposure = tool.exposure;
         let cached_runtime = tool.cached_runtime().cloned();
 
@@ -1001,6 +1026,11 @@ fn register_code_mode_executors(
         && features.enabled(Feature::IncrementalTools)
         && features.enabled(Feature::IncrementalExecTools)
         && tool_mode == ToolMode::CodeModeOnly;
+    let catalog_format = if features.enabled(Feature::CodeModeAllToolsSchema) {
+        codex_code_mode::ToolCatalogFormat::Structured
+    } else {
+        codex_code_mode::ToolCatalogFormat::Legacy
+    };
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             &enabled_tools,
@@ -1011,12 +1041,14 @@ fn register_code_mode_executors(
             image_detail_visibility,
             deferred_tool_discovery,
             incremental_exec_enabled,
+            catalog_format,
             model_messages.code_mode(),
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
         create_code_mode_tool(exec_description),
         code_mode_nested_tool_specs,
+        catalog_format,
     );
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
@@ -1416,58 +1448,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
     let turn_context = context.turn_context;
     if collab_tools_enabled(turn_context, context.model_info) {
         if multi_agent_v2_enabled(turn_context) {
-            let config = &turn_context.config;
-            let expose_spawn_agent_model_overrides =
-                config.multi_agent_v2.expose_spawn_agent_model_overrides;
-            let external_model_aliases = if expose_spawn_agent_model_overrides {
-                let models = if let Some(configured) = &config.multi_agent_v2.subagent_model_list {
-                    crate::agent::model_catalog::advertised_models(
-                        &turn_context.available_models,
-                        turn_context.multi_agent_version,
-                        Some(configured),
-                    )
-                    .unwrap_or_default()
-                } else {
-                    turn_context
-                        .available_models
-                        .iter()
-                        .filter(|model| model.show_in_picker)
-                        .collect()
-                };
-                // Reserve room for the heading and usage text in the rendered alias block.
-                let mut alias_budget = 750usize;
-                models
-                    .into_iter()
-                    .filter_map(|model| {
-                        if !crate::agent::child_config::model_supports_multi_agent_backend(
-                            model,
-                            turn_context.multi_agent_version,
-                        ) || (!config.load_external_models_json
-                            && !config.external_models.is_configured(&model.model))
-                        {
-                            return None;
-                        }
-                        if !crate::external_runtime::is_native_model(&model.model) {
-                            let provider =
-                                config.external_models.provider_for_model(&model.model)?;
-                            if !config.model_providers.contains_key(provider)
-                                || config
-                                    .config_layer_stack
-                                    .required_model_provider()
-                                    .is_some_and(|required| required != provider)
-                            {
-                                return None;
-                            }
-                        }
-                        let alias = config.external_models.model_alias(&model.model)?;
-                        alias_budget = alias_budget.checked_sub(alias.len().saturating_add(3))?;
-                        Some(alias.to_owned())
-                    })
-                    .take(crate::agent::child_config::MAX_SPAWN_AGENT_MODEL_OVERRIDES)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let expose_spawn_agent_model_overrides = turn_context
+                .config
+                .multi_agent_v2
+                .expose_spawn_agent_model_overrides;
             let model_messages = ResolvedModelMessages::from_model(context.model_info);
             let spawn_agent_description =
                 model_messages.multi_agent_tool_description_override("spawn_agent");
@@ -1511,7 +1495,6 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .multi_agent_v2
                                 .subagent_model_list
                                 .clone(),
-                            external_model_aliases,
                             multi_agent_version: turn_context.multi_agent_version,
                             include_model_catalog_in_spawn_agent_list,
                             model_catalog_in_context,
@@ -1624,12 +1607,26 @@ pub(crate) fn register_multi_agent_v2_communication_tools(
             exposure,
         );
     }
+    let stop = if turn_context.multi_agent_version == MultiAgentVersion::V3 {
+        StopAgentHandler
+    } else {
+        InterruptAgentHandler
+    };
+    let stop_description = if turn_context.multi_agent_version == MultiAgentVersion::V3
+        && crate::external_runtime::is_native_model(&turn_context.model_info().slug)
+    {
+        Some(
+            "Stop another worker's current turn and release its slot. A later message resumes the worker. To finish your own work, return your result.",
+        )
+    } else {
+        model_messages.multi_agent_tool_description_override(stop.name())
+    };
     registry.register_trusted_with_native_review(
         multi_agent_v2_handler(
-            InterruptAgentHandler,
+            stop,
             tool_namespace,
-            model_messages.multi_agent_tool_description_override("interrupt_agent"),
-            model_messages.multi_agent_tool_parameters_override("interrupt_agent"),
+            stop_description,
+            model_messages.multi_agent_tool_parameters_override(stop.name()),
         ),
         exposure,
         native_review,

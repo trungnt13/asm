@@ -28,7 +28,7 @@ pub enum UsageAccountingDecision {
     ExhaustedForTurn,
 }
 
-/// Replaces this runtime's `AgentControl::record_usage` and native rollout-budget reminders.
+/// Replaces controller usage accounting and budget reminders for this runtime.
 ///
 /// Install an `Arc<dyn AgentUsageAccounting>` in thread extension data before host-owned startup;
 /// supply reminder context through context contributors. Core awaits each report. The host

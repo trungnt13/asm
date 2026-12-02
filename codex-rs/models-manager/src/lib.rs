@@ -9,8 +9,6 @@ pub mod model_presets;
 mod originator;
 pub use external_models::ExternalModels;
 pub use external_models::bundled_model;
-pub use external_models::canonical_model;
-pub use external_models::model_alias;
 pub use external_models::provider_for_model;
 pub use external_models::provider_has_model_bindings;
 pub mod test_support;

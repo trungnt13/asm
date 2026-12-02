@@ -30,6 +30,7 @@ pub use feature_configs::GuardianV2ReviewScopeConfigToml;
 pub use feature_configs::GuardianV2TranscriptConfigToml;
 pub use feature_configs::GuardianV2TranscriptSource;
 pub use feature_configs::GuardianV3ConfigToml;
+pub use feature_configs::GuardianV3HousekeeperBatchLimit;
 pub use feature_configs::GuardianV3HousekeeperConfigToml;
 pub use feature_configs::GuardianV3ReviewerConfigToml;
 pub use feature_configs::MultiAgentV2ConfigToml;
@@ -40,7 +41,6 @@ pub use feature_configs::NetworkProxyUnixSocketPermissionToml;
 pub use feature_configs::NonPrefixedMcpToolNamesConfigToml;
 pub use feature_configs::RemoteMessageBoardConfigToml;
 use feature_configs::RemovedAppsMcpPathOverrideConfigToml;
-pub use feature_configs::RolloutBudgetConfigToml;
 pub use feature_configs::SendMessageToUserAsyncConfigToml;
 pub use feature_configs::SleepToolConfigToml;
 pub use feature_configs::SleepToolMode;
@@ -176,6 +176,8 @@ pub enum Feature {
     CodeModeInterrupt,
     /// Removed compatibility flag for Code Mode tool description ordering.
     CodeModeToolDescriptionFirst,
+    /// Expose a separate TypeScript signature for each tool in ALL_TOOLS.
+    CodeModeAllToolsSchema,
     /// Restrict model-visible tools to code mode entrypoints (`exec`, `wait`).
     CodeModeOnly,
     /// Keep eligible MCP/app and dynamic tools deferred in exec, only in Code Mode Only.
@@ -326,7 +328,7 @@ pub enum Feature {
     ToolSearchAlwaysDeferMcpTools,
     /// Describe deferred tool namespaces in the model-visible world state.
     DeferredToolWorldState,
-    /// Publish retained command sessions through incremental world state.
+    /// Removed compatibility flag. World state always tracks retained command sessions.
     CommandSessionsWorldState,
     /// Track top-level tool definitions in world state and emit incremental context updates.
     IncrementalTools,
@@ -501,8 +503,6 @@ pub enum Feature {
     TokenBudget,
     /// Enables experimental context management.
     ContextManagement,
-    /// Track and report a shared token budget across a session's agent threads.
-    RolloutBudget,
     /// Append trusted response configuration items when the selected reasoning effort changes.
     ReasoningEffortOverride,
     /// Add current-time reminders to model-visible context.
@@ -1049,8 +1049,6 @@ pub struct FeaturesToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_management: Option<FeatureToml<ContextManagementConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rollout_budget: Option<FeatureToml<RolloutBudgetConfigToml>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_time_reminder: Option<FeatureToml<CurrentTimeReminderConfigToml>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_message_to_user_async: Option<FeatureToml<SendMessageToUserAsyncConfigToml>>,
@@ -1061,6 +1059,10 @@ pub struct FeaturesToml {
     #[serde(default, rename = "apps_mcp_path_override", skip_serializing)]
     #[schemars(skip)]
     removed_apps_mcp_path_override: Option<FeatureToml<RemovedAppsMcpPathOverrideConfigToml>>,
+    // The flattened boolean map would reject legacy tables before unknown-key diagnostics run.
+    #[serde(default, rename = "rollout_budget", skip_serializing)]
+    #[schemars(skip)]
+    _removed_rollout_budget: serde::de::IgnoredAny,
     pub network_proxy: Option<FeatureToml<NetworkProxyConfigToml>>,
     /// Boolean feature toggles keyed by canonical or legacy feature name.
     #[serde(flatten)]
@@ -1134,9 +1136,6 @@ impl FeaturesToml {
             .and_then(FeatureToml::enabled)
         {
             entries.insert(Feature::ContextManagement.key().to_string(), enabled);
-        }
-        if let Some(enabled) = self.rollout_budget.as_ref().and_then(FeatureToml::enabled) {
-            entries.insert(Feature::RolloutBudget.key().to_string(), enabled);
         }
         if let Some(enabled) = self
             .current_time_reminder
@@ -1487,6 +1486,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModeToolDescriptionFirst,
         key: "code_mode_tool_description_first",
         stage: Stage::Removed,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::CodeModeAllToolsSchema,
+        key: "code_mode_all_tools_schema",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {
@@ -1962,7 +1967,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CommandSessionsWorldState,
         key: "command_sessions_world_state",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -2418,12 +2423,6 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::ContextManagement,
         key: "context_management",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
-    },
-    FeatureSpec {
-        id: Feature::RolloutBudget,
-        key: "rollout_budget",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

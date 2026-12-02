@@ -8,12 +8,12 @@ To keep those concerns decoupled, ASM separates model setup into **three configu
 | :--- | :--- |
 | Where do requests go, and how do I authenticate? | **Provider** (`[model_providers.<id>]`, or a `NativeRuntime` prefix). Multiple models can share one connection. |
 | What can this model do? | **Catalog** (`ModelInfo`). Owns capabilities, context limits, reasoning levels, tool mode, and prompt metadata. |
-| What name can I select, and which provider should handle it? | **Route** (`[external_models."<canonical-slug>"]`, optional). Binds a canonical model ID to a provider ID and can assign a unique alias. |
+| Which provider should handle this model? | **Route** (`[external_models."<canonical-slug>"]`, optional). Binds a canonical model ID to a provider ID. |
 | Should I see it in the picker? | **Derived view** (`ModelPreset`), with an optional `[model_picker_visibility]` preference. Hiding a model does not disable explicit selection or resume; showing it does not grant access ([porting-from-codex.md](porting-from-codex.md#catalog-bound-model-providers)). |
 
 ## Why routes stay separate from metadata
 
-Keeping `[external_models]` routing-only prevents duplicating endpoint or capability facts. If a `lab` provider is already configured and its catalog describes `lab-model-v2`, adding a shorthand selector requires only one route entry:
+Keeping `[external_models]` routing-only prevents duplicating endpoint or capability facts. If a `lab` provider is already configured and its catalog describes `lab-model-v2`, bind the model to that provider with one route entry:
 
 ```toml
 [model_providers.lab]
@@ -25,10 +25,9 @@ wire_api = "responses"
 
 [external_models."lab-model-v2"]
 model_provider = "lab"
-alias = "lab/fast"
 ```
 
-Adding `lab/fast` does not duplicate endpoint config, copy context-window metadata, or create a separate catalog row. Conversely, updating a model's metadata in the catalog cannot silently redirect existing threads to another provider.
+Binding `lab-model-v2` does not duplicate endpoint config, copy context-window metadata, or create a separate catalog row. Conversely, updating a model's metadata in the catalog cannot silently redirect existing threads to another provider.
 
 ## Example `config.toml` (base case, extensions, and rejected edge cases)
 
@@ -42,11 +41,11 @@ Adding `lab/fast` does not duplicate endpoint config, copy context-window metada
 # - Gemini (gemini-4-neon) works by setting GEMINI_API_KEY.
 # - Claude Code / Cursor Agent native models work when their CLIs are installed.
 #
-# Selecting an alias here normalizes to the canonical slug at startup:
-model = "gpt-6.2-sol"          # or e.g. "fireworks/glm-5.3", "claude/opus-5.5"
+# Select models by exact catalog ID:
+model = "gpt-6.2-sol"          # or e.g. "accounts/fireworks/models/glm-5p3", "claude-code/opus-5-5"
 
 # Optional: hide bundled external_models.json entries from picker discovery
-# while keeping their routing and aliases active when selected explicitly.
+# while keeping their routing active when selected explicitly.
 # load_external_models_json = false
 
 # Optional (note: global — see "Using extra providers alongside OpenAI" below):
@@ -98,39 +97,26 @@ wire_api = "responses"
 
 
 # =============================================================================
-# 3. ROUTES & ALIASES (user config / user profiles only — never project config)
-#    Keys are ALWAYS canonical slugs. Only `model_provider` and `alias` exist.
+# 3. ROUTES (user config / user profiles only — never project config)
+#    Keys are ALWAYS canonical slugs. Only `model_provider` is supported.
 # =============================================================================
 
-# 3a. Bind a custom model to `lab` and give it a short alias.
-#     Works alongside OpenAI (`-m lab/fast` routes to `lab` with canonical
-#     `lab-model-v2`; OpenAI stays the default provider for everything else).
+# 3a. Bind a custom model to `lab` without changing the OpenAI default.
 [external_models."lab-model-v2"]
 model_provider = "lab"
-alias = "lab/fast"
 
-# 3b. Add or override an alias on a bundled model WITHOUT changing its provider
-#     (omitted `model_provider` inherits `gemini`).
-[external_models."gemini-4-neon"]
-alias = "gemini/4-neon"
-
-# 3c. Rebind a bundled non-Gemini model to another provider
-#     (omitted `alias` inherits `fireworks/glm-5.3`; existing threads saved
-#     under `fireworks` are rejected on resume/turn rather than sent to `corp`,
-#     and can recover via a same-provider fork to another model).
+# 3b. Rebind a bundled non-Gemini model. Existing threads saved under
+#     `fireworks` are rejected on resume/turn rather than sent to `corp`,
+#     and can recover via a same-provider fork to another model.
 [external_models."accounts/fireworks/models/glm-5p3"]
 model_provider = "corp"
-
-# 3d. Override alias on a native runtime model (no `model_provider` allowed).
-[external_models."claude-code/opus-5-5"]
-alias = "opus"
 
 
 # =============================================================================
 # 4. PICKER VISIBILITY (derived view preference — ALWAYS keyed by canonical slug)
 # =============================================================================
 [model_picker_visibility]
-"gemini-4-neon" = false                     # hide from picker; `-m gemini/4-neon` still works
+"gemini-4-neon" = false                     # hide from picker; `-m gemini-4-neon` still works
 "cursor-agent/claude-haiku-5-5" = true      # unhide a bundled hidden entry
 
 
@@ -158,13 +144,6 @@ alias = "opus"
 
 # INVALID — non-native external_models entry without `model_provider` (if not bundled):
 # [external_models."unknown-model"]
-# alias = "u/m"
-
-# INVALID — alias colliding with any bundled ID, another alias, model_catalog_json ID,
-# or active catalog model ID:
-# [external_models."lab-model-v2"]
-# model_provider = "lab"
-# alias = "gpt-6.2-sol"
 ```
 
 ## Layer details and exact rules
@@ -193,44 +172,42 @@ If a selected model is missing from the chosen catalog, ASM synthesizes fallback
 
 ### 3. Route (`[external_models."<canonical-slug>"]`, user layers only)
 
-Overlays `model_provider` and `alias` onto bundled routes (`BUNDLED_ROUTES` from [external_models.json](../codex-rs/models-manager/external_models.json)) without creating catalog rows or patching metadata ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
+Overlays `model_provider` onto bundled routes (`BUNDLED_ROUTES` from [external_models.json](../codex-rs/models-manager/external_models.json)) without creating catalog rows or patching metadata ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
 
-- **Identity vs. selector:** A `slug` identifies a catalog row; the route references a connection by **provider ID**. For a saved HTTP conversation, the durable identity is **(canonical model, provider ID)**. An `alias` is only an input selector for that identity ([session/mod.rs](../codex-rs/core/src/session/mod.rs)).
+- **Identity:** A `slug` identifies a catalog row; the route references a connection by **provider ID**. For a saved HTTP conversation, the durable identity is **(canonical model, provider ID)**. A provider rebind must never silently redirect existing history ([session/mod.rs](../codex-rs/core/src/session/mod.rs)).
 - **Outgoing wire model:** The canonical slug is usually sent as the API `model`, but provider wire logic may translate it—for example, Fireworks translates `accounts/fireworks/models/deepseek-v4p1-flash-1017` with `service_tier = "ultrafast"` to `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` without changing the saved canonical slug ([fireworks.rs](../codex-rs/core/src/client/fireworks.rs)).
 - **Gemini restriction:** Bundled Gemini models cannot be rebound away from `gemini`, and no `[external_models]` entry may bind to a non-`gemini` provider with `wire_api = "gemini_interactions"` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs), [config/mod.rs](../codex-rs/core/src/config/mod.rs)).
-- **Resolution invariants:** Aliases normalize before validation and requests; ambiguous aliases (colliding with another alias, bundled ID, `model_catalog_json` ID, or active catalog ID) fail; rebinding or repurposing a saved model ID as an alias must never silently redirect existing history.
+- **Subagent routing from catalog-bound parents:** When a parent thread runs on a catalog-bound third-party provider (such as `gemini` or `fireworks`), user-spawned children resolve explicit models through one shared route check: native runtimes select their runtime, explicitly bound models select their bound provider, and unbound models route back to the user's configured non-bound base HTTP provider (default `openai`, honoring managed requirements, user profiles, and `config.toml`). The destination catalog must contain the selected model, and inheritance alone never switches providers. If the configured base provider is itself catalog-bound or unavailable, unbound child models are rejected before startup ([external_model_provider.rs](../codex-rs/core/src/config/external_model_provider.rs), [child_config.rs](../codex-rs/core/src/agent/child_config.rs)).
 
 ### 4. Derived Picker & UI View (`ModelPreset`, `[model_picker_visibility]`)
 
 - **`model/list` (`app-server`):** Filters the active catalog by provider scope, policy, and credential presence ([model_catalog.rs](../codex-rs/app-server/src/model_catalog.rs)), applies `[model_picker_visibility]` overrides by exact canonical slug, and emits `ModelPreset` (`model` = canonical slug, `display_name`, `description`, `show_in_picker`, `is_default`).
-- **TUI & `spawn_agent`:** TUI labels models by `display_name` and prefixes picker descriptions with the alias when present (`"{alias} — {description}"` in [model_popups.rs](../codex-rs/tui/src/chatwidget/model_popups.rs)); `spawn_agent` advertises eligible external models by alias ([spec_plan.rs](../codex-rs/core/src/tools/spec_plan.rs)).
+- **TUI & `spawn_agent`:** TUI labels models by `display_name`; `spawn_agent` filters its `<model_catalog>` and resolves context windows through the same subagent route check, using the base provider's loaded or bundled catalog for models routed there, without performing discovery ([model_catalog.rs](../codex-rs/core/src/agent/model_catalog.rs), [turn_context.rs](../codex-rs/core/src/session/turn_context.rs), [spec_plan.rs](../codex-rs/core/src/tools/spec_plan.rs)).
 
 ## Using extra providers alongside OpenAI (practical caveats)
 
-Keep these three seams in mind when mixing custom providers with the default OpenAI provider:
+Keep these two seams in mind when mixing custom providers with the default OpenAI provider:
 
-1. **Global `model_catalog_json` vs. per-provider `model_catalog_url`:** Top-level `model_catalog_json` applies globally and replaces OpenAI's bundled and remote `/models` discovery unless you include OpenAI models in that file or isolate it in a `--profile`. To keep OpenAI discovery live while using an extra provider, prefer `model_catalog_url` on `[model_providers.<id>]` plus `[external_models."<slug>"]` bindings; note that `model/list` on the default `openai` provider does not aggregate other providers' `model_catalog_url` entries into the OpenAI picker, though bound models remain directly selectable (e.g. `-m lab/fast`) and appear when targeting that provider.
+1. **Global `model_catalog_json` vs. per-provider `model_catalog_url`:** Top-level `model_catalog_json` applies globally and replaces OpenAI's bundled and remote `/models` discovery unless you include OpenAI models in that file or isolate it in a `--profile`. To keep OpenAI discovery live while using an extra provider, prefer `model_catalog_url` on `[model_providers.<id>]` plus `[external_models."<slug>"]` bindings; note that `model/list` on the default `openai` provider does not aggregate other providers' `model_catalog_url` entries into the OpenAI picker, though bound models remain directly selectable (e.g. `-m lab-model-v2`) and appear when targeting that provider.
 2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` replaces the shipped definition in full and allows rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while requiring `gemini_interactions` + `x-goog-api-key` and disallowing rebinds to other provider IDs.
-3. **Canonical keys vs. alias selectors:** Aliases are accepted anywhere you *select* a model (`model`, `-m`, `/model`, RPC, `spawn_agent`), while config tables (`[external_models."<slug>"]` and `[model_picker_visibility]`) are always keyed by exact canonical slug.
 
 ## Implementation Reference
 
 ```mermaid
 flowchart TD
-    V["Derived View: ModelPreset &amp; UI<br/>model/list + [model_picker_visibility] + TUI/spawn_agent alias display"]
-    R["Route: [external_models.'&lt;canonical-slug&gt;']<br/>slug -&gt; optional provider ID + optional alias"]
+    V["Derived View: ModelPreset &amp; UI<br/>model/list + [model_picker_visibility]"]
+    R["Route: [external_models.'&lt;canonical-slug&gt;']<br/>slug -&gt; optional provider ID"]
     C["Catalog: ModelInfo (keyed by slug)<br/>model_catalog_json | Gemini bundled | remote /models + bundled fallback"]
     P["Provider / Runtime<br/>[model_providers.&lt;id&gt;] (responses | chat_completions | gemini_interactions)<br/>or NativeRuntime (claude-code/..., cursor-agent/...)"]
 
     V -->|"projects &amp; filters by slug"| C
-    V -->|"reads alias &amp; provider binding"| R
-    R -->|"normalizes alias -&gt; slug;<br/>binds slug -&gt; provider ID"| P
+    V -->|"reads provider binding"| R
+    R -->|"binds slug -&gt; provider ID"| P
     C -->|"selected by provider config"| P
 ```
 
 | Identifier | Where it lives | Accepted as input? | Durable identity / wire behavior |
 | :--- | :--- | :--- | :--- |
-| **`alias`** (e.g. `fireworks/glm-5.3`, `claude/opus-5.5`) | `[external_models]` / `external_models.json` | Yes (CLI `-m`, `/model`, RPC, `spawn_agent`) | Selector only — normalized to canonical `slug` before validation and requests ([external_model_provider.rs](../codex-rs/core/src/config/external_model_provider.rs)) |
 | **Canonical `slug`** (e.g. `accounts/fireworks/models/glm-5p3`, `gpt-6-luna`) | `ModelInfo.slug`, `ModelPreset.model` | Yes | Persisted in `SessionMeta` / `TurnContext` and used as `[model_picker_visibility]` key; usually sent on the wire, unless translated by provider wire logic (e.g. Fireworks `ultrafast`) |
 | **`display_name`** (e.g. `GLM 5.3`, `GPT-6-Luna`) | `ModelInfo.display_name` | No | UI/picker/status-line display label only |
 | **`model_provider`** (e.g. `openai`, `fireworks`, `gemini`, `lab`) | `[model_providers.<id>]`, optional binding in `[external_models]` | Yes (default or override; overridden by bound route) | Persisted in `SessionMeta.model_provider`; together with canonical `slug`, defines the saved HTTP conversation identity |

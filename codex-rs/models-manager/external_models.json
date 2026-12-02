@@ -2,7 +2,6 @@
   "models": [
     {
       "slug": "claude-code/claude-fable-5-2",
-      "alias": "claude/fable-5.2",
       "tool_mode": "direct",
       "display_name": "Fable 5.2",
       "description": "Most capable for your hardest and longest-running tasks",
@@ -57,7 +56,6 @@
     },
     {
       "slug": "claude-code/sonnet-5-5",
-      "alias": "claude/sonnet-5.5",
       "tool_mode": "direct",
       "display_name": "Sonnet 5.5",
       "description": "Efficient for routine tasks",
@@ -106,7 +104,6 @@
     },
     {
       "slug": "claude-code/opus-5-5",
-      "alias": "claude/opus-5.5",
       "tool_mode": "direct",
       "display_name": "Opus 5.5",
       "description": "Best for everyday, complex tasks",
@@ -155,7 +152,6 @@
     },
     {
       "slug": "cursor-agent/claude-opus-5-5",
-      "alias": "cursor/opus-5.5",
       "tool_mode": "code_mode_only",
       "display_name": "Opus 5.5 · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -205,11 +201,10 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 300000
+      "context_window": 372000
     },
     {
       "slug": "cursor-agent/claude-sonnet-5-5",
-      "alias": "cursor/sonnet-5.5",
       "tool_mode": "code_mode_only",
       "display_name": "Sonnet 5.5 · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -259,11 +254,10 @@
       "experimental_supported_tools": [],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 300000
+      "context_window": 372000
     },
     {
       "slug": "cursor-agent/claude-haiku-5-5",
-      "alias": "cursor/haiku-5.5",
       "tool_mode": "code_mode_only",
       "display_name": "Haiku 5.5 · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -317,7 +311,6 @@
     },
     {
       "slug": "cursor-agent/auto-smart",
-      "alias": "cursor/auto-smart",
       "tool_mode": "code_mode_only",
       "display_name": "Auto · Cursor",
       "description": "Runs through the Cursor SDK with ASM tools and permissions.",
@@ -348,8 +341,101 @@
       "node_repl_disabled": true
     },
     {
+      "slug": "cursor-agent/gemini-4-neon",
+      "tool_mode": "code_mode_only",
+      "display_name": "Gemini 4 Neon · Cursor",
+      "description": "Runs through the Cursor SDK with ASM tools and permissions.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 107,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true,
+      "context_window": 372000
+    },
+    {
+      "slug": "cursor-agent/gemini-4-carbon",
+      "tool_mode": "code_mode_only",
+      "display_name": "Gemini 4 Carbon · Cursor",
+      "description": "Runs through the Cursor SDK with ASM tools and permissions.",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 108,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": [],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true,
+      "context_window": 372000
+    },
+    {
       "slug": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
-      "alias": "fireworks/deepseek-v4.1-flash",
       "display_name": "DS V4.1 Flash · Fireworks",
       "description": "Uses the configured Fireworks provider with ASM tools.",
       "default_reasoning_level": "high",
@@ -389,7 +475,7 @@
       "include_plugin_usage_instructions": false,
       "support_verbosity": false,
       "default_verbosity": null,
-      "apply_patch_tool_type": null,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000
@@ -405,7 +491,6 @@
     },
     {
       "slug": "accounts/fireworks/models/glm-5p3",
-      "alias": "fireworks/glm-5.3",
       "display_name": "GLM 5.3 · Fireworks",
       "description": "Uses the configured Fireworks provider with ASM tools.",
       "supported_reasoning_levels": [],
@@ -415,6 +500,7 @@
       "priority": 111,
       "include_apps_usage_instructions": false,
       "support_verbosity": false,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000
@@ -468,7 +554,7 @@
       "include_plugin_usage_instructions": false,
       "support_verbosity": false,
       "default_verbosity": null,
-      "apply_patch_tool_type": null,
+      "apply_patch_tool_type": "freeform",
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000

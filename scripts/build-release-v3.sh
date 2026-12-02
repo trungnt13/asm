@@ -33,11 +33,13 @@ mkdir -p -- "$output"
 output=$(cd -- "$output" && pwd -P)
 exec 9>"$output/build.lock"
 flock -n 9
-name="codex-${target}-v3.tar.gz"
-if [[ -e "$output/$name" ]]; then
-  echo "Preserving existing archive: $output/$name" >&2
-  exit 1
-fi
+release_target="$target-v3"
+for path in "$output"/asm*"-$release_target.tar.gz"{,.provenance}; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    echo "Preserving existing release output: $path" >&2
+    exit 1
+  fi
+done
 
 # Cargo also loads config from the checkout's ancestors and CARGO_HOME.
 cargo_home="$output/cargo-home"
@@ -114,20 +116,19 @@ digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
-  --bin codex --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
+  --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 
 mkdir -p "$output/staging"
 attempt=$(mktemp -d "$output/staging/attempt.XXXXXX")
-archive="$attempt/$name"
-"${build_env[@]}" "CODEX_REPO_ROOT=$root" "$python" ../scripts/build_codex_package.py --force --target "$target" --cargo-profile release \
-  --entrypoint-bin "$release_dir/codex" --code-mode-host-bin "$release_dir/codex-code-mode-host" \
-  --exec-server-bin "$release_dir/codex-exec-server" --bwrap-bin "$release_dir/bwrap" \
-  --package-dir "$attempt/package"
 cd "$root"
-PYTHON="$python" bash .github/scripts/package-asm-linux-voice.sh "$attempt/package" "$version" "$archive"
-"${build_env[@]}" "$python" .github/scripts/smoke-codex-archive.py "$archive" | tee "$attempt/smoke.log"
-digest=$(sha256sum "$archive")
-printf '%s\n%s\n' "$sha" "${digest%% *}" > "$archive.provenance"
-mv -- "$archive.provenance" "$output/$name.provenance"
-mv -- "$archive" "$output/$name"
-printf 'Source: %s (%s)\n%s  %s\n' "$tag" "$sha" "${digest%% *}" "$output/$name"
+TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/package-asm-release.py "$release_target" "$release_dir" "$attempt"
+TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/smoke-codex-archive.py "$attempt" "$release_target" | tee "$attempt/smoke.log"
+printf 'Source: %s (%s)\n' "$tag" "$sha"
+for archive in "$attempt"/*.tar.gz; do
+  name=${archive##*/}
+  digest=$(sha256sum "$archive")
+  printf '%s\n%s\n' "$sha" "${digest%% *}" > "$archive.provenance"
+  mv -- "$archive.provenance" "$output/$name.provenance"
+  mv -- "$archive" "$output/$name"
+  printf '%s  %s\n' "${digest%% *}" "$output/$name"
+done

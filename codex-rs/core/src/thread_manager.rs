@@ -80,6 +80,7 @@ use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::default_client::CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR;
 use codex_login::default_client::originator;
+use codex_mcp::ParentMcpBindings;
 use codex_model_provider::ModelCatalogFactory;
 use codex_model_provider::ProviderAuthContext;
 use codex_model_provider_info::ModelProviderInfo;
@@ -122,6 +123,7 @@ use codex_thread_store::StoredModelContext;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadMetadataPatch;
 use codex_thread_store::ThreadStore;
+use codex_thread_store::ThreadStoreCreatePreparation;
 use codex_thread_store::ThreadStoreError;
 use codex_thread_store::ThreadStoreResumePreparation;
 use codex_thread_store::UpdateThreadMetadataParams;
@@ -334,9 +336,8 @@ pub struct ThreadManager {
     _test_codex_home_guard: Option<TempCodexHomeGuard>,
 }
 
-/// Captured parent identity for an internal child, including inline parents that
-/// do not have a public entry in the thread manager. Authentication and the shared
-/// agent budget remain bound to the parent that created this value.
+/// Captures an internal session's parent, even if it is not in the thread registry.
+/// Authentication and agent coordination stay bound to the parent.
 #[derive(Clone)]
 pub struct InternalSessionParent {
     pub(crate) thread_id: ThreadId,
@@ -385,6 +386,8 @@ pub struct StartThreadOptions {
     pub initial_history: InitialHistory,
     /// Resolved provider of the fork source, which may not own the history's session header.
     pub fork_source_provider: Option<String>,
+    /// Store-owned state prepared before creating this thread.
+    pub create_preparation: Option<ThreadStoreCreatePreparation>,
     /// Store-owned state prepared while loading the resumed history.
     pub resume_preparation: Option<ThreadStoreResumePreparation>,
     /// Parent captured for `start_thread`, including a parent not in the live registry.
@@ -473,6 +476,7 @@ impl StartThreadOptions {
             initial_history: InitialHistory::New,
             fork_source_provider: None,
             inherited_multi_agent_version: None,
+            create_preparation: None,
             resume_preparation: None,
             internal_parent: None,
             history_mode: None,
@@ -792,6 +796,15 @@ impl ThreadManager {
             unreachable!("Guardian policy loader must be set before the thread manager is shared");
         };
         state.guardian_policy_loader = Some(loader);
+        self
+    }
+
+    /// Attach launcher endpoints before sharing the manager. Isolated sessions use their own manager.
+    pub fn with_parent_mcp_bindings(mut self, bindings: ParentMcpBindings) -> Self {
+        let Some(state) = Arc::get_mut(&mut self.state) else {
+            unreachable!("MCP bindings must be set before the thread manager is shared");
+        };
+        Arc::make_mut(&mut state.mcp_manager).parent_bindings = bindings;
         self
     }
 
@@ -1237,7 +1250,7 @@ impl ThreadManager {
                 &originator,
                 source.is_non_root_agent(),
             )
-            .await?;
+            .await;
         let (_, info) = Session::resolve_startup_model(
             manager.as_ref(),
             &config,
@@ -1475,8 +1488,9 @@ impl ThreadManager {
 
     /// Starts an internal session from an explicitly selected, committed history.
     ///
-    /// The caller selects the history; this never reads an in-flight parent turn or
-    /// appends an interruption marker. Authentication and budget still come from the parent.
+    /// The caller selects the history.
+    /// This does not read an active parent turn or append an interruption marker.
+    /// Authentication and agent coordination come from the parent.
     pub async fn fork_internal_session(
         &self,
         parent_thread_id: ThreadId,
@@ -1551,7 +1565,7 @@ impl ThreadManager {
             request.forked_from_thread_id = request.options.initial_history.forked_from_id();
             request
         } else {
-            let agent_control = self.agent_control_for_config(&options.config);
+            let agent_control = self.agent_control();
             let mut request = ThreadSpawnRequest::new(
                 options,
                 Arc::clone(&self.state.auth_manager),
@@ -1673,7 +1687,7 @@ impl ThreadManager {
         parent_trace: Option<W3cTraceContext>,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let (session_source, thread_source) = initial_history
             .get_resumed_session_sources()
             .unwrap_or_else(|| (self.state.session_source.clone(), None));
@@ -1700,7 +1714,7 @@ impl ThreadManager {
         user_shell_override: crate::shell::Shell,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let options = StartThreadOptions {
             client_mcp_extensions,
             ..StartThreadOptions::new(config)
@@ -1719,7 +1733,7 @@ impl ThreadManager {
         user_shell_override: crate::shell::Shell,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> CodexResult<NewThread> {
-        let agent_control = self.agent_control_for_config(&config);
+        let agent_control = self.agent_control();
         let initial_history = self
             .legacy_initial_history_from_rollout_path(rollout_path)
             .await?;
@@ -1998,27 +2012,24 @@ impl ThreadManager {
                 .and_then(|meta| meta.model_provider.as_deref())
         });
         options.config.apply_external_model_provider()?;
-        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back() {
-            let catalog = &options.config.external_models;
-            let source_alias = catalog.canonical_model(source_model);
-            let inherits_model = options
+        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back()
+            && options
                 .config
                 .model
                 .as_deref()
-                .is_none_or(|target| target == source_model || Some(target) == source_alias);
-            if inherits_model
-                && (source_alias.is_some()
-                    || source_provider.is_some_and(|saved| {
-                        catalog
-                            .provider_for_model(source_model)
-                            .is_some_and(|provider| provider != saved)
-                    }))
-            {
-                return Err(CodexErr::InvalidRequest(
-                    "The saved model route has changed; choose a different model or start a fresh thread"
-                        .to_string(),
-                ));
-            }
+                .is_none_or(|target| target == source_model)
+            && source_provider.is_some_and(|saved| {
+                options
+                    .config
+                    .external_models
+                    .provider_for_model(source_model)
+                    .is_some_and(|provider| provider != saved)
+            })
+        {
+            return Err(CodexErr::InvalidRequest(
+                "The saved model route has changed; choose a different model or start a fresh thread"
+                    .to_string(),
+            ));
         }
         let native_source = crate::session::history_native_model(&history);
         let native_target = options
@@ -2150,7 +2161,7 @@ impl ThreadManager {
                 multi_agent_version,
             );
         }
-        let agent_control = self.agent_control_for_config(&options.config);
+        let agent_control = self.agent_control();
         let mut request =
             ThreadSpawnRequest::new(options, Arc::clone(&self.state.auth_manager), agent_control);
         request.forked_from_thread_id = source_thread_id;
@@ -2167,15 +2178,6 @@ impl ThreadManager {
         LocalAgentControl::new(
             Arc::downgrade(&self.state),
             self.state.thread_id_generator.clone(),
-            /*rollout_budget*/ None,
-        )
-    }
-
-    fn agent_control_for_config(&self, config: &Config) -> LocalAgentControl {
-        LocalAgentControl::new(
-            Arc::downgrade(&self.state),
-            self.state.thread_id_generator.clone(),
-            config.rollout_budget.clone(),
         )
     }
 
@@ -2222,7 +2224,7 @@ impl ThreadManagerState {
         &self,
         config: &Config,
         parent: &Session,
-    ) -> CodexResult<SharedModelsManager> {
+    ) -> SharedModelsManager {
         let provider_auth = self.thread_provider_auth(
             config,
             &parent.services.auth_manager,
@@ -2237,37 +2239,35 @@ impl ThreadManagerState {
         .await
     }
 
+    pub(crate) async fn subagent_base_models_manager(
+        &self,
+        config: &Config,
+        base_provider: &ModelProviderInfo,
+        session: &Session,
+    ) -> SharedModelsManager {
+        let provider_auth = self.thread_provider_auth(
+            config,
+            &session.services.auth_manager,
+            &session.services.runtime_auth,
+        );
+        let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
+        self.model_catalog.for_thread(
+            config,
+            base_provider,
+            provider_auth,
+            same_owner,
+            &session.originator().await,
+        )
+    }
+
     async fn models_for_thread(
         &self,
         config: &Config,
         provider_auth: &ProviderAuthContext,
         originator: &str,
         initialize: bool,
-    ) -> CodexResult<SharedModelsManager> {
+    ) -> SharedModelsManager {
         let same_owner = Arc::ptr_eq(&provider_auth.credentials, &self.auth_manager);
-        if let Some(provider) = &config.pre_route_model_provider
-            && let Some(alias) = config
-                .model
-                .as_deref()
-                .and_then(|model| config.external_models.model_alias(model))
-        {
-            // Routing may have changed providers before the selector met its original catalog.
-            let source = self.model_catalog.for_thread(
-                config,
-                provider,
-                provider_auth.clone(),
-                same_owner,
-                originator,
-            );
-            source
-                .ensure_initialized(config.http_client_factory_for_provider(provider))
-                .await;
-            if source.catalog_contains_model(alias).await {
-                return Err(CodexErr::InvalidRequest(format!(
-                    "Model selector `{alias}` is both a configured alias and a catalog model ID. Rename the alias in user config."
-                )));
-            }
-        }
         let manager = self.model_catalog.for_thread(
             config,
             &config.model_provider,
@@ -2287,7 +2287,7 @@ impl ThreadManagerState {
                 .ensure_initialized(config.http_client_factory())
                 .await;
         }
-        Ok(manager)
+        manager
     }
 
     fn thread_provider_auth(
@@ -2880,6 +2880,7 @@ impl ThreadManagerState {
             thread_instructions_provider,
             allow_provider_model_fallback,
             initial_history,
+            create_preparation,
             resume_preparation,
             internal_parent: _,
             history_mode,
@@ -2908,14 +2909,7 @@ impl ThreadManagerState {
         let native_runtime = config
             .model
             .as_deref()
-            .and_then(|model| {
-                NativeRuntime::for_model(
-                    config
-                        .external_models
-                        .canonical_model(model)
-                        .unwrap_or(model),
-                )
-            })
+            .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         if native_runtime == Some(NativeRuntime::CursorAgent)
             && (side || config.ephemeral && matches!(initial_history, InitialHistory::Forked(_)))
@@ -2956,6 +2950,17 @@ impl ThreadManagerState {
         {
             return Err(CodexErr::InvalidRequest(
                 "thread store resume preparation requires a persisted resumed thread".to_string(),
+            ));
+        }
+        if create_preparation.is_some()
+            && (config.ephemeral
+                || !matches!(
+                    &initial_history,
+                    InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_)
+                ))
+        {
+            return Err(CodexErr::InvalidRequest(
+                "thread store create preparation requires a persisted new thread".to_string(),
             ));
         }
         let inherited_environments = captured_environments.or(inherited_environments);
@@ -3397,7 +3402,7 @@ impl ThreadManagerState {
                     ));
                 }
                 if let Some(inference) = inherited_guardian {
-                    Ok(Arc::clone(&inference.0.models_manager))
+                    Arc::clone(&inference.0.models_manager)
                 } else {
                     self.models_for_thread(
                         &config,
@@ -3407,7 +3412,7 @@ impl ThreadManagerState {
                     )
                     .await
                 }
-            } => manager,
+            } => Ok(manager),
         };
         let models_manager = match models_manager {
             Ok(manager) => manager,
@@ -3441,6 +3446,7 @@ impl ThreadManagerState {
             code_mode_session_provider: Arc::clone(&self.code_mode_session_provider),
             extensions,
             conversation_history: initial_history,
+            create_preparation,
             resume_preparation,
             history_initialization: startup_context.history_initialization,
             disabled_plugin_ids,

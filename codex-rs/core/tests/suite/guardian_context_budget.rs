@@ -8,7 +8,6 @@ use codex_context_fragments::message_from_parts;
 use codex_core::TurnInputRequest;
 use codex_core::config::Constrained;
 use codex_core::config::CurrentTimeReminderConfig;
-use codex_core::config::RolloutBudgetConfig;
 use codex_core::context::GuardianContextMode;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
@@ -286,14 +285,6 @@ async fn review_respects_complete_context_budget(
                 .enable(Feature::CurrentTimeReminder)
                 .expect("test permits time reminders");
             config.current_time_reminder = Some(CurrentTimeReminderConfig::default());
-            config.rollout_budget = Some(RolloutBudgetConfig {
-                enforce_limit: true,
-                limit_budget: 1_000_000.0,
-                reminder_at_context_start: true,
-                reminder_at_remaining_tokens: Vec::new(),
-                sampling_token_weight: 1.0,
-                prefill_token_weight: 1.0,
-            });
         });
     if matches!(
         reviewer_response,
@@ -582,7 +573,6 @@ async fn review_respects_complete_context_budget(
         assert!(context.contains("echo guardian-budget-test"));
         let developer_context = request.message_input_texts("developer").join("\n");
         assert!(developer_context.contains("<current_time_reminder>"));
-        assert!(developer_context.contains("<rollout_budget>"));
         if matches!(
             reviewer_response,
             ReviewerResponse::UncompactableContinuation

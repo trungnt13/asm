@@ -4,6 +4,7 @@
 //! and turn contexts stay in the runtime. Implementations own membership, loading,
 //! delivery and shared resources. These Rust contracts do not define a wire protocol.
 
+use crate::RolloutBudgetReminder;
 use crate::agent::types::AgentExecutionGuard;
 use crate::agent::types::AgentMessage;
 use crate::agent::types::AgentMetadata;
@@ -13,7 +14,6 @@ use crate::agent::types::SpawnAgentOptions;
 use crate::codex_thread::GuardianRootSnapshot;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
-use crate::rollout_budget::RolloutBudgetReminder;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -40,12 +40,6 @@ const _: Option<&dyn AgentControl> = None;
 /// remote ownership, retries and recovery are separate backend work.
 /// Boxed Send futures allow callers to use `Arc<dyn AgentControl>`.
 pub trait AgentControl: Send + Sync {
-    /// Expose the account only when this controller actually owns native billing.
-    /// External controllers keep their own ledger and need not provide a numeric read.
-    fn native_rollout_budget(&self) -> Option<std::sync::Arc<crate::RolloutBudget>> {
-        None
-    }
-
     fn identity(&self) -> SessionId;
 
     /// Resolve an ID or a name relative to the caller's captured source, without loading.
@@ -88,8 +82,11 @@ pub trait AgentControl: Send + Sync {
     /// authority. Success makes the child available for attachment through its thread manager.
     fn ensure_child_loaded(&self, parent: ThreadId, child: ThreadId) -> BoxFuture<'_, Result<()>>;
 
-    /// Stop current work and return the pre-interrupt snapshot. V2 rejects root/self
-    /// targets and tolerates known unloaded agents; other modes retain direct-ID interruption.
+    /// Stop current work and return the pre-interrupt snapshot.
+    /// V2 and V3 reject root and self targets and treat known unloaded workers as
+    /// already stopped. Other modes interrupt by ID.
+    /// For a loaded worker, V3 waits for the interrupted turn to release its execution
+    /// slot. Queued work can reclaim the slot immediately.
     fn interrupt(
         &self,
         caller: ThreadId,
@@ -128,11 +125,16 @@ pub trait AgentControl: Send + Sync {
         source: &SessionSource,
     ) -> Option<AgentExecutionGuard>;
 
-    /// Account for one inference response, including compaction. Each call records usage;
-    /// callers report it once. `SessionBudgetExceeded` means the usage was recorded and
-    /// the shared budget is now exhausted.
-    fn record_usage(&self, usage: Option<TokenUsage>, hook_units: f64)
-    -> BoxFuture<'_, Result<()>>;
+    /// Account for one inference response, including compaction, if the controller tracks usage.
+    /// Callers report each response once.
+    /// `SessionBudgetExceeded` means the controller recorded the usage but cannot allow more work.
+    fn record_usage(
+        &self,
+        _usage: Option<TokenUsage>,
+        _hook_units: f64,
+    ) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
 
     /// Report the terminal result to the parent and completion activity to the task
     /// initiator. Local delivery remains best effort and uses the reporting runtime's
@@ -155,17 +157,21 @@ pub trait AgentControl: Send + Sync {
 
     fn pending_budget_reminder<'a>(
         &'a self,
-        agent: ThreadId,
-        window: &'a str,
-    ) -> BoxFuture<'a, Option<RolloutBudgetReminder>>;
+        _agent: ThreadId,
+        _window: &'a str,
+    ) -> BoxFuture<'a, Option<RolloutBudgetReminder>> {
+        Box::pin(async { None })
+    }
 
     /// Acknowledge only after inserting the reminder into the agent's history.
     fn mark_budget_reminder_delivered<'a>(
         &'a self,
-        agent: ThreadId,
-        window: &'a str,
-        reminder: RolloutBudgetReminder,
-    ) -> BoxFuture<'a, ()>;
+        _agent: ThreadId,
+        _window: &'a str,
+        _reminder: RolloutBudgetReminder,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// References resolve relative to the registered caller. IDs retain each operation's

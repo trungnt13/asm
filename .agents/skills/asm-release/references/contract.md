@@ -4,7 +4,7 @@
 
 - Select the highest upstream `rust-v` prerelease tag by Semantic Versioning, regardless of creation/publication time or publication. Increment only its numeric patch by one; retain suffix: `rust-v0.162.0-alpha.18` → `v0.162.1-alpha.18`.
 - For repeats, append one positive numeric counter: highest used plus one, without gaps. Preserve upstream identifiers; put the counter before build metadata. `alpha.18.1` precedes `alpha.18.2`; new upstream `alpha.19` starts `v0.162.1-alpha.19`. Installer accepts repeated numeric alpha/beta parts.
-- Resume unfinished musl candidates/releases first. Prove complete published assets. For the highest musl release, also prove publication and both native checks for the exact commit. Require main sync for registered candidates; successful resumes count. Older release tags still determine version ordering. If current release completion is unproved, no upstream prerelease exists, or the proposed version is not above every fork version, stop and ask.
+- Resume unfinished musl candidates/releases first. Prove all three target sets are complete for each new release. For the highest musl release, also prove publication and both native checks for the exact commit. Require main sync for registered candidates; successful resumes count. For version selection only, the three frozen musl releases through `v0.174.1-alpha.10` retain their historical tag/commit and checksum/asset contract. Older release tags still determine version ordering. If current release completion is unproved, no upstream prerelease exists, or the proposed version is not above every fork version, stop and ask.
 - Create immutable `agent/release-<run-id>`, not a `main` version commit. Set `[workspace.package].version` in [`Cargo.toml`](../../../../codex-rs/Cargo.toml) and matching [`Cargo.lock`](../../../../codex-rs/Cargo.lock) workspace versions. Do not change dependencies.
 - Tag, Cargo, and CLI `--version` must agree except prefixes. Tag renames do not change binary bytes. Never overwrite tags/assets or move candidates/tags on retries. Keep candidate branches for recovery and pre-policy bumps until the next successful release.
 
@@ -25,17 +25,24 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
 - Direct tag builds allow 190 minutes for lookup and 360 total minutes. Artifact lookup waits at most 150 minutes on macOS or 185 on Linux. A timeout fails; do not duplicate builds. Actual builds retain table limits; fresh candidates do not wait for postmerge.
 - Keep Ubuntu 22.04 as the Linux build and acceptance baseline and test portable core execution on Alpine. Use a container before the 22.04 runner retires. The core must not require a libc loader.
 - Use optimized `--release`, not `dev-small`. Inherit `debug = "none"` and `strip = true` for standard and v3 packages; do not archive separate debug symbols. Fix timeouts without weakening optimization. Keep shell commands compatible with macOS Bash 3.2, including `set -u` array expansion.
-- Build `codex`, `codex-code-mode-host`, and `codex-exec-server` from one commit/target/profile. Pass all three prebuilt executables to canonical packaging. `codex-<target>.tar.gz` contains `bin/codex`, `bin/codex-code-mode-host`, `bin/codex-exec-server`, `codex-package.json`, and `codex-path/rg`. Linux also contains `codex-resources/bwrap`, built from matching source/release profile; embed its final SHA-256 in the CLI before packaging.
+- Build `codex`, `codex-app-server`, `codex-code-mode-host`, and `codex-exec-server` from one commit/target/profile. Pass all four prebuilt executables to canonical packaging. The normal package uses `bin/codex`; the headless package uses `bin/codex-app-server`. Linux packages contain `codex-resources/bwrap` built from matching source and release profile; embed its final SHA-256 before building the entrypoints.
 - Keep canonical layout/pinned ripgrep manifest. Include only required resources as regular executables with matching version/target metadata, including `execServer: "bin/codex-exec-server"`. Shared-server startup must recognize/validate the package without host helpers.
-- Publish six required assets: two archives, two `SHA256SUMS-<target>` files,
-  aggregate `SHA256SUMS`, and [`install.sh`](../../../../scripts/install/install.sh).
-  Each platform checksum file covers its archive and pinned installer. Do not
-  publish source trees or logs.
-- Detect candidate contract from pinned smoke's required `codex-package.json`, not optional resource flags. Pass `--no-zsh` only if supported.
+- Publish these six `.tar.gz` archives for each of `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`, and `x86_64-unknown-linux-musl-v3`:
+
+  | Archive | Contents |
+  | --- | --- |
+  | `asm-package-<target>.tar.gz` | Full CLI package |
+  | `asm-app-server-package-<target>.tar.gz` | Headless app-server package |
+  | `asm-<target>.tar.gz` | `bin/codex` only |
+  | `asm-app-server-<target>.tar.gz` | `codex-app-server` only |
+  | `asm-code-mode-host-<target>.tar.gz` | `codex-code-mode-host` only |
+  | `asm-exec-server-<target>.tar.gz` | `codex-exec-server` only |
+
+- Each `SHA256SUMS-<target>` covers exactly these six archives and the pinned [`install.sh`](../../../../scripts/install/install.sh). Do not publish aggregate `SHA256SUMS`, legacy archive aliases, source trees, or logs.
 - Pin builds, packaging, installer bytes, checks, and reuse to candidate SHA. Pin orchestration to dispatch SHA; save controls before checkout. Never fetch newer controls mid-run. Tag builds use the verified exact tagged SHA. Candidate packaging may precede tagging.
-- Before upload, run [native smoke](../../../../.github/scripts/smoke-codex-archive.py). CLI/exec-server versions match Cargo; all three help commands succeed with usage; manifest/resources and bundled ripgrep/Bubblewrap pass. Code-mode-host `--version` is not required. Record binary/archive sizes.
+- Before upload, run [native smoke](../../../../.github/scripts/smoke-codex-archive.py) on the complete target set. Check the package manifests, required resources, versions, help commands, and exact single-executable archives against the packaged executables. Code-mode-host `--version` is not required. Record binary/archive sizes.
 - Linux core executables, bundled Bubblewrap, and ripgrep must have no ELF interpreter, shared-library requirements, or GLIBC version imports. Verify the same package on clean Ubuntu 22.04 and Alpine. The GNU voice helper and its runtime are a separate dependency closure; verify them on Ubuntu and do not require them for CLI startup.
-- No Apple signing/notarization, paid Apple membership, Azure Key Vault, release secrets, or self-hosted runners. Use the system shell; no patched zsh or unrelated helper bundles. Linux packages include the same-commit GNU voice helper and verified native runtime; macOS stays unchanged. Preserve sandbox/security defaults.
+- No Apple signing/notarization, paid Apple membership, Azure Key Vault, release secrets, or self-hosted runners. Use the system shell; no patched zsh or unrelated helper bundles. Only the full Linux CLI package includes the same-commit GNU voice helper and verified native runtime. Preserve sandbox/security defaults.
 - Build new Linux packages with [upstream musl tools](../../../../.github/scripts/install-musl-build-tools.sh) and Zig 0.14.0; add `-Clink-arg=-Wl,--no-dynamic-linker` to get static PIE. Build the GNU voice helper in its own environment. Retain `AWS_LC_SYS_NO_JITTER_ENTROPY` and verify the target-matched V8 dependency through [`setup-rusty-v8`](../../../../.github/actions/setup-rusty-v8/action.yml). Install Python 3.11+ on Ubuntu 22.04.
 - Keep the existing musl jemalloc arena ratio and the Linux Tokio worker cap. Measure allocator changes before changing either default. Use musl only for Linux CLI release assets. Preserve already-published assets without consuming obsolete Linux CLI builds.
 - Agree intent before adding platforms, DMGs, optional resources, npm, R2, WinGet, or website/OpenAI-only publishing.
@@ -57,20 +64,20 @@ Build V8 separately only when version/target/baseline lacks a verified fork rele
 
 Serialize releases. Finish without later chat actions or token-push-triggered workflows. Require publication approval before pushing any release-triggering tag, including inherited tags. Release tags must already contain correct Cargo versions.
 
-Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) per target for unexpired smoke-checked archives from current dispatch/original candidate run. Tag builds may reuse successful same-repo `main` push target jobs at the exact tagged SHA. Wait for matching active runs, not other platforms. Never duplicate builds or rebuild ready published platforms. Timeouts/API errors fail; API errors are not cache misses. Build only without usable archives.
+Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) for an unexpired `asm-dist-<target>` bundle from the current dispatch or original candidate run. Tag builds may reuse a successful same-repo postmerge job dispatched on `main` at the exact tagged SHA. Require all six exact archive names and recheck the full bundle before reuse. Wait for matching active runs, not other platforms. Do not duplicate builds or rebuild uploaded archives. Timeouts, API errors, and malformed bundles fail; they are not cache misses.
 
 1. Create the pinned tag, draft, and common installer once. Resume uploads only when names, sizes, and digests match.
-2. Independently build/reuse/check/upload each platform. Verify GitHub archive/installer digests; smoke the downloaded archive. Upload `SHA256SUMS-<target>` last as readiness marker.
+2. Independently build/reuse/check/upload each target set. Verify GitHub archive/installer digests; smoke the downloaded set. Upload `SHA256SUMS-<target>` last as the readiness marker.
 3. At first readiness, publish non-draft normal release, including `alpha`, **not Latest** while incomplete. Append other checked assets. Keep payloads immutable by policy. GitHub's immutable-release setting must stay disabled for append-only publication; never change it automatically.
-4. After both platforms pass, append aggregate manifest for old installers. Verify six assets, mark Latest, and retain both native checks. Only then merge candidate into `origin/main`. Preserve concurrent changes; stop on version conflicts. Prefer fast-forwards; necessary rewrites follow push permissions.
-5. Verify ready platforms; resume only missing work. For archives uploaded before readiness markers, recover/verify exact public bytes, even after Actions expiry. Do not rebuild them. Partial releases are incomplete. Leave previously published assets unchanged.
+4. After both standard target sets and their markers pass, mark Latest. Require both successful native checks before merging the candidate into `origin/main`. Preserve concurrent changes; stop on version conflicts. Prefer fast-forwards; necessary rewrites follow push permissions. Then append the checked Linux v3 set to the same tag.
+5. Verify ready targets; resume only missing work. For a standard target with all six archives but no marker, recover and verify the exact public bytes, even after Actions expiry. If only some archives were uploaded, require the exact target artifact to finish the set; stop if it is unavailable. Keep the v3 build output for v3 recovery. Leave previously published assets unchanged.
 
-Before first partial release, deploy platform-aware `tngo-workflow/setup.py`. Select the highest published host-ready version; macOS must not select Linux-only. Installer defaults to Latest; explicit `--release` may install an earlier ready platform. Preserve frozen policy for in-flight runs.
+Cut `tngo-workflow/setup.py` over only after the new Latest release has both standard target sets. Select the highest published version with a compatible ready target; macOS must not select Linux-only. The ASM installer defaults to Latest; explicit `--release` may install an earlier compatible ready target. Do not change older releases or preserve old names as aliases.
 
 ## Installer
 
-- Use only `trungnt13/asm` GitHub `v*` releases for macOS ARM64/Linux x86_64 musl. Before installing the complete package, verify GitHub digests and host `SHA256SUMS-<target>`. Only Apple Silicon macOS may use aggregate `SHA256SUMS` when the host manifest is absent, never after invalid digests/manifests.
-- Reject incomplete two-binary archives. Require a declared `execServer` and its exact regular executable on Linux. On Apple Silicon macOS, accept older complete packages without the declaration only when no exec-server is present.
+- Use only `trungnt13/asm` GitHub `v*` releases for macOS ARM64/Linux x86_64 musl. Install only `asm-package-<target>.tar.gz`. Require `SHA256SUMS-<target>` with the exact seven entries; verify GitHub digests for the manifest, selected archive, and pinned installer. Never fall back to the aggregate manifest, a legacy filename, or a headless/single-executable archive.
+- Require a declared `execServer` and its exact regular executable on both platforms. Reject incomplete packages.
 - Reject unsupported architectures. The Linux CLI installs and runs without glibc. A Linux release without musl assets is not installable. Preserve immutable assets, target-qualified package directories, and shared config/state. Do not fall back on invalid advertised checksums.
 - Preserve `--release`, `CODEX_HOME`, `CODEX_INSTALL_DIR`, locking, and safe `current` selection. Store in `packages/asm-standalone`. Preserve upstream packages/update markers, shared Codex config/state, and `codex` command.
 - Only the owner installs externally. No OpenAI/CDN/legacy npm downloads, daemon-only installs, or `auto-update-version` writes. Do not port upstream standalone-release pruning. Preserve fork packages/layout.

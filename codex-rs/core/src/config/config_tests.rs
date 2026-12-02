@@ -101,6 +101,7 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
+use codex_protocol::permissions::ReadDenyMatcher;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol_test_support::ContentItemTestExt;
@@ -1114,111 +1115,6 @@ async fn load_config_rejects_missing_auto_compact_fallback_buffer() -> std::io::
 }
 
 #[tokio::test]
-async fn load_config_resolves_rollout_budget() -> std::io::Result<()> {
-    let codex_home = tempdir()?;
-    let config_toml: ConfigToml = toml::from_str(
-        r#"
-[features.rollout_budget]
-enabled = true
-limit_budget = 100000.5
-reminder_at_remaining_tokens = [50000, 25000, 10000]
-sampling_token_weight = 1.0
-prefill_token_weight = 0.1
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-    let config = Config::load_from_base_config_with_overrides(
-        config_toml,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert!(config.features.enabled(Feature::RolloutBudget));
-    assert!(!config.features.enabled(Feature::TokenBudget));
-    assert_eq!(
-        config.rollout_budget,
-        Some(RolloutBudgetConfig {
-            enforce_limit: true,
-            limit_budget: 100_000.5,
-            reminder_at_context_start: true,
-            reminder_at_remaining_tokens: vec![50_000, 25_000, 10_000],
-            sampling_token_weight: 1.0,
-            prefill_token_weight: 0.1,
-        })
-    );
-    // A persisted integer limit and threshold may differ by one beyond f64's exact range.
-    let legacy: ConfigToml = toml::from_str(
-        "[features.rollout_budget]\nenabled = true\nlimit_tokens = 9007199254740993\nreminder_at_remaining_tokens = [9007199254740992]\n",
-    )
-    .expect("legacy integer budget should deserialize");
-    let persisted = serde_json::to_value(&legacy).expect("serialize persisted config");
-    let persisted_budget = &persisted["features"]["rollout_budget"];
-    assert_eq!(
-        persisted_budget["limit_tokens"].as_i64(),
-        Some(9_007_199_254_740_993)
-    );
-    assert!(persisted_budget.get("limit_budget").is_none());
-    let config = Config::load_from_base_config_with_overrides(
-        legacy,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-    let resolved = config.rollout_budget.expect("legacy budget should resolve");
-    assert_eq!(
-        resolved.reminder_at_remaining_tokens,
-        vec![9_007_199_254_740_992]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_rejects_invalid_rollout_budget_limits() -> std::io::Result<()> {
-    for (config_toml, expected_error) in [
-        (
-            "[features]\nrollout_budget = true\n",
-            "features.rollout_budget requires limit_tokens or limit_budget when enabled",
-        ),
-        (
-            "[features.rollout_budget]\nenabled = true\n",
-            "features.rollout_budget requires limit_tokens or limit_budget when enabled",
-        ),
-        (
-            "[features.rollout_budget]\nenabled = true\nlimit_tokens = 100\nlimit_budget = 100.5\n",
-            "features.rollout_budget.limit_tokens and limit_budget cannot both be set",
-        ),
-        (
-            "[features.rollout_budget]\nenabled = false\nlimit_tokens = 100\nlimit_budget = 100.5\n",
-            "features.rollout_budget.limit_tokens and limit_budget cannot both be set",
-        ),
-        (
-            "[features.rollout_budget]\nenabled = true\nlimit_tokens = 0\n",
-            "features.rollout_budget allowance must be finite and positive",
-        ),
-        (
-            "[features.rollout_budget]\nenabled = true\nlimit_budget = inf\n",
-            "features.rollout_budget allowance must be finite and positive",
-        ),
-    ] {
-        let codex_home = tempdir()?;
-        let config_toml: ConfigToml =
-            toml::from_str(config_toml).expect("TOML deserialization should succeed");
-        let err = Config::load_from_base_config_with_overrides(
-            config_toml,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await
-        .expect_err("invalid rollout budget should be rejected");
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(err.to_string(), expected_error);
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn load_config_resolves_current_time_reminder() -> std::io::Result<()> {
     for (config_toml, expected) in [
         (
@@ -1442,6 +1338,7 @@ fn config_toml_deserializes_model_availability_nux() {
         cfg.tui.expect("tui config should deserialize"),
         Tui {
             default_hosts: Default::default(),
+            default_cloud_environments: Default::default(),
             notification_settings: TuiNotificationSettings::default(),
             animations: true,
             screen_reader_detection_done: None,
@@ -2978,27 +2875,57 @@ async fn permission_profile_override_populates_runtime_permissions() -> std::io:
     Ok(())
 }
 
+#[test_case::test_case(false, None, "", None; "canonical")]
+#[test_case::test_case(true, None, "", None; "materialized")]
+#[test_case::test_case(true, Some(8), "glob_scan_max_depth = 2\n'~/**/*.key' = 'deny'", Some(8); "saved glob depth wins")]
+#[test_case::test_case(true, Some(2), "glob_scan_max_depth = 8\n'~/**/*.key' = 'deny'", Some(8); "configured glob depth wins")]
+#[test_case::test_case(true, None, "glob_scan_max_depth = 2\n'~/**/*.key' = 'deny'", None; "saved globs stay unbounded")]
+#[test_case::test_case(true, Some(8), "'~/**/*.key' = 'deny'", None; "configured globs stay unbounded")]
+#[test_case::test_case(true, Some(8), "", Some(8); "saved depth survives absent configured globs")]
+#[test_case::test_case(true, Some(8), "glob_scan_max_depth = 2", Some(8); "ignore depth without configured globs")]
 #[tokio::test]
-async fn persisted_read_only_respects_read_allowlist_and_drops_default_proxy() -> anyhow::Result<()>
-{
+async fn persisted_read_only_respects_read_allowlist_and_drops_default_proxy(
+    materialized: bool,
+    saved_glob_depth: Option<usize>,
+    configured_filesystem: &str,
+    expected_glob_depth: Option<usize>,
+) -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
-    let config_toml = toml::from_str(
+    let private = cwd.abs().join("private");
+    let saved = if materialized {
+        let mut file_system = FileSystemSandboxPolicy::restricted(vec![
+            FileSystemSandboxEntry::new(codex_home.abs().into(), FileSystemAccessMode::Read),
+            FileSystemSandboxEntry::new(private.clone().into(), FileSystemAccessMode::Deny),
+            FileSystemSandboxEntry::new(
+                FileSystemPath::GlobPattern {
+                    pattern: format!("{}/**/.env", cwd.path().display()),
+                },
+                FileSystemAccessMode::Deny,
+            ),
+        ]);
+        file_system.glob_scan_max_depth = saved_glob_depth;
+        PermissionProfile::from_runtime_permissions(&file_system, NetworkSandboxPolicy::Restricted)
+    } else {
+        PermissionProfile::read_only()
+    };
+    let config_toml = toml::from_str(&format!(
         r#"
 default_permissions = "dev"
 
 [permissions.dev.filesystem]
 ":workspace_roots" = "write"
+{configured_filesystem}
 
 [permissions.dev.network]
 enabled = true
 "#,
-    )?;
+    ))?;
     let config = Config::load_from_base_config_with_overrides(
         config_toml,
         ConfigOverrides {
             cwd: Some(cwd.path().to_path_buf()),
-            persisted_permission_profile: Some(PermissionProfile::read_only()),
+            persisted_permission_profile: Some(saved),
             ..Default::default()
         },
         codex_home.abs(),
@@ -3009,14 +2936,28 @@ enabled = true
         .effective_permission_profile()
         .to_runtime_permissions();
     let cwd = cwd.path();
+    let denied_reads =
+        ReadDenyMatcher::try_new_for_local_paths(&file_system, cwd).map_err(anyhow::Error::msg)?;
     assert_eq!(
         (
             file_system.can_read_local_path_with_cwd(cwd, cwd),
             file_system.can_write_local_path_with_cwd(cwd, cwd),
             file_system.can_read_local_path_with_cwd(codex_home.path(), cwd),
+            file_system.can_read_local_path_with_cwd(private.as_path(), cwd),
+            denied_reads
+                .is_some_and(|matcher| matcher.is_local_path_read_denied(&cwd.join("a/b/c/.env"))),
+            file_system.glob_scan_max_depth,
             network,
         ),
-        (true, false, false, NetworkSandboxPolicy::Restricted)
+        (
+            true,
+            false,
+            false,
+            !materialized,
+            materialized,
+            expected_glob_depth,
+            NetworkSandboxPolicy::Restricted
+        )
     );
     assert!(config.permissions.network.is_none());
     Ok(())
@@ -4810,6 +4751,7 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
         tui,
         Tui {
             default_hosts: Default::default(),
+            default_cloud_environments: Default::default(),
             notification_settings: TuiNotificationSettings::default(),
             animations: true,
             screen_reader_detection_done: None,
@@ -5867,10 +5809,6 @@ fn filter_plugin_mcp_servers_by_matchers_enforces_name_and_invocation() {
 
 #[tokio::test]
 async fn rebuild_with_session_layers_refreshes_requirements() -> std::io::Result<()> {
-    let service_config = codex_config::ConfigServer {
-        base_url: "https://policy.example/settings".into(),
-        oauth: None,
-    };
     let codex_home = TempDir::new()?;
     let user_file = AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, codex_home.path());
     let project_dot_codex =
@@ -5910,7 +5848,6 @@ async fn rebuild_with_session_layers_refreshes_requirements() -> std::io::Result
         ),
     ]);
     let requirements_toml = codex_config::ConfigRequirementsToml {
-        config_server: Some(service_config.clone()),
         mcp_servers: Some(mcp_requirements.clone()),
         ..Default::default()
     };
@@ -5957,8 +5894,7 @@ async fn rebuild_with_session_layers_refreshes_requirements() -> std::io::Result
         requirements,
         requirements_toml,
     )
-    .map_err(std::io::Error::other)?
-    .with_applied_config_server(Some(service_config));
+    .map_err(std::io::Error::other)?;
     let thread_layer_stack = ConfigLayerStack::new(
         vec![
             ConfigLayerEntry::new(
@@ -6033,27 +5969,6 @@ async fn rebuild_with_session_layers_refreshes_requirements() -> std::io::Result
         codex_home.abs(),
     )
     .await?;
-    assert_eq!(
-        config.config_layer_stack.applied_config_server(),
-        refreshed_layer_stack.applied_config_server()
-    );
-
-    // User-only refreshes keep this policy; managed refreshes must supply it.
-    let mut missing_policy = config.clone();
-    missing_policy.config_layer_stack = missing_policy
-        .config_layer_stack
-        .with_applied_config_server(/*service_config*/ None);
-    assert!(
-        config
-            .resolve_runtime_refresh(&missing_policy, RuntimeConfigRefresh::User)
-            .is_ok()
-    );
-    assert!(
-        config
-            .resolve_runtime_refresh(&missing_policy, RuntimeConfigRefresh::Mcp)
-            .is_err()
-    );
-
     assert_eq!(
         config.mcp_servers.get(),
         &HashMap::from([
@@ -11127,8 +11042,6 @@ async fn test_requirements_web_search_mode_allowlist_does_not_warn_when_unset() 
     let fixture = create_test_fixture()?;
 
     let requirements_toml = codex_config::ConfigRequirementsToml {
-        gateway: None,
-        config_server: None,
         model_provider: None,
         model_providers: None,
         allowed_login_methods: None,

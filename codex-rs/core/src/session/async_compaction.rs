@@ -91,7 +91,7 @@ pub(super) async fn maybe_start(
             .thread_extension_data
             .get::<AutoCompactionDisabled>()
             .is_some()
-        || sess.work_budget().is_exhausted()
+        || sess.work_gate().is_exhausted()
         || token_status.token_limit_reached
         || (matches!(phase, CompactionPhase::PostTurn)
             && token_status.turn_end_compaction_threshold_reached)

@@ -1,4 +1,5 @@
 use crate::function_tool::FunctionCallError;
+use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -107,13 +108,14 @@ impl WriteStdinHandler {
             None
         };
         let preempt = step_context.preempt.clone();
+        let started = std::time::Instant::now();
         let context = UnifiedExecContext::new(
             session.clone(),
             step_context,
             cancellation_token,
             call_id.into(),
         );
-        let mut response = session
+        let result = session
             .services
             .unified_exec_manager
             .write_stdin(
@@ -135,8 +137,14 @@ impl WriteStdinHandler {
                     }),
                 },
             )
-            .await
-            .map_err(|err| {
+            .await;
+        let mut response = match result {
+            Ok(response) => response,
+            Err(UnifiedExecError::Cancelled) => {
+                let secs = started.elapsed().as_secs_f32().max(0.1);
+                return Ok(boxed_tool_output(AbortedToolOutput::user(secs)));
+            }
+            Err(err) => {
                 let message = match err {
                     UnifiedExecError::StdinApproval(ToolError::Rejected(reason)) => {
                         format!("write_stdin rejected: {reason}")
@@ -146,8 +154,9 @@ impl WriteStdinHandler {
                     }
                     err => format!("write_stdin failed: {err}"),
                 };
-                FunctionCallError::RespondToModel(message)
-            })?;
+                return Err(FunctionCallError::RespondToModel(message));
+            }
+        };
 
         if let Some(reason) = reason {
             let outcome = if response.process_id.is_some()

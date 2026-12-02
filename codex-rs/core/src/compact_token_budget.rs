@@ -18,16 +18,12 @@ pub(crate) async fn run_context_reset(
     step_context: &StepContext,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
-    if !sess.inline_compaction_allowed(turn_context)? {
-        return Ok(false);
-    }
+    sess.check_work_gate()?;
     let world_state = Arc::new(
         sess.build_world_state_for_step(step_context, /*new_window*/ true)
             .await?,
     );
-    if !sess.inline_compaction_allowed(turn_context)? {
-        return Ok(false);
-    }
+    sess.check_work_gate()?;
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
     let trigger = CompactionTrigger::Auto;
     let pre_compact_outcome = run_pre_compact_hooks(sess, turn_context, trigger).await;

@@ -1771,7 +1771,7 @@ async fn foreground_compaction_only_installs_and_bills_after_its_post_hook() -> 
     .await;
     let url = format!("{}/repl", hook_server.uri());
     let provider = non_openai_model_provider(&server);
-    let accounting = Arc::new(super::rollout_budget::HostAccounting::default());
+    let accounting = Arc::new(super::host_accounting::HostAccounting::default());
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(accounting.clone());
     let test = test_codex()

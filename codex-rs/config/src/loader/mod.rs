@@ -121,15 +121,10 @@ const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
 /// composed with config-style TOML merging plus field-specific handling for
 /// hooks, rules, deny-read permissions, and remote sandbox config:
 ///
-/// - system    `/etc/codex/requirements.toml` (Unix) or
-///   `%ProgramData%\OpenAI\Codex\requirements.toml` (Windows)
+/// - system    `%ProgramData%\OpenAI\Codex\requirements.toml` (Windows only)
 /// - cloud:    enterprise-managed cloud config bundle requirements
-/// - legacy:   `/etc/codex/managed_config.toml` (Unix) reinterpreted as
-///   requirements.toml
+/// - legacy:   macOS managed defaults reinterpreted as requirements
 /// - admin:    managed preferences (*)
-///
-/// For backwards compatibility, Unix continues to load
-/// `/etc/codex/managed_config.toml` and map it to `requirements.toml`.
 ///
 /// Configuration is built up from multiple layers in the following order:
 ///
@@ -218,12 +213,10 @@ pub async fn load_config_layers_state(
     let mut bundle_requirements_layers = Vec::new();
     let mut cloud_config_layers = Vec::new();
     let mut cloud_config_binding = None;
-    let mut applied_config_server = None;
 
     if !overrides.ignore_managed_requirements {
         let snapshot = cloud_config_bundle.get_snapshot().await;
         cloud_config_binding = snapshot.binding;
-        applied_config_server = snapshot.config_server;
         if let Some(bundle) = snapshot.bundle.map_err(io::Error::other)? {
             let cloud_config_base_dir = AbsolutePathBuf::from_absolute_path(codex_home)?;
             let bundle_layers = if strict_config {
@@ -525,7 +518,6 @@ pub async fn load_config_layers_state(
     let mut config_layer_stack =
         ConfigLayerStack::new(layers, requirements, config_requirements_toml.into_toml())?
             .with_cloud_config_binding(cloud_config_binding)
-            .with_applied_config_server(applied_config_server)
             .with_user_and_project_exec_policy_rules_ignored(
                 ignore_user_and_project_exec_policy_rules,
             );
@@ -723,8 +715,7 @@ fn validate_cli_overrides_strictly(
     Ok(())
 }
 
-/// If available, load requirements from the platform's system `requirements.toml`
-/// location as a requirements layer.
+/// Load a system requirements layer from an explicit path, if the file exists.
 pub async fn load_requirements_toml(
     fs: &dyn ExecutorFileSystem,
     requirements_toml_file: &AbsolutePathBuf,
@@ -775,50 +766,42 @@ pub async fn load_requirements_toml(
     }
 }
 
-#[cfg(unix)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    AbsolutePathBuf::from_absolute_path(Path::new("/etc/codex/requirements.toml"))
-}
-
-#[cfg(windows)]
-fn system_requirements_toml_file() -> io::Result<AbsolutePathBuf> {
-    windows_system_requirements_toml_file()
-}
-
-fn system_requirements_toml_file_with_overrides(
+async fn load_system_requirements_toml(
+    fs: &dyn ExecutorFileSystem,
     overrides: &LoaderOverrides,
-) -> io::Result<AbsolutePathBuf> {
-    match &overrides.system_requirements_path {
-        Some(path) => AbsolutePathBuf::from_absolute_path(path),
-        None => system_requirements_toml_file(),
-    }
+) -> io::Result<Option<RequirementsLayerEntry>> {
+    let path = match &overrides.system_requirements_path {
+        Some(path) => AbsolutePathBuf::from_absolute_path(path)?,
+        #[cfg(windows)]
+        None => windows_system_requirements_toml_file()?,
+        #[cfg(not(windows))]
+        None => return Ok(None),
+    };
+    load_requirements_toml(fs, &path).await
 }
 
 /// Check local managed configuration sources without loading or parsing configuration.
 ///
 /// Filesystem or managed-preference errors are returned so callers can conservatively avoid
 /// assuming that administrator-controlled configuration is absent.
-pub fn has_local_managed_configuration(codex_home: &Path) -> io::Result<bool> {
-    let system_requirements_file = system_requirements_toml_file()?;
+pub fn has_local_managed_configuration() -> io::Result<bool> {
+    #[cfg(windows)]
+    let system_requirements_file = Some(windows_system_requirements_toml_file()?);
+    #[cfg(not(windows))]
+    let system_requirements_file = None;
     has_local_managed_configuration_with_system_requirements_path(
-        codex_home,
-        system_requirements_file.as_path(),
+        system_requirements_file
+            .as_ref()
+            .map(AbsolutePathBuf::as_path),
     )
 }
 
 fn has_local_managed_configuration_with_system_requirements_path(
-    codex_home: &Path,
-    system_requirements_path: &Path,
+    system_requirements_path: Option<&Path>,
 ) -> io::Result<bool> {
-    #[cfg(windows)]
-    let _ = codex_home;
-
-    #[cfg(not(windows))]
-    if layer_io::managed_config_default_path(codex_home).try_exists()? {
-        return Ok(true);
-    }
-
-    if system_requirements_path.try_exists()? {
+    if let Some(path) = system_requirements_path
+        && path.try_exists()?
+    {
         return Ok(true);
     }
 
@@ -2114,8 +2097,7 @@ async fn load_root_checkout_project_config(
         },
     )
 }
-/// The legacy mechanism for specifying admin-enforced configuration is to read
-/// from a file like `/etc/codex/managed_config.toml` that has the same
+/// Legacy managed configuration has the same
 /// structure as `config.toml` where fields like `approval_policy` can specify
 /// exactly one value rather than a list of allowed values.
 ///

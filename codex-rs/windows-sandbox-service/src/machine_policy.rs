@@ -73,7 +73,7 @@ pub(crate) fn validate_provisioning_request(
                 )
                 .await
                 .context("load bootstrap configuration")?;
-                // Use the default cloud-policy endpoint unless managed requirements override it.
+                // Do not use a custom ChatGPT endpoint for provisioning policy.
                 bootstrap_config.config_toml.chatgpt_base_url = None;
                 let cloud_config_bundle = chatgpt_config_bundle_loader_for_storage_without_cache(
                     bootstrap_auth_config(codex_home, &bootstrap_config)

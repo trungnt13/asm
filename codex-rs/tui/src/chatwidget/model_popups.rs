@@ -149,7 +149,6 @@ impl ChatWidget {
         let mut items: Vec<SelectionItem> = auto_presets
             .into_iter()
             .map(|preset| {
-                let description = self.model_picker_description(&preset);
                 let model = preset.model.clone();
                 let requires_advanced_selection =
                     Self::is_advanced_reasoning_effort(&preset.default_reasoning_effort)
@@ -179,7 +178,7 @@ impl ChatWidget {
                 };
                 SelectionItem {
                     name: preset.display_name.clone(),
-                    description,
+                    description: (!preset.description.is_empty()).then_some(preset.description),
                     is_current: model.as_str() == current_model,
                     secondary_action: if requires_advanced_selection {
                         None
@@ -282,7 +281,6 @@ impl ChatWidget {
         let mut items: Vec<SelectionItem> = Vec::new();
         let model_ids = presets.iter().map(|preset| preset.model.clone()).collect();
         for preset in presets.into_iter() {
-            let description = self.model_picker_description(&preset);
             let is_current = preset.model.as_str() == self.current_model();
             let direct_effort = match preset.supported_reasoning_efforts.as_slice() {
                 [] => Some(preset.default_reasoning_effort.clone()),
@@ -301,7 +299,7 @@ impl ChatWidget {
             })];
             items.push(SelectionItem {
                 name: preset.display_name.clone(),
-                description,
+                description: (!preset.description.is_empty()).then_some(preset.description),
                 is_current,
                 secondary_action: direct_effort.and_then(|effort| {
                     self.session_model_shortcut(preset.model.clone(), Some(effort))
@@ -323,13 +321,6 @@ impl ChatWidget {
                 ..SelectionViewParams::picker()
             },
         );
-    }
-
-    fn model_picker_description(&self, preset: &ModelPreset) -> Option<String> {
-        self.picker_external_models()
-            .model_alias(&preset.model)
-            .map(|alias| format!("{alias} — {}", preset.description))
-            .or_else(|| (!preset.description.is_empty()).then(|| preset.description.clone()))
     }
 
     fn model_selection_actions(

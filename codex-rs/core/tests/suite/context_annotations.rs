@@ -1,7 +1,6 @@
 use anyhow::Result;
 use codex_core::TurnInputRequest;
 use codex_core::config::CurrentTimeReminderConfig;
-use codex_core::config::RolloutBudgetConfig;
 use codex_core::config::TokenBudgetConfig;
 use codex_features::Feature;
 use codex_protocol::models::AudioReference;
@@ -48,14 +47,6 @@ async fn first_request_item_types_roles_and_content_annotations() -> Result<()> 
             config.token_budget = Some(TokenBudgetConfig {
                 guidance_message: Some("Preserve important context.".into()),
                 ..TokenBudgetConfig::default()
-            });
-            config.rollout_budget = Some(RolloutBudgetConfig {
-                enforce_limit: true,
-                limit_budget: 100.0,
-                reminder_at_context_start: true,
-                reminder_at_remaining_tokens: Vec::new(),
-                sampling_token_weight: 1.0,
-                prefill_token_weight: 1.0,
             });
             config.multi_agent_v2.root_agent_usage_hint_text =
                 Some("Coordinate available subagents.".into());
@@ -217,7 +208,6 @@ async fn first_request_item_types_roles_and_content_annotations() -> Result<()> 
     message developer ["additional_content.automation_info"]
     function_call_output - null
     message user ["user.text","user.image","user.audio"]
-    message developer ["rollout_budget.remaining_tokens"]
     message developer ["current_time.reminder"]
     "#);
 

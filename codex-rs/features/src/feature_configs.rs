@@ -364,9 +364,26 @@ pub struct GuardianV3HousekeeperConfigToml {
     /// Guidance for grouping originals into channels and describing their topics. Ignored in project config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing_instructions: Option<String>,
+    /// Size limit for one routing batch. Defaults to 100,000 estimated tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_limit: Option<GuardianV3HousekeeperBatchLimit>,
     /// Time budget for routing one batch, in milliseconds. Defaults to 90,000.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch_timeout_ms: Option<NonZeroU32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(
+    tag = "mode",
+    content = "limit",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum GuardianV3HousekeeperBatchLimit {
+    /// Estimated tokens in the serialized channel catalog and new evidence.
+    Tokens(NonZeroU32),
+    /// Number of new evidence records, counting each tool call and result separately.
+    Messages(NonZeroU32),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -507,53 +524,6 @@ pub struct TokenBudgetConfigToml {
 }
 
 impl FeatureConfig for TokenBudgetConfigToml {
-    fn enabled(&self) -> Option<bool> {
-        self.enabled
-    }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RolloutBudgetConfigToml {
-    /// Stop when the shared budget is exhausted. Defaults to true.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enforce_limit: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    // TODO: Remove limit_tokens once clients write limit_budget and persisted thread configs have migrated.
-    /// Positive whole-token allowance. Set either limit_tokens or limit_budget.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub limit_tokens: Option<i64>,
-    /// Positive, finite allowance in budget units. Set either limit_tokens or limit_budget.
-    /// Spending exactly this amount is allowed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "positive_budget_limit_schema")]
-    pub limit_budget: Option<f64>,
-    /// Restate the balance when a thread starts or its context is compacted.
-    /// Defaults to true. Set false with an empty threshold list for no budget reminders.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reminder_at_context_start: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    /// Remaining weighted-token values that trigger reminders when crossed.
-    pub reminder_at_remaining_tokens: Option<Vec<i64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0.0))]
-    pub sampling_token_weight: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0.0))]
-    pub prefill_token_weight: Option<f64>,
-}
-
-fn positive_budget_limit_schema(
-    generator: &mut schemars::r#gen::SchemaGenerator,
-) -> schemars::schema::Schema {
-    let mut schema = f64::json_schema(generator).into_object();
-    schema.number().exclusive_minimum = Some(0.0);
-    schema.into()
-}
-
-impl FeatureConfig for RolloutBudgetConfigToml {
     fn enabled(&self) -> Option<bool> {
         self.enabled
     }

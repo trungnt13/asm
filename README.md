@@ -11,7 +11,7 @@ curl -fsSL https://github.com/trungnt13/asm/releases/latest/download/install.sh 
 codex
 ```
 
-The installer downloads verified ASM release assets and installs `codex` with its `codex-code-mode-host` helper. Updates are manual: rerun the installer when you want to update. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork. Until [Latest](https://github.com/trungnt13/asm/releases/latest) includes a musl archive, its Linux download is still the pre-migration build and does not run on Alpine. The new installer does not fall back to those Linux archives.
+The installer verifies the complete `asm-package-<target>.tar.gz` archive against its target checksum manifest and installs `codex` with its `codex-code-mode-host` helper. Updates are manual: rerun the installer when you want to update. For older releases, use the `install.sh` attached to that release. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork.
 
 ## Reference
 

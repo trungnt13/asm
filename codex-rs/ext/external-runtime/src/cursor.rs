@@ -4,6 +4,7 @@ use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::Prompt;
 use crate::frames::FramePolicy;
+use crate::frames::StdoutClosed;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
 use crate::process::StderrPolicy;
@@ -16,6 +17,7 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -29,6 +31,32 @@ pub struct CursorOptions {
     pub effort: Option<String>,
     pub system_instructions: String,
     pub bridge_directory: PathBuf,
+    pub store_directory: Option<PathBuf>,
+    pub resume: Option<CursorResume>,
+}
+
+/// Saved Cursor SDK state that a new helper reopens.
+pub enum CursorResume {
+    /// The agent's latest checkpoint after a confirmed completed turn.
+    Clean {
+        agent_id: String,
+        checkpoint: String,
+    },
+    /// An acknowledged run whose helper exited before reporting its result. `start_checkpoint`
+    /// is the checkpoint the run started from, or `None` before the agent's first checkpoint.
+    Warm {
+        agent_id: String,
+        start_checkpoint: Option<String>,
+        run_id: String,
+    },
+}
+
+/// Selects the ASM tools Cursor can call during a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorToolAccess {
+    Normal,
+    /// Registers no ASM tools, even if the model requests them.
+    RecoveryReview,
 }
 
 /// Cursor rejected an effort change without altering the running session.
@@ -61,9 +89,37 @@ impl std::fmt::Display for CursorRunFailed {
 
 impl std::error::Error for CursorRunFailed {}
 
+/// The Cursor SDK helper closed its streams and exited during a turn without explicit
+/// cancellation.
+#[derive(Debug)]
+pub struct CursorHelperExited {
+    run_id: Option<String>,
+    status: ExitStatus,
+}
+
+impl CursorHelperExited {
+    /// Returns the SDK run the helper acknowledged before it exited.
+    pub fn run_id(&self) -> Option<&str> {
+        self.run_id.as_deref()
+    }
+}
+
+impl std::fmt::Display for CursorHelperExited {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Cursor SDK helper exited unexpectedly ({})",
+            self.status
+        )
+    }
+}
+
+impl std::error::Error for CursorHelperExited {}
+
 pub struct CursorRuntime {
     process: ExternalProcess,
     ready: Ready,
+    durable: bool,
     usable: bool,
 }
 
@@ -98,6 +154,14 @@ impl CursorRuntime {
                 "--eval",
                 include_str!("cursor_sdk.mjs"),
             ]);
+        if ["https_proxy", "HTTPS_PROXY"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .any(|value| !value.is_empty())
+        {
+            // Let the bridge validate proxy URLs without Node printing them during startup.
+            command.env_remove("NODE_USE_ENV_PROXY");
+        }
         let process =
             ExternalProcess::spawn(command, FramePolicy::CursorSdk, StderrPolicy::Discard)
                 .context("starting the Cursor SDK helper (requires Node.js)")?;
@@ -110,7 +174,9 @@ impl CursorRuntime {
         options: CursorOptions,
         api_key: &str,
     ) -> Result<Self> {
+        let durable = options.store_directory.is_some();
         let initialized = async {
+            let resume = options.resume.as_ref();
             let response = request(
                 &mut process,
                 json!({
@@ -119,10 +185,33 @@ impl CursorRuntime {
                     "effort": options.effort,
                     "bridgeDirectory": options.bridge_directory,
                     "systemInstructions": options.system_instructions,
+                    "storeDirectory": options.store_directory,
+                    "resume": resume.map(|resume| match resume {
+                        CursorResume::Clean { agent_id, checkpoint } => json!({
+                            "kind": "clean",
+                            "agentId": agent_id,
+                            "checkpoint": checkpoint,
+                        }),
+                        CursorResume::Warm { agent_id, start_checkpoint, run_id } => json!({
+                            "kind": "warm",
+                            "agentId": agent_id,
+                            "startCheckpoint": start_checkpoint,
+                            "runId": run_id,
+                        }),
+                    }),
                 }),
             )
             .await?;
             let ready = Ready::parse(&response, options.effort.as_deref())?;
+            let resumed_agent_id = resume.map(|resume| match resume {
+                CursorResume::Clean { agent_id, .. } | CursorResume::Warm { agent_id, .. } => {
+                    agent_id
+                }
+            });
+            ensure!(
+                resumed_agent_id.is_none_or(|agent_id| ready.id == *agent_id),
+                "Cursor SDK returned a different session ID than the saved checkpoint"
+            );
             if response["version"]
                 .as_str()
                 .is_some_and(|version| !version.contains(api_key))
@@ -136,6 +225,7 @@ impl CursorRuntime {
             Ok(ready) => Ok(Self {
                 process,
                 ready,
+                durable,
                 usable: true,
             }),
             Err(error) => {
@@ -145,8 +235,12 @@ impl CursorRuntime {
         }
     }
 
-    pub fn validate_prompt(&self, prompt: &Prompt) -> Result<()> {
-        prompt_frame(prompt).map(|_| ())
+    pub fn validate_prompt(&self, prompt: &Prompt, tool_access: CursorToolAccess) -> Result<()> {
+        prompt_frame(prompt, tool_access).map(|_| ())
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.ready.id
     }
 
     pub fn current_effort(&self) -> Option<&str> {
@@ -159,6 +253,15 @@ impl CursorRuntime {
 
     pub fn diagnostic_snapshot(&self) -> Value {
         self.process.diagnostic_snapshot(&None)
+    }
+
+    /// Reports whether the helper has exited, for example while the session was idle.
+    pub fn has_exited(&mut self) -> Result<bool> {
+        let exited = self.process.try_exit_status()?.is_some();
+        if exited {
+            self.usable = false;
+        }
+        Ok(exited)
     }
 
     #[tracing::instrument(skip_all)]
@@ -200,6 +303,7 @@ impl CursorRuntime {
     pub async fn run_turn(
         &mut self,
         prompt: &Prompt,
+        tool_access: CursorToolAccess,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
     ) -> Result<ExternalTurnOutcome> {
@@ -208,9 +312,10 @@ impl CursorRuntime {
             !cancel.is_cancelled(),
             "Cursor turn cancelled before submission"
         );
-        let frame = prompt_frame(prompt)?;
+        let frame = prompt_frame(prompt, tool_access)?;
         self.usable = false;
         let mut guard = self.turn_guard();
+        let mut run_id = None;
         let running = async {
             tokio::select! {
                 biased;
@@ -222,7 +327,7 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(None),
-                result = read_result(&mut self.process, Some(&events)) => result.map(Some),
+                result = read_result(&mut self.process, Some(&events), self.durable, &mut run_id) => result.map(Some),
             }
         }
         .await;
@@ -234,7 +339,13 @@ impl CursorRuntime {
             Ok(None) => {
                 let cancelled = timeout(STOP_TIMEOUT, async {
                     self.process.write_frame(json!({"type": "cancel"})).await?;
-                    read_result(&mut self.process, /*events*/ None).await
+                    read_result(
+                        &mut self.process,
+                        /*events*/ None,
+                        self.durable,
+                        &mut run_id,
+                    )
+                    .await
                 })
                 .await
                 .context("Cursor SDK cancel acknowledgement timed out")
@@ -246,14 +357,42 @@ impl CursorRuntime {
                     .and(cancelled)
                     .map(|result| turn_outcome(result, /*interrupted*/ true))
             }
-            Err(error) => {
-                // A failed submission may leave an incomplete line; cancel is not reliable.
-                self.process.kill().await;
-                Err(error)
-            }
+            Err(error) => Err(self.stop_after_failure(error, run_id, &cancel).await),
         };
         guard.armed = false;
         outcome
+    }
+
+    /// Stops the helper after a failed turn. Reports [`CursorHelperExited`] only when the helper
+    /// closed its pipes outside explicit cancellation and its exit and descendant cleanup are
+    /// confirmed.
+    async fn stop_after_failure(
+        &mut self,
+        error: anyhow::Error,
+        run_id: Option<String>,
+        cancel: &CancellationToken,
+    ) -> anyhow::Error {
+        let closed_by_helper = !cancel.is_cancelled()
+            && error.chain().any(|cause| {
+                cause.is::<StdoutClosed>()
+                    || cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+            });
+        let status = if closed_by_helper {
+            self.process.wait_for_exit().await
+        } else {
+            None
+        };
+        // A failed submission may leave an incomplete line; cancel is not reliable.
+        match (status, self.process.terminate().await) {
+            (Some(status), Ok(())) => CursorHelperExited { run_id, status }.into(),
+            (None, Ok(())) => error,
+            (_, Err(cleanup_error)) => {
+                tracing::warn!(%cleanup_error, "native descendant cleanup is incomplete");
+                error
+            }
+        }
     }
 
     #[tracing::instrument(skip_all)]
@@ -281,8 +420,8 @@ impl Ready {
         }
         let id = frame["id"]
             .as_str()
-            .filter(|id| !id.is_empty())
-            .context("Cursor SDK did not return a session ID")?;
+            .filter(|id| !id.is_empty() && !id.starts_with("bc-"))
+            .context("Cursor SDK did not return a local session ID")?;
         let model = frame["model"]
             .as_str()
             .filter(|model| !model.is_empty())
@@ -323,22 +462,54 @@ impl Ready {
 
 #[tracing::instrument(skip_all)]
 async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value> {
-    timeout(SETUP_TIMEOUT, async {
-        process.write_frame(request).await?;
-        process
-            .frames
-            .recv()
-            .await
-            .context("Cursor SDK closed during setup")?
-    })
-    .await
-    .context("Cursor SDK setup timed out")?
+    let init = request["type"] == "init";
+    let mut phase = if init {
+        "starting the helper"
+    } else {
+        "setting reasoning effort"
+    };
+    let response: Result<Value> = async {
+        timeout(SETUP_TIMEOUT, async {
+            process.write_frame(request).await?;
+            loop {
+                let frame = process
+                    .frames
+                    .recv()
+                    .await
+                    .context("Cursor SDK closed during setup")??;
+                if !init || frame["type"] != "setup_phase" {
+                    return Ok(frame);
+                }
+                phase = match frame["phase"].as_str() {
+                    Some("sdk_import") => "loading the SDK",
+                    Some("local_setup") => "opening local session state",
+                    Some("model_list") => "listing models",
+                    Some("agent_create") => "creating the local agent",
+                    Some("agent_resume") => "resuming the local agent",
+                    _ => bail!("Unexpected Cursor SDK setup phase"),
+                };
+            }
+        })
+        .await
+        .context("Cursor SDK setup timed out")?
+    }
+    .await;
+    let response = response.with_context(|| format!("Cursor SDK failed while {phase}"))?;
+    if init && response["type"] == "error" {
+        bail!(
+            "Cursor SDK failed while {phase}: {}",
+            response_error_message(&response)
+        );
+    }
+    Ok(response)
 }
 
 #[tracing::instrument(skip_all)]
 async fn read_result(
     process: &mut ExternalProcess,
     events: Option<&mpsc::Sender<Value>>,
+    checkpoint_required: bool,
+    run_id: &mut Option<String>,
 ) -> Result<Value> {
     loop {
         let frame = process
@@ -347,13 +518,34 @@ async fn read_result(
             .await
             .context("Cursor SDK stream reader stopped")??;
         match frame["type"].as_str() {
+            Some("run_started") => {
+                ensure!(
+                    run_id.is_none(),
+                    "Cursor SDK started more than one run for a turn"
+                );
+                let id = frame["runId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("Cursor SDK did not confirm the started run ID")?;
+                *run_id = Some(id.to_owned());
+                continue;
+            }
             Some("assistant_end" | "thinking_end") => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
                     ensure!(
-                        frame["uuid"].as_str().is_some_and(|id| !id.is_empty()),
+                        frame["uuid"]
+                            .as_str()
+                            .is_some_and(|id| run_id.as_deref() == Some(id)),
                         "Cursor SDK did not confirm the completed turn ID"
+                    );
+                    ensure!(
+                        !checkpoint_required
+                            || frame["checkpoint"]
+                                .as_str()
+                                .is_some_and(|id| !id.is_empty()),
+                        "Cursor SDK did not confirm the completed turn checkpoint"
                     );
                     return Ok(frame);
                 }
@@ -383,7 +575,16 @@ fn response_error_message(frame: &Value) -> &'static str {
         Some("sdk_missing") => "The official @cursor/sdk package is not installed for ASM",
         Some("sdk_version") => "The installed @cursor/sdk package is not supported by ASM",
         Some("tool_boundary") => "Cursor SDK could not confirm the ASM tool boundary",
+        Some("checkpoint") => "Cursor SDK checkpoint is missing, invalid, or no longer current",
         Some("usage_limit") => "Cursor SDK usage limit reached",
+        Some("network") => {
+            "Cursor SDK network request failed; check connectivity and any configured proxy"
+        }
+        Some("proxy_config") => "Cursor SDK requires valid HTTP or HTTPS proxy URLs",
+        Some("proxy_node") => "Cursor SDK proxy support requires Node.js 24.14+, 25.4+, or newer",
+        Some("proxy_http2") => {
+            "Cursor SDK requested HTTP/2 in proxy mode; direct fallback is blocked"
+        }
         _ => "Cursor SDK request failed",
     }
 }
@@ -397,7 +598,7 @@ fn turn_outcome(result: Value, interrupted: bool) -> ExternalTurnOutcome {
     }
 }
 
-fn prompt_frame(prompt: &Prompt) -> Result<Value> {
+fn prompt_frame(prompt: &Prompt, tool_access: CursorToolAccess) -> Result<Value> {
     let blocks = match prompt {
         Prompt::Text(text) => vec![json!({"type": "text", "text": text})],
         Prompt::Blocks(blocks) => blocks
@@ -410,7 +611,11 @@ fn prompt_frame(prompt: &Prompt) -> Result<Value> {
             })
             .collect(),
     };
-    let frame = json!({"type": "prompt", "blocks": blocks});
+    let tool_access = match tool_access {
+        CursorToolAccess::Normal => "normal",
+        CursorToolAccess::RecoveryReview => "recoveryReview",
+    };
+    let frame = json!({"type": "prompt", "blocks": blocks, "toolAccess": tool_access});
     let limit = FramePolicy::CursorSdk.input_limit(&frame);
     ensure!(
         serde_json::to_vec(&frame)?.len() < limit,

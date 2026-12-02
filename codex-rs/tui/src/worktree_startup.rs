@@ -208,7 +208,6 @@ pub(super) async fn prepare(
                 &bootstrap,
                 &source.codex_home,
                 embedded_network_policy,
-                source_bundle.config_server_resolution(),
             )
             .await?;
             overrides.cwd = Some(cwd.into_path_buf());
@@ -281,7 +280,6 @@ pub(super) async fn prepare(
         &bootstrap,
         &source.codex_home,
         embedded_network_policy,
-        source_bundle.config_server_resolution(),
     )
     .await?;
     managed

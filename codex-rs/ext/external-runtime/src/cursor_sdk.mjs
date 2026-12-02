@@ -1,13 +1,18 @@
-import { readFile, realpath, mkdir } from "node:fs/promises";
-import { Agent as HttpAgent, request as httpRequest } from "node:http";
-import { register } from "node:module";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import http, { Agent as HttpAgent, request as httpRequest } from "node:http";
+import http2 from "node:http2";
+import https from "node:https";
+import { register, syncBuiltinESMExports } from "node:module";
+import { BlockList, isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL, urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
 
 const minSdkMinor = 5;
 const minSdkPatch = 2;
+const terminalRunStatuses = new Set(["finished", "error", "cancelled", "expired"]);
 const directAgent = new HttpAgent({ keepAlive: true });
 const write = process.stdout.write.bind(process.stdout);
 const emit = (frame) => write(JSON.stringify(frame) + "\n");
@@ -18,9 +23,10 @@ const apiKey = process.env.CURSOR_API_KEY;
 delete process.env.CURSOR_API_KEY;
 const sdkRoot = process.env.ASM_CURSOR_SDK_ROOT ?? join(homedir(), ".local/share/asm/cursor-sdk");
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let agent, active, bridge, baseInstructions, sdkVersion;
+let agent, active, bridge, baseInstructions, sdkVersion, durableSession;
 let selection, effortId, effortChoices, baselineEffort, effectiveEffort;
 let firstPrompt = true;
+let blockedHttp2 = false;
 
 class Rejection extends Error {
   constructor(code) {
@@ -33,6 +39,8 @@ function errorCode(error) {
   if (error instanceof Rejection) return error.code;
   if (error?.name === "AuthenticationError" || error?.code === "unauthenticated") return "authentication";
   if (error?.name === "RateLimitError" || error?.code === "resource_exhausted") return "usage_limit";
+  if (blockedHttp2) return "proxy_http2";
+  if (error?.name === "NetworkError" || error?.name === "TimeoutError") return "network";
   return "sdk_error";
 }
 
@@ -99,6 +107,9 @@ async function toolDefinitions(activeTurn) {
         if (active !== activeTurn || activeTurn.cancelled) {
           throw new Error("No active ASM tool turn.");
         }
+        if (durableSession?.storeFailed) {
+          throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
+        }
         try {
           const result = await request("/call", { name, arguments: args, nativeToolUseId: toolCallId },
             activeTurn.stop.signal);
@@ -158,9 +169,125 @@ function isPathWithinDirectory(root, target) {
   return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
+function isId(value) {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isLocalAgentId(id) {
+  return isId(id) && !id.startsWith("bc-");
+}
+
+async function openDurableSession(sdk, root, resume) {
+  if (typeof root !== "string" || !isAbsolute(root)) throw new Rejection("checkpoint");
+  const cwd = join(root, "sdk-workspace");
+  const storeDirectory = join(root, "sdk-store");
+  try {
+    for (const directory of [root, cwd, storeDirectory]) {
+      if (!resume && directory !== root) await mkdir(directory, { mode: 0o700, recursive: true });
+      const info = await lstat(directory);
+      if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+        throw new Rejection("checkpoint");
+      }
+    }
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+  const backingStore = new sdk.JsonlLocalAgentStore(storeDirectory);
+  const session = { cwd, store: {
+    persistRunEvents: backingStore.persistRunEvents,
+    retainAgent: backingStore.retainAgent?.bind(backingStore),
+  }, storeFailed: false };
+  // SDK runs can finish even after a checkpoint persistence error. Do not publish an older root.
+  for (const [name, methods] of Object.entries({
+    agents: ["get", "create", "update", "delete", "list"],
+    runs: ["get", "create", "update", "delete", "list"],
+    checkpoints: ["get", "create", "update", "delete", "list"],
+    runEvents: ["append", "list", "delete"],
+  })) {
+    const substore = backingStore[name];
+    session.store[name] = Object.fromEntries(methods.map((method) => {
+      if (typeof substore?.[method] !== "function") throw new Rejection("sdk_version");
+      return [method, async (input) => {
+        try {
+          return await substore[method](input);
+        } catch (error) {
+          session.storeFailed = true;
+          throw error;
+        }
+      }];
+    }));
+  }
+  return session;
+}
+
+async function checkpointRoot({ store, cwd }, agentId) {
+  try {
+    const saved = await store.agents.get({ agentId });
+    if (saved?.agentId !== agentId || saved.cwd !== cwd || saved.status !== "idle" ||
+        saved.activeRunId != null) throw new Rejection("checkpoint");
+    return await verifiedRoot(store, agentId, saved.latestCheckpoint);
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+}
+
+// Returns the agent root only while the store still describes the run ASM saw start.
+async function interruptedRunRoot({ store, cwd }, { agentId, runId, startCheckpoint }, { resumed }) {
+  try {
+    const run = await store.runs.get({ agentId, runId });
+    const saved = await store.agents.get({ agentId });
+    const ref = saved?.latestCheckpoint ?? null;
+    const root = ref?.rootBlobId ?? null;
+    const ended = terminalRunStatuses.has(run?.status);
+    const runStateMatches = resumed
+      ? saved?.status === "idle" && saved.activeRunId == null && ended
+      : saved?.activeRunId === runId || (saved?.activeRunId == null && ended);
+    if (run?.runId !== runId || run.agentId !== agentId || saved?.agentId !== agentId ||
+        saved.cwd !== cwd || !runStateMatches ||
+        (run.startCheckpointRef?.rootBlobId ?? null) !== startCheckpoint ||
+        (run.latestCheckpointRef?.rootBlobId ?? null) !== root ||
+        (root === null && startCheckpoint !== null)) throw new Rejection("checkpoint");
+    return ref === null ? null : await verifiedRoot(store, agentId, ref);
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+}
+
+async function verifiedRoot(store, agentId, ref) {
+  if (ref?.schemaVersion !== 1 || !isId(ref.rootBlobId)) throw new Rejection("checkpoint");
+  const blob = await store.checkpoints.get({ agentId, blobId: ref.rootBlobId });
+  // Schema 1 uses the SHA-256 of the checkpoint bytes as its root blob ID.
+  if (!(blob instanceof Uint8Array) || !blob.byteLength ||
+      createHash("sha256").update(blob).digest("hex") !== ref.rootBlobId) throw new Rejection("checkpoint");
+  return ref.rootBlobId;
+}
+
+async function completedCheckpoint(run, result) {
+  const agentId = agent.agentId;
+  if (durableSession.storeFailed || run.agentId !== agentId || run.id !== result.id) {
+    throw new Rejection("checkpoint");
+  }
+  const root = await checkpointRoot(durableSession, agentId);
+  let savedRun;
+  try {
+    savedRun = await durableSession.store.runs.get({ agentId, runId: run.id });
+  } catch {
+    throw new Rejection("checkpoint");
+  }
+  // The SDK initializes a run's latest checkpoint from its start checkpoint.
+  if (savedRun?.status !== "finished" || savedRun.agentId !== agentId || savedRun.runId !== run.id ||
+      savedRun.latestCheckpointRef?.schemaVersion !== 1 || savedRun.latestCheckpointRef.rootBlobId !== root ||
+      savedRun.startCheckpointRef?.rootBlobId === root) throw new Rejection("checkpoint");
+  return root;
+}
+
 async function init(frame) {
+  emit({ type: "setup_phase", phase: "sdk_import" });
   if (!apiKey) throw new Rejection("authentication");
   if (!isAbsolute(sdkRoot)) throw new Rejection("sdk_missing");
+  // The SDK's HTTP/2 transport does not use Node's environment proxy and server settings can force it.
+  const httpsProxy = process.env.https_proxy || process.env.HTTPS_PROXY;
+  if (httpsProxy) configureProxy(httpsProxy);
   const packageDir = join(sdkRoot, "node_modules/@cursor/sdk");
   let sdk;
   try {
@@ -177,6 +304,7 @@ async function init(frame) {
     if (
       typeof sdk?.Cursor?.models?.list !== "function" ||
       typeof sdk?.Agent?.create !== "function" ||
+      typeof sdk?.Agent?.resume !== "function" ||
       typeof sdk?.emptyFs !== "function" ||
       typeof sdk?.JsonlLocalAgentStore !== "function"
     ) {
@@ -186,12 +314,31 @@ async function init(frame) {
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("sdk_missing");
   }
+  if (httpsProxy) {
+    if (typeof sdk.Cursor.configure !== "function") throw new Rejection("sdk_version");
+    // Model discovery makes a privacy-mode RPC before it fetches the catalog.
+    sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
+  }
 
+  emit({ type: "setup_phase", phase: "local_setup" });
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
+  const resume = frame.resume;
+  if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
+      !(resume.kind === "clean" ? isId(resume.checkpoint) : resume.kind === "warm" && isId(resume.runId) &&
+        (resume.startCheckpoint === null || isId(resume.startCheckpoint))))) throw new Rejection("checkpoint");
+  let interruptedRoot;
+  if (frame.storeDirectory != null) {
+    durableSession = await openDurableSession(sdk, frame.storeDirectory, resume);
+    if (resume?.kind === "clean" && (await checkpointRoot(durableSession, resume.agentId)) !== resume.checkpoint) {
+      throw new Rejection("checkpoint");
+    }
+    if (resume?.kind === "warm") interruptedRoot = await interruptedRunRoot(durableSession, resume, { resumed: false });
+  }
   const parsed = /^([^\[\]]+)(?:\[([^\[\]]+)\])?$/.exec(frame.model);
   if (!parsed) throw new Rejection("invalid_model");
+  emit({ type: "setup_phase", phase: "model_list" });
   const models = await sdk.Cursor.models.list({ apiKey });
   const id = parsed[1];
   const catalog = models.find((model) => model.id === id) ??
@@ -216,23 +363,142 @@ async function init(frame) {
   effectiveEffort = baselineEffort;
   setEffort(frame.effort ?? null);
 
-  baseInstructions = frame.systemInstructions;
-  const privateWorkspace = join(frame.bridgeDirectory, "sdk-workspace");
-  await mkdir(privateWorkspace, { mode: 0o700 });
-  agent = await sdk.Agent.create({
+  const cwd = durableSession?.cwd ?? join(frame.bridgeDirectory, "sdk-workspace");
+  if (!durableSession) await mkdir(cwd, { mode: 0o700 });
+  const options = {
     apiKey, model: selection, tools: ["mcp"], mcpServers: {},
     local: {
-      cwd: privateWorkspace, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
-      store: new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
+      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
+      store: durableSession?.store ?? new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
     },
-  });
+  };
+  if (resume) {
+    emit({ type: "setup_phase", phase: "agent_resume" });
+    agent = await sdk.Agent.resume(resume.agentId, options);
+    if (agent.agentId !== resume.agentId) throw new Rejection("checkpoint");
+    // Agent.resume closes an orphaned run only when its owner process is dead. ASM never forces preemption.
+    if (resume.kind === "warm" &&
+        (await interruptedRunRoot(durableSession, resume, { resumed: true })) !== interruptedRoot) {
+      throw new Rejection("checkpoint");
+    }
+    // Base instructions travel in the first prompt, so an interrupted first run without a checkpoint lost them.
+    firstPrompt = resume.kind === "warm" && interruptedRoot === null;
+  } else {
+    emit({ type: "setup_phase", phase: "agent_create" });
+    agent = await sdk.Agent.create(options);
+  }
+  if (firstPrompt) baseInstructions = frame.systemInstructions;
+  if (!isLocalAgentId(agent.agentId) || durableSession?.storeFailed) throw new Rejection("checkpoint");
   if (agent.model?.id !== selection.id) throw new Rejection("invalid_model");
   ready();
 }
 
-async function prompt(frame, turn) {
+function configureProxy(httpsProxy) {
+  if (typeof http.setGlobalProxyFromEnv !== "function") throw new Rejection("proxy_node");
+  const httpProxy = process.env.http_proxy || process.env.HTTP_PROXY || httpsProxy;
+  const bypass = proxyExclusions(process.env.NO_PROXY ?? process.env.no_proxy ?? "");
+  delete process.env.NO_PROXY;
+  delete process.env.no_proxy;
   try {
-    const customTools = await toolDefinitions(turn);
+    const env = { https_proxy: proxyUrl(httpsProxy), http_proxy: proxyUrl(httpProxy) };
+    if (bypass) routeProxyExclusions(env, bypass);
+    else http.setGlobalProxyFromEnv(env);
+  } catch (error) {
+    throw error instanceof Rejection ? error : new Rejection("proxy_config");
+  }
+  const connect = http2.connect;
+  http2.connect = (authority, ...args) => {
+    // The SDK can still select HTTP/2. Only explicit exclusions may use it directly.
+    if (bypass?.(URL.parse(authority)?.hostname)) return connect(authority, ...args);
+    blockedHttp2 = true;
+    throw new Rejection("proxy_http2");
+  };
+  syncBuiltinESMExports();
+}
+
+function proxyUrl(value) {
+  const url = URL.parse(value);
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") throw new Rejection("proxy_config");
+  return url.href;
+}
+
+function routeProxyExclusions(env, bypass) {
+  // Undici publishes its bundled dispatcher under .2, or .1 on older Node versions.
+  // Keep the built-in agents and pools, but make one routing decision for every origin.
+  const modern = Symbol.for("undici.globalDispatcher.2");
+  const previous = globalThis[modern];
+  http.setGlobalProxyFromEnv({ ...env, no_proxy: "*" });
+  const slot = previous === globalThis[modern] ? Symbol.for("undici.globalDispatcher.1") : modern;
+  const direct = globalThis[slot];
+  http.setGlobalProxyFromEnv(env);
+  const proxy = globalThis[slot];
+  if (typeof direct?.dispatch !== "function" || typeof proxy?.dispatch !== "function" || direct === proxy) {
+    throw new Rejection("proxy_node");
+  }
+  const proxiedDispatch = proxy.dispatch.bind(proxy);
+  proxy.dispatch = (options, handler) => bypass(URL.parse(options.origin)?.hostname)
+    ? direct.dispatch(options, handler) : proxiedDispatch(options, handler);
+
+  for (const [client, agent] of [[http, directAgent], [https, new https.Agent({ keepAlive: true })]]) {
+    const request = client.request;
+    client.request = (input, options, callback) => {
+      const url = typeof input === "string" ? new URL(input) : input instanceof URL ? input : undefined;
+      const overrides = url && typeof options !== "function" ? options : undefined;
+      const requestOptions = url ? { ...urlToHttpOptions(url), ...overrides } : input;
+      // Node adds proxy credentials during ClientRequest construction, before Agent.addRequest.
+      if (!requestOptions?.socketPath && bypass(requestOptions?.hostname || requestOptions?.host) &&
+          (requestOptions.agent === undefined || requestOptions.agent === client.globalAgent)) {
+        return request({ ...requestOptions, agent }, url && typeof options !== "function" ? callback : options);
+      }
+      return request(input, options, callback);
+    };
+    client.get = (...args) => {
+      const request = client.request(...args);
+      request.end();
+      return request;
+    };
+  }
+}
+
+function proxyExclusions(value) {
+  const entries = value.split(",").map((entry) => entry.trim()).filter(Boolean);
+  if (!entries.length) return undefined;
+  const allDomains = entries.includes("*");
+  const domains = [];
+  // Keep the address families separate: BlockList otherwise matches IPv4-mapped IPv6.
+  const ipv4 = new BlockList();
+  const ipv6 = new BlockList();
+  for (const entry of entries) {
+    const [address, prefix, extra] = entry.split("/");
+    if (address.includes("%")) continue;
+    const version = isIP(address);
+    if (!version) {
+      if (prefix === undefined && entry !== "*") domains.push(entry.toLowerCase().replace(/^\./, ""));
+      continue;
+    }
+    const family = version === 4 ? "ipv4" : "ipv6";
+    const subnets = version === 4 ? ipv4 : ipv6;
+    const bits = version === 4 ? 32 : 128;
+    if (prefix === undefined) subnets.addAddress(address, family);
+    else if (extra === undefined && /^\d+$/.test(prefix) && Number(prefix) <= bits) {
+      subnets.addSubnet(address, Number(prefix), family);
+    }
+  }
+  return (hostname) => {
+    if (!hostname) return false;
+    const host = hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+    const version = isIP(host);
+    if (version === 4) return ipv4.check(host, "ipv4");
+    if (version === 6) return ipv6.check(host, "ipv6");
+    return allDomains || domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  };
+}
+
+async function prompt(frame, turn) {
+  blockedHttp2 = false;
+  try {
+    if (frame.toolAccess !== "normal" && frame.toolAccess !== "recoveryReview") throw new Rejection("tool_boundary");
+    const customTools = frame.toolAccess === "normal" ? await toolDefinitions(turn) : {};
     if (turn.cancelled) {
       emit({ type: "result", status: "cancelled" });
       return;
@@ -273,13 +539,24 @@ async function prompt(frame, turn) {
         }
       },
     });
+    emit({ type: "run_started", runId: run.id });
     turn.run = run;
     if (turn.cancelled) await run.cancel();
     const result = await run.wait();
     if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     emit({ type: "assistant_end" });
-    emit({ type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      receivedMailBatches: turn.receivedMailBatches, code: result.error && errorCode(result.error) });
+    const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
+      receivedMailBatches: turn.receivedMailBatches,
+      code: result.status === "error" ? errorCode(result.error) : undefined };
+    if (durableSession && result.status === "finished") {
+      try {
+        response.checkpoint = await completedCheckpoint(run, result);
+      } catch (error) {
+        response.status = "error";
+        response.code = errorCode(error);
+      }
+    }
+    emit(response);
   } catch (error) {
     emit({ type: "result", status: "error", code: errorCode(error) });
   } finally {

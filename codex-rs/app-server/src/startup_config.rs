@@ -1,19 +1,19 @@
-//! Early policy discovery and configuration-server sign-in. Never initializes environments, thread storage, or plugins.
-
-mod oauth;
-#[cfg(test)]
-mod oauth_tests;
+//! Early requirements discovery. Never initializes environments, thread storage, or plugins.
 
 use crate::config_manager::ConfigManager;
+use crate::error_code::invalid_params;
+use crate::error_code::method_not_found;
 use crate::request_processors::account_processor::logout_configured_account;
-use crate::request_processors::config_errors::cloud_config_bundle_load_error;
 use crate::request_processors::config_errors::config_load_error;
 use crate::request_processors::config_processor::map_requirements_to_api;
 use codex_app_server_protocol::ClientInfo;
+use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigRequirementsReadResponse;
+use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCErrorError;
+use codex_app_server_protocol::JSONRPCRequest;
+use codex_app_server_protocol::JSONRPCResponse;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoadErrorCode;
 use codex_config::LoaderOverrides;
 use codex_config::NoopThreadConfigLoader;
 use codex_core::config::find_codex_home;
@@ -26,9 +26,13 @@ use codex_login::is_workload_identity_selected;
 use codex_login::read_codex_access_token_from_env;
 use codex_utils_cli::CliConfigOverrides;
 use serde::Serialize;
+use serde_json::json;
 use std::io;
 use std::io::Write;
 use std::sync::Arc;
+use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncWriteExt;
+use tokio::io::BufReader;
 
 #[derive(Debug, clap::Args)]
 pub struct StartupConfigArgs {
@@ -40,7 +44,7 @@ pub struct StartupConfigArgs {
     )]
     pub startup_sign_out: bool,
 
-    /// Serve startup requirements and configuration-server OAuth requests over standard input and output.
+    /// Serve startup requirements over standard input and output.
     #[arg(long, group = "startup_mode", conflicts_with_all = ["listen", "stdio", "remote_control", "managed_daemon"])]
     pub startup_oauth: bool,
 
@@ -77,17 +81,15 @@ pub async fn print_startup_config(
     );
     if startup.startup_oauth {
         let manager = manager.map_err(|error| io::Error::other(error.message))?;
-        return oauth::serve(manager, tokio::io::stdin(), tokio::io::stdout()).await;
+        return serve_startup_requirements(&manager).await;
     }
     let result = match manager {
-        Ok(manager) => {
-            read_startup_config(&manager, startup.startup_sign_out, /*previous*/ None).await
-        }
+        Ok(manager) => read_startup_config(&manager, startup.startup_sign_out).await,
         Err(error) => Err(error),
     };
     let output = match &result {
         Ok(config) => serde_json::to_vec(config)?,
-        Err(error) => serde_json::to_vec(&serde_json::json!({ "error": error }))?,
+        Err(error) => serde_json::to_vec(&json!({ "error": error }))?,
     };
     let mut stdout = io::stdout().lock();
     stdout.write_all(&output)?;
@@ -98,10 +100,45 @@ pub async fn print_startup_config(
         .map_err(|_| io::Error::other("startup configuration unavailable"))
 }
 
+async fn serve_startup_requirements(manager: &ConfigManager) -> io::Result<()> {
+    let mut requests = BufReader::new(tokio::io::stdin()).lines();
+    let mut output = tokio::io::stdout();
+    while let Some(line) = requests.next_line().await? {
+        let request: JSONRPCRequest = serde_json::from_str(&line)?;
+        let id = request.id.clone();
+        let result = if request.method != "configRequirements/read" {
+            Err(method_not_found(
+                "Startup only supports configRequirements/read",
+            ))
+        } else if matches!(
+            ClientRequest::try_from(request),
+            Ok(ClientRequest::ConfigRequirementsRead { .. })
+        ) {
+            let probe = manager.startup_probe();
+            read_startup_config(&probe, /*sign_out*/ false)
+                .await
+                .map(|config| {
+                    let mut response = json!(config.config_requirements);
+                    response["appServerVersion"] = json!(config.app_server_version);
+                    response
+                })
+        } else {
+            Err(invalid_params("Invalid startup requirements parameters"))
+        };
+        let mut bytes = match result {
+            Ok(result) => serde_json::to_vec(&JSONRPCResponse { id, result })?,
+            Err(error) => serde_json::to_vec(&JSONRPCError { id, error })?,
+        };
+        bytes.push(b'\n');
+        output.write_all(&bytes).await?;
+        output.flush().await?;
+    }
+    Ok(())
+}
+
 async fn read_startup_config(
     manager: &ConfigManager,
     sign_out: bool,
-    previous: Option<&codex_config::ConfigServerResolution>,
 ) -> Result<StartupConfig, JSONRPCErrorError> {
     if sign_out && (is_workload_identity_selected() || read_codex_access_token_from_env().is_some())
     {
@@ -110,26 +147,25 @@ async fn read_startup_config(
         ));
     }
     let cwd = std::env::current_dir().ok();
+    let bootstrap = if sign_out {
+        // Defaults may point to a different credential store.
+        manager.load_latest_config(cwd.clone()).await
+    } else {
+        manager
+            .load_startup_config(cwd.clone())
+            .await
+            .map(|startup| startup.config)
+    }
+    .map_err(startup_error)?;
     let loaded = manager
-        .load_managed_startup_config(cwd.clone(), previous)
+        .load_managed_startup_config(bootstrap, cwd.clone())
         .await
         .map_err(startup_error)?;
     let config = match loaded.config {
         Ok(config) => config,
         // Recovery retains local credential settings when cloud policy is unavailable.
         Err(_) if sign_out => loaded.bootstrap.clone(),
-        Err(error) => {
-            let loader = manager.current_managed_config_loader();
-            let server = loader
-                .config_server_resolution()
-                .map(|resolution| &resolution.resolved)
-                .or_else(|| loader.config_server());
-            return Err(if server.is_some_and(|server| server.oauth.is_some()) {
-                config_server_error(error)
-            } else {
-                startup_error(error)
-            });
-        }
+        Err(error) => return Err(startup_error(error)),
     };
     let config = if sign_out {
         // Preserve local credential authority while using the effective HTTP route.
@@ -145,9 +181,7 @@ async fn read_startup_config(
         set_default_client_residency_requirement(config.enforce_residency.value());
         let config = logout_configured_account(manager, &auth, &config).await?;
         manager.clear_chatgpt_config_loader();
-        manager
-            .update_managed_config_loader(Arc::clone(&auth), &config)
-            .await;
+        manager.update_managed_config_loader(auth, &config);
         manager
             .load_latest_config(cwd)
             .await
@@ -155,10 +189,6 @@ async fn read_startup_config(
     } else {
         config
     };
-    config
-        .config_layer_stack
-        .ensure_config_server_applied()
-        .map_err(startup_error)?;
     // Validate and emit the fetched snapshot, or the fresh signed-out snapshot.
     config
         .validate_windows_mxc_requirement()
@@ -219,39 +249,11 @@ fn startup_manager(
     ))
 }
 
-fn config_server_error(error: io::Error) -> JSONRPCErrorError {
-    let Some(auth) = cloud_config_bundle_load_error(&error)
-        .filter(|err| err.code() == CloudConfigBundleLoadErrorCode::Auth)
-    else {
-        return startup_error(error);
-    };
-    if !auth.requires_login() {
-        return config_server_login_failed(auth.to_string());
-    }
-
-    let mut error = crate::error_code::invalid_request("Configuration server sign-in required");
-    error.data = Some(serde_json::json!({
-        "reason": "configServer",
-        "errorCode": "Auth",
-        "action": "configServerLogin",
-    }));
-    error
-}
-
-fn config_server_login_failed(message: impl Into<String>) -> JSONRPCErrorError {
-    let mut error = crate::error_code::invalid_request(message);
-    error.data = Some(serde_json::json!({
-        "reason": "configServer",
-        "errorCode": "LoginFailed",
-    }));
-    error
-}
-
 fn startup_error(error: io::Error) -> JSONRPCErrorError {
     let mut response = config_load_error(&error);
     if response.data.is_none() {
         let warning = crate::config_warning_from_error("Invalid configuration", &error);
-        response.data = Some(serde_json::json!({
+        response.data = Some(json!({
             "reason": "configLoad",
             "filePath": warning.path,
             "line": warning.range.as_ref().map(|range| range.start.line),

@@ -6,7 +6,6 @@ use chrono::Utc;
 use clap::Args;
 use clap::ValueEnum;
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
-use codex_cloud_config::anonymous_config_server_bundle_loader;
 use codex_cloud_config::managed_config_bundle_loader_for_auth;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::Config;
@@ -133,30 +132,16 @@ async fn git_token_for_origin(
     if !unexpired() || !token.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
         return Ok(None);
     }
-    let requirements = config.config_layer_stack.requirements_toml();
     let login_changes = manager.auth_change_receiver();
     let network = EmbeddedNetworkPolicy::load(&Default::default()).await;
     let bootstrap = network.bind_bootstrap_auth(config.auth_config());
-    let bundle = if let Some(server) = &requirements.config_server {
-        anonymous_config_server_bundle_loader(
-            server,
-            bootstrap.codex_home,
-            &bootstrap.auth_route_config,
-        )
-        .await?
-    } else {
-        managed_config_bundle_loader_for_auth(bootstrap, &auth, requirements)
-            .await
-            .map_err(config_unavailable)?
-    };
+    let bundle = managed_config_bundle_loader_for_auth(bootstrap, &auth)
+        .await
+        .map_err(config_unavailable)?;
     let effective = builder
         .cloud_config_bundle(bundle)
         .build()
         .await
-        .map_err(config_unavailable)?;
-    effective
-        .config_layer_stack
-        .ensure_config_server_applied()
         .map_err(config_unavailable)?;
     ensure!(
         matches_origin_and_store(&effective) && effective.auth_config().allows_auth(&auth),

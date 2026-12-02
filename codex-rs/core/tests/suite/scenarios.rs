@@ -27,7 +27,6 @@ mod multi_environment_mcp;
 use super::executor_discovery_v2::DiscoveryFailure;
 use super::image_rollout::RecordingFileAttachmentStore;
 use codex_attachment_store::AttachmentStoreErrorKind;
-use codex_attachment_store::UploadContent;
 use codex_core::RequestCountry;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -71,6 +70,7 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
@@ -153,6 +153,8 @@ mod catalog_apps_instructions;
 #[path = "scenarios_managed_human_approval_tests.rs"]
 mod managed_human_approval;
 
+#[path = "scenarios_code_mode_all_tools_tests.rs"]
+mod code_mode_all_tools;
 #[path = "scenarios_context_management_tools.rs"]
 mod context_management_tools;
 
@@ -1849,7 +1851,7 @@ async fn async_compaction_reuses_pending_work(
     outcome: PendingCompactionOutcome,
     trigger: CompactionTrigger,
 ) -> Result<()> {
-    use super::rollout_budget::HostAccounting;
+    use super::host_accounting::HostAccounting;
 
     const BACKGROUND_TOKENS: i64 = 3_001;
 

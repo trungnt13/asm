@@ -191,7 +191,6 @@ async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening
         .into_bundle();
     let mut cloud = CloudConfigBundleSnapshot {
         bundle: Ok(Some(bundle)),
-        config_server: None,
         binding: None,
     };
     CloudConfigBundlePolicy::default().publish_snapshot(&mut cloud);

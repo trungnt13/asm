@@ -753,6 +753,8 @@ pub struct MultiAgentToolMessages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_agent: Option<ToolMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_agent: Option<ToolMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_agents: Option<ToolMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_channel: Option<ToolMessage>,
@@ -783,6 +785,7 @@ impl MultiAgentToolMessages {
             "followup_task" => &self.followup_task,
             "wait_agent" => &self.wait_agent,
             "interrupt_agent" => &self.interrupt_agent,
+            "stop_agent" => &self.stop_agent,
             "list_agents" => &self.list_agents,
             "create_channel" => &self.create_channel,
             "get_channels" => &self.get_channels,
@@ -919,11 +922,13 @@ pub struct PermissionMessages {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_command_prefix_saved: Option<CodexCachedStr>,
     /// Single writable-root sentence with exactly one `{{ roots }}` placeholder.
-    /// Missing, null, empty, invalid, or oversized templates use the bundled sentence.
+    /// An empty string suppresses the sentence. Missing, null, invalid, or oversized
+    /// templates use the bundled sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_root: Option<CodexCachedStr>,
     /// Multiple writable-roots sentence with exactly one `{{ roots }}` placeholder.
-    /// Missing, null, empty, invalid, or oversized templates use the bundled sentence.
+    /// An empty string suppresses the sentence. Missing, null, invalid, or oversized
+    /// templates use the bundled sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_roots: Option<CodexCachedStr>,
     /// Optional presentation before the harness-owned omission and no-bypass warning.

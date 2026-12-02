@@ -859,40 +859,19 @@ HTTP, WebSocket, and code-mode gRPC requests use the shared destination checks.
 User-directed Git, SSH, shell, and other subprocess traffic retain their existing
 execution and sandbox policies.
 
-### Configuration server sign-in during startup
+### Startup requirements reads
 
-`codex app-server --print-startup-config` reads requirements without starting
-the app server. If a required configuration server uses OAuth and needs a new
-grant, the command exits with an error whose `data` contains
-`"reason": "configServer"` and `"action": "configServerLogin"`.
+`codex app-server --print-startup-config` validates configuration without
+starting the app server. It prints a JSON object with `appServerVersion` and
+`configRequirements`.
 
-To share OAuth discovery across startup and sign-in, start
-`codex app-server --startup-oauth` and send
-`{"id":0,"method":"configRequirements/read"}`. The result is the usual
-requirements response with an additional `appServerVersion` field. The helper
-performs the same validation and reports the same errors as
-`--print-startup-config`.
-
-This dedicated stdio connection accepts one JSON request per line without an
-initialize handshake. Each reply echoes the string or integer request ID.
-If the read reports `configServerLogin`, keep the connection open.
-
-1. After the user chooses Sign in, send
-   `{"id":1,"method":"account/gatewayOAuth/login","params":{"target":{"kind":"configServer"}}}`.
-   The helper resolves the target from local managed requirements.
-2. On this pipe, `account/gatewayOAuth/changed` sends the browser handoff with
-   `{"target":{"kind":"configServer"},"status":"started","authUrl":"..."}`.
-   Open that URL on the user's desktop. Rust handles the callback, token exchange,
-   and credential storage.
-3. The original login request stays pending and returns `{"prompt":null}` on
-   success, or an error on failure. To cancel, send
-   `{"id":2,"method":"account/gatewayOAuth/cancel"}`. Closing stdin also ends the
-   pending attempt.
-4. On success, send `configRequirements/read` again on the same pipe. The
-   helper reloads policy with the saved credentials and reuses OAuth discovery
-   if the server and proxy settings still match. Close the pipe and continue
-   only after validating the requirements. Older clients can still use the
-   one-shot command before and after sign-in.
+The legacy `codex app-server --startup-oauth` flag opens a read-only stdio
+connection. Send `{"id":0,"method":"configRequirements/read"}` without an
+initialize handshake. The result contains the usual requirements response
+fields alongside `appServerVersion`. The pipe accepts one JSON request per
+line and echoes the string or integer request ID. Other methods return
+method not found. OAuth for user-configured model providers still uses the
+normal app-server connection, not this startup pipe.
 
 # Item history anchors
 

@@ -16,9 +16,10 @@ use std::sync::Arc;
 pub enum AgentRuntimeOwnership {
     #[default]
     Controller,
-    /// Requires an [`AgentTurnAdmission`] provider. Core skips controller rollout-budget
-    /// accounting and budget reminders. Install an [`AgentUsageAccounting`] provider
-    /// to receive usage reports and an [`AgentSessionReader`] to render the V2 subagent roster.
+    /// Requires an [`AgentTurnAdmission`] provider.
+    /// Core skips controller usage accounting and budget reminders.
+    /// Install [`AgentUsageAccounting`] to receive usage reports.
+    /// Install [`AgentSessionReader`] to render the V2 subagent roster.
     /// An optional [`AgentServiceTier`] shares the root's committed tier with its children;
     /// [`AgentGuardianContext`] supplies trusted root evidence for detached Guardian reviews.
     Host,
