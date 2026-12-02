@@ -145,3 +145,35 @@ and update both hashes and provenance. Keep failed runs separate.
 Use the profile manifest for measured concurrency and provenance. Training does not
 cover every production path. Keep runner disk and swap checks, and require a
 successful full build before claiming runner feasibility.
+
+## Benchmark a PGO change
+
+Use the packaged CLI and its matching sibling Code Mode host on Linux with Python 3.11+. First
+supply the same release binary twice to measure run-to-run noise. Then compare
+the current and proposed profiles using the same source, target, toolchain,
+V8 archive and build flags. Leave the machine idle. Do not time an instrumented
+training binary or compare portable Thin-LTO against v3 fat-LTO to infer a PGO
+effect.
+
+From the checkout root, with absolute paths in `baseline` and `candidate`:
+
+```bash
+python3 scripts/pgo/bench.py --baseline "$baseline" --candidate "$baseline" > noise.json
+python3 scripts/pgo/bench.py --baseline "$baseline" --candidate "$candidate" > comparison.json
+```
+
+The cells workload sends two fixed calls through a loopback Responses fixture
+and the real Code Mode host. It checks a single shell read, then four reads in
+one cell and a value carried across cells. It measures CLI launch to first
+result, first dispatch to result, and warm batch dispatch to result. Timings
+include local routing, shell execution and transport, not model inference or
+pure V8 CPU time. The resume workload checks all messages of 32 populated
+turns in a fresh app-server and records both launch and RPC latency. Fresh
+processes and homes do not imply a cold OS file cache.
+
+Each pair alternates which package runs first. The JSON includes executable
+hashes, sample order, individual milliseconds, and paired differences (negative
+favors the candidate). Use an even number of pairs for comparison; one pair
+is a smoke check, not performance evidence. Compare differences with the noise
+run, not just their sign. The benchmark uses disposable homes and local
+fixtures; it does not train a profile or establish live-provider behavior.
