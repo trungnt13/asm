@@ -10,8 +10,6 @@ use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
 use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
-use codex_chatgpt::apply_command::ApplyCommand;
-use codex_chatgpt::apply_command::run_apply_command;
 use codex_cli::cloud_config;
 use codex_cli::read_access_token_from_stdin;
 use codex_cli::read_api_key_from_stdin;
@@ -209,10 +207,6 @@ enum Subcommand {
     /// Execpolicy tooling.
     #[clap(hide = true)]
     Execpolicy(ExecpolicyCommand),
-
-    /// Apply the latest diff produced by the ASM agent as a `git apply` to your local working tree.
-    #[clap(visible_alias = "a")]
-    Apply(ApplyCommand),
 
     /// Resume a previous interactive session (picker by default; use --last to continue the most recent).
     Resume(ResumeCommand),
@@ -1079,18 +1073,47 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
+// ProxyCommand needs to send EOF to OpenSSH while it can still read stdin.
+// Dropping tokio::io::stdout() leaves the process-wide pipe open. Give the
+// relay sole ownership of that pipe and send any later stdout to the null device.
+fn ssh_stdout() -> anyhow::Result<tokio::fs::File> {
+    let null = std::fs::File::create(if cfg!(windows) { "NUL" } else { "/dev/null" })?;
+    let stdout = filedescriptor::FileDescriptor::redirect_stdio(
+        &null,
+        filedescriptor::StdioDescriptor::Stdout,
+    )?;
+    Ok(tokio::fs::File::from_std(stdout.as_file()?))
+}
+
 async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
+    let mut cli = config_override_args::try_parse_from(std::env::args_os())
+        .unwrap_or_else(|error| error.exit());
+    if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
+        && !matches!(
+            cli.subcommand,
+            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
+        )
+    {
+        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
+    }
+    if let Some(Subcommand::Fork(command)) = &cli.subcommand
+        && (command.config_overrides.0.cloud.enabled
+            || command.config_overrides.0.cloud.environment.is_some())
+    {
+        anyhow::bail!("Cloud does not support fork");
+    }
+    reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
+    config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
-        feature_toggles,
+        feature_toggles: _,
         remote,
         mut interactive,
         subcommand,
-    } = config_override_args::try_parse_from(std::env::args_os())
-        .unwrap_or_else(|error| error.exit());
+    } = cli;
     #[cfg(target_os = "linux")]
     {
         let label = match &subcommand {
@@ -1110,24 +1133,6 @@ async fn dispatch_cli(
     interactive.daemon_cli_executable = daemon_cli_executable
         .clone()
         .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok());
-    if (interactive.cloud.enabled || interactive.cloud.environment.is_some())
-        && !matches!(
-            subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
-        )
-    {
-        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
-    }
-    if let Some(Subcommand::Fork(command)) = &subcommand
-        && (command.config_overrides.0.cloud.enabled
-            || command.config_overrides.0.cloud.environment.is_some())
-    {
-        anyhow::bail!("Cloud does not support fork");
-    }
-    reject_unsupported_worktree_for_subcommand(interactive.shared.worktree, &subcommand)?;
-    // Fold --enable/--disable into config overrides so they flow to all subcommands.
-    let toggle_overrides = feature_toggles.to_overrides()?;
-    root_config_overrides.raw_overrides.extend(toggle_overrides);
     let agents_options = match &subcommand {
         Some(Subcommand::Agents(options)) => Some(options),
         _ => None,
@@ -1160,11 +1165,6 @@ async fn dispatch_cli(
         interactive.no_daemon |= options.no_daemon;
     }
     let root_strict_config = interactive.strict_config;
-    if !matches!(subcommand, Some(Subcommand::Resume(_))) {
-        interactive
-            .shared
-            .take_auto_review_config_overrides(&mut root_config_overrides);
-    }
     reject_root_strict_config_for_subcommand(root_strict_config, &subcommand)?;
     if let Some(subcommand) = subcommand.as_ref() {
         profile_v2_for_subcommand(&interactive, subcommand)?;
@@ -1226,7 +1226,7 @@ async fn dispatch_cli(
             )));
         }
         Some(Subcommand::TcpTunnel(args)) if args.token_file.is_some() => {
-            codex_tcp_tunnel::run_ssh_proxy_from_file(args, tokio::io::stdout()).await?;
+            codex_tcp_tunnel::run_ssh_proxy_from_file(args, ssh_stdout()?).await?;
         }
         Some(Subcommand::TcpTunnel(args)) => {
             let config =
@@ -1254,7 +1254,7 @@ async fn dispatch_cli(
                 .run(codex_tcp_tunnel::run_ssh_proxy(
                     args,
                     access_token,
-                    tokio::io::stdout(),
+                    ssh_stdout()?,
                 ))
                 .await??;
         }
@@ -1984,18 +1984,6 @@ async fn dispatch_cli(
                 run_execpolicycheck(cmd)?
             }
         },
-        Some(Subcommand::Apply(mut apply_cli)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "apply",
-            )?;
-            prepend_config_flags(
-                &mut apply_cli.config_overrides,
-                root_config_overrides.clone(),
-            );
-            run_apply_command(apply_cli, /*cwd*/ None).await?;
-        }
         Some(Subcommand::ExecServer(mut cmd)) => {
             reject_remote_mode_for_subcommand(
                 root_remote.as_deref(),
@@ -2522,7 +2510,6 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Sandbox(_)) => Some("sandbox"),
         Some(Subcommand::Debug(_)) => Some("debug"),
         Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),
-        Some(Subcommand::Apply(_)) => Some("apply"),
         Some(Subcommand::Features(_)) => Some("features"),
         Some(Subcommand::TcpTunnel(_)) => Some("tcp-tunnel"),
     }

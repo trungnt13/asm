@@ -669,6 +669,7 @@ async fn regular_turn_emits_turn_started_with_trace_id_without_waiting_for_start
             handle,
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
+            /*producer_span_link*/ None,
         ),
     )
     .await;
@@ -795,6 +796,57 @@ async fn request_mcp_server_elicitation_waits_for_user_response(
 }
 
 #[tokio::test]
+async fn timed_out_startup_prewarm_keeps_its_span_link() -> anyhow::Result<()> {
+    use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
+    use crate::session::startup_prewarm::SessionStartupPrewarmResolution;
+    use anyhow::Context as _;
+    use opentelemetry::trace::TracerProvider as _;
+    use opentelemetry_sdk::trace::InMemorySpanExporter;
+    use opentelemetry_sdk::trace::SdkTracerProvider;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (session, _) = make_session_and_context().await;
+    let exported = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exported.clone())
+        .build();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("prewarm-timeout")));
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let prewarm = info_span!(parent: None, "startup_prewarm");
+    let prewarm_context = prewarm.context().span().span_context().clone();
+    let link = codex_otel::SpanLink::capture(&prewarm);
+    session
+        .set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
+            tokio::spawn(std::future::pending().instrument(prewarm)),
+            Instant::now(),
+            Duration::ZERO,
+            link,
+        ))
+        .await;
+    let resolution = session
+        .consume_startup_prewarm_for_regular_turn(&CancellationToken::new())
+        .await;
+    assert!(matches!(
+        resolution,
+        SessionStartupPrewarmResolution::Unavailable {
+            status: "timed_out",
+            ..
+        }
+    ));
+    let spans = exported.get_finished_spans()?;
+    let resolve = spans
+        .iter()
+        .find(|span| span.name == "startup_prewarm.resolve")
+        .context("resolve span")?;
+    let [link] = resolve.links.links.as_slice() else {
+        anyhow::bail!("expected one link from the timed-out wait");
+    };
+    assert_eq!(link.span_context, prewarm_context);
+    Ok(())
+}
+
+#[tokio::test]
 async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted() {
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
     let (_tx, startup_prewarm_rx) = tokio::sync::oneshot::channel::<()>();
@@ -808,6 +860,7 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
             handle,
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
+            /*producer_span_link*/ None,
         ),
     )
     .await;
@@ -4123,10 +4176,17 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
         metadata: Some(CodexHarnessMetadata::default()),
     };
 
+    let review = serde_json::from_value(json!({
+        "response_id": "parent-review",
+        "guardian": {"model": "reviewer", "parent_turn_id": "parent-turn"},
+        "token_usage": TokenUsage::default(),
+    }))
+    .expect("Guardian response");
     session
-        .record_initial_history(InitialHistory::Forked(vec![RolloutItem::ResponseItem(
-            response_item,
-        )]))
+        .record_initial_history(InitialHistory::Forked(vec![
+            RolloutItem::ResponseItem(response_item),
+            RolloutItem::EventMsg(EventMsg::RawResponseCompleted(review)),
+        ]))
         .await;
 
     let live_history = session.clone_history().await;
@@ -4157,6 +4217,13 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
     else {
         panic!("expected resumed rollout history");
     };
+    assert!(!resumed.history.iter().any(|item| matches!(
+        item,
+        RolloutItem::EventMsg {
+            event: EventMsg::RawResponseCompleted(_),
+            ..
+        }
+    )));
     let persisted_item = resumed.history.iter().find_map(|item| match item {
         RolloutItem::ResponseItem(response_item) => Some(response_item),
         RolloutItem::DynamicToolsUpdated { .. }
@@ -4772,6 +4839,7 @@ async fn open_thread_persistence(session: &mut Session) -> PathBuf {
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
+            last_inherited_turn_id: None,
             inherited_history_visibility: Default::default(),
             initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
@@ -4796,7 +4864,7 @@ async fn open_thread_persistence(session: &mut Session) -> PathBuf {
         .expect("thread should have rollout path")
 }
 
-pub(super) async fn attach_thread_persistence(session: &mut Session) -> PathBuf {
+pub(crate) async fn attach_thread_persistence(session: &mut Session) -> PathBuf {
     let rollout_path = open_thread_persistence(session).await;
     session
         .ensure_rollout_materialized(PersistContext::Standard)
@@ -4806,6 +4874,17 @@ pub(super) async fn attach_thread_persistence(session: &mut Session) -> PathBuf 
         .await
         .expect("attached rollout should flush");
     rollout_path
+}
+
+pub(crate) async fn read_review_history(
+    session: &Session,
+    path: &std::path::Path,
+) -> InitialHistory {
+    session.drain_code_mode_messages().await;
+    session.flush_rollout().await.expect("flush review writes");
+    RolloutRecorder::get_rollout_history(path)
+        .await
+        .expect("read review history")
 }
 
 fn text_block(s: &str) -> serde_json::Value {
@@ -8640,6 +8719,7 @@ async fn shutdown_complete_does_not_append_to_thread_store_after_shutdown() {
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
+            last_inherited_turn_id: None,
             inherited_history_visibility: Default::default(),
             initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
@@ -8781,6 +8861,7 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Re
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
+            last_inherited_turn_id: None,
             inherited_history_visibility: Default::default(),
             initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
@@ -9765,6 +9846,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         server_name: "browser-use".to_string(),
         server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(7),
+        traceparent: None,
         elicitation: codex_rmcp_client::Elicitation::Mcp(
             rmcp::model::ElicitRequestParams::FormElicitationParams {
                 meta: Some(rmcp::model::RequestMetaObject::from(
@@ -11771,6 +11853,7 @@ async fn attach_in_memory_thread_store(
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
+            last_inherited_turn_id: None,
             inherited_history_visibility: Default::default(),
             initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
@@ -12484,7 +12567,7 @@ async fn abort_gracefully_emits_marker_before_turn_aborted() {
     assert!(rx.try_recv().is_err());
 }
 
-async fn submit_steer_only(
+pub(super) async fn submit_steer_only(
     sess: &Arc<Session>,
     input: Vec<ResolvedUserInput>,
     expected_turn_id: &str,

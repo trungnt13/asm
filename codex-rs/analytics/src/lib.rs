@@ -28,6 +28,11 @@ mod guardian_v2;
     not(any(feature = "analytics-export", debug_assertions)),
     allow(dead_code)
 )]
+mod mcp_runtime_refresh;
+#[cfg_attr(
+    not(any(feature = "analytics-export", debug_assertions)),
+    allow(dead_code)
+)]
 mod product_attribution;
 #[cfg(any(feature = "analytics-export", debug_assertions))]
 mod reducer;
@@ -109,6 +114,7 @@ pub use facts::TurnTokenUsageFact;
 pub use facts::build_track_events_context;
 pub use guardian_v2::GuardianV2Event;
 pub use guardian_v2::GuardianV2EventKind;
+pub use mcp_runtime_refresh::McpRuntimeRefreshEvent;
 pub use product_attribution::ThreadProductUpdate;
 pub use thread_hint::ThreadHintStatus;
 pub use thread_hint::ThreadHintStatusEvent;

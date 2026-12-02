@@ -1,4 +1,5 @@
 use crate::config::OtelExporter;
+use crate::config::StatsigMetricsSettings;
 #[cfg(feature = "otlp")]
 use crate::headers_helper::HeadersHelper;
 use crate::metrics::Result;
@@ -24,7 +25,7 @@ const CONVERSATION_TURN_COUNT_METRIC: &str = "codex.conversation.turn.count";
 
 // Metrics intentionally not sent through Codex's built-in Statsig route.
 // Keep this as an exact-name list so custom OTLP exporters still receive them.
-const STATSIG_DISABLED_METRICS: &[&str] = &[
+pub(super) const STATSIG_DISABLED_METRICS: &[&str] = &[
     API_CALL_COUNT_METRIC,
     API_CALL_DURATION_METRIC,
     CONVERSATION_TURN_COUNT_METRIC,
@@ -56,7 +57,7 @@ pub struct MetricsConfig {
     pub(crate) exporter: MetricsExporter,
     pub(crate) export_interval: Option<Duration>,
     pub(crate) runtime_reader: bool,
-    pub(crate) statsig_disabled_metrics: &'static [&'static str],
+    pub(super) statsig_settings: Option<StatsigMetricsSettings>,
     pub(crate) default_tags: BTreeMap<String, String>,
 }
 
@@ -75,24 +76,24 @@ impl MetricsConfig {
         service_version: impl Into<String>,
         exporter: OtelExporter,
     ) -> Self {
-        let statsig_disabled_metrics = if matches!(exporter, OtelExporter::Statsig) {
-            STATSIG_DISABLED_METRICS
-        } else {
-            &[]
-        };
+        let environment = environment.into();
+        let statsig_settings =
+            matches!(exporter, OtelExporter::Statsig).then(|| StatsigMetricsSettings {
+                environment: environment.clone(),
+            });
         Self {
             #[cfg(feature = "otlp")]
             headers_helper: None,
             http_client_factory: codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
             ),
-            environment: environment.into(),
+            environment,
             service_name: service_name.into(),
             service_version: service_version.into(),
             exporter: MetricsExporter::Otlp(exporter),
             export_interval: None,
             runtime_reader: false,
-            statsig_disabled_metrics,
+            statsig_settings,
             default_tags: BTreeMap::new(),
         }
     }
@@ -116,7 +117,7 @@ impl MetricsConfig {
             exporter: MetricsExporter::InMemory(exporter),
             export_interval: None,
             runtime_reader: false,
-            statsig_disabled_metrics: &[],
+            statsig_settings: None,
             default_tags: BTreeMap::new(),
         }
     }

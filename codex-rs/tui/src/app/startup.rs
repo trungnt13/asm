@@ -274,7 +274,6 @@ impl App {
     }
 
     /// Wait until visible and queued startup decisions cannot consume a delayed OSC response.
-    #[cfg(any(windows, test))]
     pub(super) fn ready_for_terminal_color_probe(&self, has_pending_app_events: bool) -> bool {
         !has_pending_app_events
             && !self.chat_widget.has_active_view()
@@ -371,6 +370,7 @@ impl App {
             startup_try!(target.ensure_backend(app_server.backend_id()));
         }
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
+        let saved_openings = super::sidebar_loading::Openings::default();
         let app_event_tx = AppEventSender::new(app_event_tx);
         if let Some(message) = project_config_warning(&config) {
             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
@@ -621,6 +621,7 @@ impl App {
                 .cloud_config_bundle(cloud_config_bundle.clone()),
         ));
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
+        let initial_generation = uuid::Uuid::new_v4();
         if matches!(
             &app_server_target,
             AppServerTarget::LocalDaemon { .. } | AppServerTarget::Embedded
@@ -631,7 +632,9 @@ impl App {
             .start_dynamic_tool_mcp(
                 config.clone(),
                 local_settings.workspace_enabled(&config),
-                app_event_tx.clone(),
+                saved_openings
+                    .tx
+                    .for_connection(app_server.backend_id(), initial_generation),
                 dynamic_tool_status_updates.clone(),
             )
             .await
@@ -1134,6 +1137,10 @@ See the Codex keymap documentation for supported actions and examples."
             session_telemetry: session_telemetry.clone(),
             terminal_size_tags: tui.terminal_size_tags.clone(),
             app_event_tx,
+            backend_event_generations: HashMap::from([(
+                app_server.backend_id(),
+                initial_generation,
+            )]),
             chat_widget,
             workspace_command_runner: Some(workspace_command_runner),
             backend_preference_context,
@@ -1223,7 +1230,7 @@ See the Codex keymap documentation for supported actions and examples."
             ),
             agents_overview,
             side_threads: HashMap::new(),
-            saved_openings: Default::default(),
+            saved_openings,
             sidebars: HashMap::new(),
             model_preview_load: None,
             side_companions: HashMap::new(),
@@ -1409,9 +1416,7 @@ See the Codex keymap documentation for supported actions and examples."
             );
         }
 
-        #[cfg(windows)]
         let mut terminal_color_probe_pending = true;
-        #[cfg(windows)]
         if app.ready_for_terminal_color_probe(!app_event_rx.is_empty()) {
             tui.probe_default_colors_after_protected_startup();
             terminal_color_probe_pending = false;
@@ -1745,6 +1750,7 @@ See the Codex keymap documentation for supported actions and examples."
                         AppRunControl::Continue
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
+                        let Some(event) = app.accept_backend_completion(event) else { continue };
                         if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)
@@ -1769,13 +1775,13 @@ See the Codex keymap documentation for supported actions and examples."
                                     app.chat_widget.show_selection_view(super::cloud_environments::loading_view());
                                     cloud_environment_picker = Some(Box::pin(async move {
                                         let environments = handle.list_saved_environments().await.map_err(|error| error.to_string());
-                                        super::cloud_environments::cloud_environment_picker(environments, source)
+                                        super::cloud_environments::cloud_environment_picker(environments, displayed_owner.thread(source))
                                     }));
                                 }
                                 continue;
                             }
                             AppEvent::StartCloudConversation { source, saved_environment }
-                                if cloud_draft == Some(*source) =>
+                                if cloud_draft.map(|id| displayed_owner.thread(id)) == Some(*source) =>
                             {
                                 Some((displayed_owner, NewBackendSession::ChangeCloudEnvironment(saved_environment.clone())))
                             }
@@ -1820,13 +1826,21 @@ See the Codex keymap documentation for supported actions and examples."
                                 parked_side_completions.entry(*backend_id).or_default().push(event);
                                 continue;
                             }
-                            AppEvent::SavedSideChatsLoaded { backend_id, .. }
+                            AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
+                            | AppEvent::TaskToolsAvailable { backend_id, .. }
+                            | AppEvent::UserVerificationFinished { backend_id, .. }
+                            | AppEvent::ThreadTitleStarted { backend_id, .. }
+                            | AppEvent::GeneratedThreadTitle { backend_id, .. }
+                            | AppEvent::RecapStarted { backend_id, .. }
+                            | AppEvent::RecapGenerated { backend_id, .. }
+                            | AppEvent::SavedSideChatsLoaded { backend_id, .. }
                             | AppEvent::SidebarDocumentResolved { backend_id, .. }
                             | AppEvent::SidebarDocumentLoaded { backend_id, .. }
                             | AppEvent::SidebarFilesLoaded { backend_id, .. }
                             | AppEvent::SideChatArchived { backend_id, .. }
                             | AppEvent::StartupThreadStarted { backend_id, .. } => {
-                                backends.slot(*backend_id).unwrap_or(displayed_session)
+                                let Some(slot) = backends.slot(*backend_id) else { continue };
+                                slot
                             }
                             _ => displayed_session,
                         };
@@ -1911,6 +1925,7 @@ See the Codex keymap documentation for supported actions and examples."
                             Some(event) if owner != displayed_owner || !app.reconnect.offline => {
                                 if matches!(&event.event, codex_app_server_client::AppServerEvent::Disconnected { .. }) {
                                     app.backend_registry.disconnect(owner);
+                                    app.cancel_dynamic_tools_for_backend(owner);
                                     app.cancel_agents_overview_refresh(owner);
                                 }
                                 if let Some(slot) = backends.slot(owner) {
@@ -1921,6 +1936,7 @@ See the Codex keymap documentation for supported actions and examples."
                             Some(_) => {}
                             None => {
                                 app.backend_registry.disconnect(owner);
+                                app.cancel_dynamic_tools_for_backend(owner);
                                 app.cancel_agents_overview_refresh(owner);
                                 app.reset_agents_overview_discovery(owner);
                                 if owner == displayed_owner {
@@ -2099,7 +2115,6 @@ See the Codex keymap documentation for supported actions and examples."
                                 &mut pending_startup_submission,
                             );
                         }
-                        #[cfg(windows)]
                         if terminal_color_probe_pending
                             && app.ready_for_terminal_color_probe(!app_event_rx.is_empty())
                         {
@@ -2113,6 +2128,7 @@ See the Codex keymap documentation for supported actions and examples."
         };
         // Let the pending terminal poll unwind while the app server shuts down.
         tui.pause_events();
+        app.chat_widget.cancel_image_paste();
         app.reconnect.cloud_resume = None;
         // Skip pending inference on exit. Give the fallback writes a bounded chance
         // to finish before closing the connections they use.
@@ -2121,7 +2137,7 @@ See the Codex keymap documentation for supported actions and examples."
                 .await
                 .is_err()
         {
-            tracing::debug!("timed out saving pending Cloud titles during shutdown");
+            tracing::debug!("timed out waiting for pending background writes during shutdown");
         }
         for cancellation in app.pending_thread_titles.values() {
             cancellation.cancel();

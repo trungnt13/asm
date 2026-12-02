@@ -311,7 +311,10 @@ impl super::ChatComposer {
     ) -> u16 {
         let guide_width = width.saturating_sub(crate::ui_consts::FOOTER_INDENT_COLS as u16);
         if self.shortcuts_above_composer(options)
-            && self.footer_mode() == FooterMode::ShortcutOverlay(ShortcutView::Keyboard)
+            && matches!(
+                self.footer_mode(),
+                FooterMode::ShortcutOverlay(ShortcutView::Keyboard(_))
+            )
             && shortcut_overlay::keyboard_fits_width(guide_width)
         {
             // A keyboard diagram needs all its rows. The conversation viewport still bounds it.
@@ -413,6 +416,7 @@ pub(super) struct FooterState {
     pub(super) mode: FooterMode,
     pub(super) hint_override: Option<Vec<(String, String)>>,
     pub(super) flash: Option<FooterFlash>,
+    pub(super) image_submit_blocked: bool,
     pub(super) context_window_percent: Option<i64>,
     pub(super) context_window_used_tokens: Option<i64>,
     pub(super) context_window_hidden: bool,

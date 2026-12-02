@@ -175,15 +175,22 @@ impl App {
     }
 
     /// Copy draft selections before key shortcuts, or after mouse layout has been refreshed.
-    pub(super) fn handle_composer_copy_event(
+    pub(super) fn copy_composer_selection(&mut self, tui: &mut tui::Tui, event: &TuiEvent) -> bool {
+        self.handle_composer_copy_event(tui, event, |tui, text| {
+            tui.copy_transcript_selection(text, crate::clipboard_copy::CopyFormat::PlainText)
+        })
+    }
+
+    fn handle_composer_copy_event(
         &mut self,
         tui: &mut tui::Tui,
         event: &TuiEvent,
         copy: impl FnOnce(&mut tui::Tui, &str) -> Result<crate::clipboard_copy::CopyStatus, String>,
     ) -> bool {
-        if tui.is_owned_screen()
+        let can_copy = tui.is_owned_screen()
             && self.overlay.is_none()
-            && !self.transcript_view.has_active_interaction()
+            && !self.transcript_view.has_active_interaction();
+        if can_copy
             && let Some((char_count, result)) = self
                 .chat_widget
                 .copy_composer_selection(event, |text| copy(tui, text))
@@ -344,6 +351,7 @@ impl App {
                 ((!main.is_empty()).then_some(*main), None)
             }
             None if chat == TabState::Active
+                && !self.agents_overview_present()
                 && caller_inset.is_none()
                 && self.side_retention_enabled(tui) =>
             {
@@ -514,7 +522,13 @@ impl App {
                         companion.view.bidi_layout = self.transcript_view.bidi_layout;
                         companion.view.agent_links = self.transcript_view.agent_links;
                         companion.view.image_protocol = self.transcript_view.image_protocol;
-                        panes.paint_companion(companion, frame, &frames, watch_only);
+                        panes.paint_companion(
+                            companion,
+                            frame,
+                            &self.local_settings,
+                            &frames,
+                            watch_only,
+                        );
                         if let Some(local_workspace) = local_workspace {
                             let streaming = companion
                                 .answer
@@ -934,6 +948,7 @@ impl App {
         } else {
             self.prompt_navigation_footer(area.width.saturating_sub(/*rhs*/ 2))
         };
+        let agents_overview_present = self.agents_overview_present();
         let unfocused = self.workspace_center_owns_input()
             || matches!(
                 self.conversation_frame.sidebar,
@@ -969,9 +984,6 @@ impl App {
             composer_gap: composer_gap.as_ref(),
             ..options(view.has_active_interaction())
         });
-        let agents_overview_present = chat_widget
-            .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
-            .is_some();
         let measure_bottom = |bottom: &dyn Renderable| {
             if agents_overview_present {
                 area.height
@@ -1275,9 +1287,14 @@ impl App {
     }
 
     pub(super) fn conversation_area(&self, viewport: Rect) -> Rect {
-        self.conversation_frame
+        let mut area = self
+            .conversation_frame
             .inset
-            .map_or(viewport, |area| area.intersection(viewport))
+            .map_or(viewport, |area| area.intersection(viewport));
+        if !self.agents_overview_present() {
+            area.width = self.local_settings.conversation_width(area.width);
+        }
+        area
     }
 
     pub(super) fn refresh_owned_transcript(&mut self, tui: &mut tui::Tui) -> Result<()> {
@@ -1323,7 +1340,7 @@ impl App {
         }
         if !tui.is_owned_screen()
             || matches!(event, TuiEvent::FocusLost | TuiEvent::Resume)
-            || self.overlay.is_some()
+            || self.overlay_owns_input()
         {
             self.chat_widget.end_composer_drag();
         }
@@ -1415,14 +1432,7 @@ impl App {
                 tui.frame_requester().schedule_frame();
                 return Ok(true);
             }
-            if composer_ready
-                && self.handle_composer_copy_event(tui, event, |tui, text| {
-                    tui.copy_transcript_selection(
-                        text,
-                        crate::clipboard_copy::CopyFormat::PlainText,
-                    )
-                })
-            {
+            if composer_ready && self.copy_composer_selection(tui, event) {
                 return Ok(true);
             }
             if composer_ready

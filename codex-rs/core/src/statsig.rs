@@ -14,6 +14,7 @@ use codex_statsig::StatsigIdentity;
 pub use codex_statsig::StatsigRuntime;
 
 use crate::config::Config;
+use crate::runtime_auth::RuntimeAuthSlot;
 
 /// Harness launch surfaces sent to Statsig as targeting values.
 pub enum StatsigSurface {
@@ -63,7 +64,8 @@ impl Config {
             .ok()?;
         let account_identity = |auth: Arc<AuthManager>| {
             StatsigIdentity::Account(ProviderAuthContext {
-                runtime_auth: crate::build_runtime_auth_manager(
+                runtime_auth: crate::runtime_auth::runtime_for_config(
+                    &RuntimeAuthSlot::default(),
                     self,
                     Arc::clone(&auth),
                     &stable_id,

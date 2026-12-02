@@ -940,6 +940,19 @@ pub enum BuiltinStatusLine {
     Default,
 }
 
+fn deserialize_max_conversation_width<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let width = Option::<u16>::deserialize(deserializer)?;
+    if width.is_some_and(|width| width < 20) {
+        return Err(serde::de::Error::custom(
+            "tui.max_conversation_width must be at least 20 columns",
+        ));
+    }
+    Ok(width)
+}
+
 /// Collection of settings that are specific to the TUI.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -1017,6 +1030,12 @@ pub struct Tui {
     /// Defaults to `true`; alternate-screen restrictions take precedence.
     #[serde(default = "default_true")]
     pub fullscreen_transcript: bool,
+
+    /// Maximum width of the conversation and prompt box, in terminal columns.
+    /// Unset uses the available width. Raw inline scrollback keeps native terminal wrapping.
+    #[serde(default, deserialize_with = "deserialize_max_conversation_width")]
+    #[schemars(range(min = 20, max = 65535))]
+    pub max_conversation_width: Option<u16>,
 
     /// Preferred docked sidebar width as a percentage of the terminal. Defaults to one third.
     #[serde(default)]
