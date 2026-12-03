@@ -7,6 +7,8 @@ use crate::metrics::Result;
 use crate::metrics::catalog_lookups::CatalogLookups;
 use crate::metrics::config::MetricsConfig;
 use crate::metrics::config::MetricsExporter;
+#[cfg(feature = "otlp")]
+use crate::metrics::config::with_periodic_reader;
 use crate::metrics::names::TURN_CRITICAL_PATH_COMPONENT_METRIC;
 use crate::metrics::names::TURN_CRITICAL_PATH_DURATION_METRIC;
 use crate::metrics::timer::Timer;
@@ -26,7 +28,6 @@ use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::InstrumentKind;
 use opentelemetry_sdk::metrics::ManualReader;
-use opentelemetry_sdk::metrics::PeriodicReader;
 use opentelemetry_sdk::metrics::Pipeline;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::metrics::Temporality;
@@ -397,26 +398,20 @@ impl MetricsClient {
             )
         });
 
-        let (meter_provider, meter) = match exporter {
-            MetricsExporter::InMemory(exporter) => {
-                build_provider(resource, exporter, export_interval, runtime_reader.clone())
-            }
-            MetricsExporter::Otlp(OtelExporter::None | OtelExporter::Statsig) => {
-                let mut builder = SdkMeterProvider::builder().with_resource(resource);
-                if let Some(reader) = &runtime_reader {
-                    builder = builder.with_reader(SharedManualReader::new(Arc::clone(reader)));
-                }
-                let provider = builder.build();
-                let meter = provider.meter(METER_NAME);
-                (provider, meter)
-            }
+        let mut provider = SdkMeterProvider::builder().with_resource(resource);
+        if let Some(reader) = &runtime_reader {
+            provider = provider.with_reader(SharedManualReader::new(Arc::clone(reader)));
+        }
+        let meter_provider = match exporter {
+            MetricsExporter::InMemory(attach_reader) => attach_reader(provider, export_interval),
+            MetricsExporter::Otlp(OtelExporter::None | OtelExporter::Statsig) => provider,
             #[cfg(feature = "otlp")]
             MetricsExporter::Otlp(
                 exporter @ (OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. }),
             ) => {
                 let exporter =
                     otlp::metric_exporter::<E>(exporter, &http_client_factory, headers_helper)?;
-                build_provider(resource, exporter, export_interval, runtime_reader.clone())
+                with_periodic_reader(provider, exporter, export_interval)
             }
             #[cfg(not(feature = "otlp"))]
             MetricsExporter::Otlp(
@@ -424,7 +419,9 @@ impl MetricsClient {
             ) => {
                 unreachable!("OTLP availability was checked before setting up metrics")
             }
-        };
+        }
+        .build();
+        let meter = meter_provider.meter(METER_NAME);
 
         let catalog_lookups = (!statsig_disabled_metrics.contains(&super::catalog_lookups::METRIC))
             .then(|| CatalogLookups::register(&meter, &default_tags));
@@ -656,27 +653,4 @@ fn os_resource_attributes() -> Vec<KeyValue> {
         attributes.push(KeyValue::new("os_version", os_version));
     }
     attributes
-}
-
-fn build_provider<E>(
-    resource: Resource,
-    exporter: E,
-    interval: Option<Duration>,
-    runtime_reader: Option<Arc<ManualReader>>,
-) -> (SdkMeterProvider, Meter)
-where
-    E: opentelemetry_sdk::metrics::exporter::PushMetricExporter + 'static,
-{
-    let mut reader_builder = PeriodicReader::builder(exporter);
-    if let Some(interval) = interval {
-        reader_builder = reader_builder.with_interval(interval);
-    }
-    let reader = reader_builder.build();
-    let mut provider_builder = SdkMeterProvider::builder().with_resource(resource);
-    if let Some(reader) = runtime_reader {
-        provider_builder = provider_builder.with_reader(SharedManualReader::new(reader));
-    }
-    let provider = provider_builder.with_reader(reader).build();
-    let meter = provider.meter(METER_NAME);
-    (provider, meter)
 }

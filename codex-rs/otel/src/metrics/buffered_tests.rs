@@ -8,7 +8,13 @@ use std::sync::Barrier;
 
 fn client() -> MetricsClient {
     MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )
     .unwrap()
 }

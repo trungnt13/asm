@@ -52,10 +52,6 @@ pub(super) fn same_source(previous: Option<&CodexAuth>, current: Option<&CodexAu
     }
 }
 
-pub(super) fn has_session_claim(token: &str) -> bool {
-    parse_oauth_source(token).is_some()
-}
-
 fn parse_oauth_source(token: &str) -> Option<OAuthSource> {
     if token.split('.').count() != 3 {
         return None;

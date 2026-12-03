@@ -630,6 +630,13 @@ impl SandboxManager {
             },
             #[cfg(not(target_os = "macos"))]
             SandboxType::MacosSeatbelt => return Err(SandboxTransformError::SeatbeltUnavailable),
+            #[cfg(not(windows))]
+            SandboxType::WindowsMxc => {
+                return Err(SandboxTransformError::WindowsMxcPreparation(
+                    "native MXC is unavailable on this executor".into(),
+                ));
+            }
+            #[cfg(windows)]
             SandboxType::WindowsMxc => {
                 if !codex_mxc_sandbox::is_available() {
                     return Err(SandboxTransformError::WindowsMxcPreparation(

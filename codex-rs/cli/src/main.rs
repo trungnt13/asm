@@ -23,8 +23,6 @@ use codex_exec::Cli as ExecCli;
 use codex_exec::Command as ExecCommand;
 use codex_exec::ReviewArgs;
 use codex_execpolicy::ExecPolicyCheckCommand;
-use codex_rollout_trace::REDUCED_STATE_FILE_NAME;
-use codex_rollout_trace::replay_bundle;
 use codex_state::StateRuntime;
 use codex_tui::AppExitInfo;
 use codex_tui::Cli as TuiCli;
@@ -114,7 +112,6 @@ use codex_login::is_workload_identity_selected;
 use codex_memories_write::clear_memory_roots_contents;
 use codex_models_manager::bundled_models_response;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_protocol::auth::AuthMode;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::user_input::UserInput;
 
@@ -156,18 +153,23 @@ struct MultitoolCli {
     subcommand: Option<Subcommand>,
 }
 
+#[derive(Debug, clap::Args)]
+struct RetiredTcpTunnelArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    _args: Vec<std::ffi::OsString>,
+}
+
 #[derive(Debug, clap::Subcommand)]
 enum Subcommand {
     /// Open the agent command center to browse and switch sessions.
     Agents(AgentsCommand),
 
-    /// Internal: forward SSH stdio or a local TCP socket through an HTTP/3 CONNECT proxy.
-    #[clap(hide = true)]
-    TcpTunnel(codex_tcp_tunnel::Args),
-
     /// Run ASM non-interactively.
     #[clap(visible_alias = "e")]
     Exec(ExecCli),
+
+    #[clap(hide = true)]
+    TcpTunnel(RetiredTcpTunnelArgs),
 
     /// Run a code review non-interactively.
     Review(ReviewCommand),
@@ -272,7 +274,7 @@ enum DebugSubcommand {
     /// Audit a standalone model request as versioned JSON without running inference.
     PromptRequest(DebugPromptRequestCommand),
 
-    /// Replay a rollout trace bundle and write reduced state JSON.
+    /// Former diagnostic rollout trace reducer (unsupported in ASM).
     #[clap(hide = true)]
     TraceReduce(DebugTraceReduceCommand),
 
@@ -338,13 +340,13 @@ struct ReviewCommand {
 
 #[derive(Debug, Parser)]
 struct DebugTraceReduceCommand {
-    /// Trace bundle directory containing manifest.json and trace.jsonl.
+    /// Diagnostic trace bundle directory.
     #[arg(value_name = "TRACE_BUNDLE")]
-    trace_bundle: PathBuf,
+    _trace_bundle: Option<PathBuf>,
 
-    /// Output path for reduced RolloutTrace JSON. Defaults to TRACE_BUNDLE/state.json.
+    /// Former output path for the reduced trace.
     #[arg(long = "output", short = 'o', value_name = "FILE")]
-    output: Option<PathBuf>,
+    _output: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -1082,37 +1084,24 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
-// ProxyCommand needs to send EOF to OpenSSH while it can still read stdin.
-// Dropping tokio::io::stdout() leaves the process-wide pipe open. Give the
-// relay sole ownership of that pipe and send any later stdout to the null device.
-fn ssh_stdout() -> anyhow::Result<tokio::fs::File> {
-    let null = std::fs::File::create(if cfg!(windows) { "NUL" } else { "/dev/null" })?;
-    let stdout = filedescriptor::FileDescriptor::redirect_stdio(
-        &null,
-        filedescriptor::StdioDescriptor::Stdout,
-    )?;
-    Ok(tokio::fs::File::from_std(stdout.as_file()?))
-}
-
 async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
     let mut cli = config_override_args::try_parse_from(std::env::args_os())
         .unwrap_or_else(|error| error.exit());
-    if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
-        && !matches!(
-            cli.subcommand,
-            None | Some(Subcommand::Agents(_) | Subcommand::Resume(_))
-        )
+    anyhow::ensure!(!cli.interactive.oss, "--oss is unsupported in ASM");
+    let session_cloud = match &cli.subcommand {
+        Some(Subcommand::Agents(command)) => Some(&command.cloud),
+        Some(Subcommand::Resume(command)) => Some(&command.config_overrides.0.cloud),
+        Some(Subcommand::Fork(command)) => Some(&command.config_overrides.0.cloud),
+        _ => None,
+    };
+    if cli.interactive.cloud.enabled
+        || cli.interactive.cloud.environment.is_some()
+        || session_cloud.is_some_and(|cloud| cloud.enabled || cloud.environment.is_some())
     {
-        anyhow::bail!("--cloud supports interactive sessions, agents, and resume");
-    }
-    if let Some(Subcommand::Fork(command)) = &cli.subcommand
-        && (command.config_overrides.0.cloud.enabled
-            || command.config_overrides.0.cloud.environment.is_some())
-    {
-        anyhow::bail!("Cloud does not support fork");
+        anyhow::bail!(codex_tui::CLOUD_CONVERSATIONS_UNSUPPORTED);
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
     if !matches!(&cli.subcommand, Some(Subcommand::AppServer(_))) {
@@ -1239,39 +1228,7 @@ async fn dispatch_cli(
                 arg0_paths,
             )));
         }
-        Some(Subcommand::TcpTunnel(args)) if args.token_file.is_some() => {
-            codex_tcp_tunnel::run_ssh_proxy_from_file(args, ssh_stdout()?).await?;
-        }
-        Some(Subcommand::TcpTunnel(args)) => {
-            let config =
-                cloud_config::load_config(&root_config_overrides, LoaderOverrides::default())
-                    .await?;
-            let permit = config.application_network_policy.acquire(&args.proxy_url)?;
-            let manager = AuthManager::shared_from_config_with_auth_modes(
-                &config,
-                /*enable_codex_api_key_env*/ false,
-                vec![AuthMode::Chatgpt, AuthMode::ChatgptAuthTokens],
-            )
-            .await?;
-            anyhow::ensure!(
-                manager.auth_mode() == Some(AuthMode::Chatgpt),
-                "ChatGPT OAuth login required for SSH"
-            );
-            let access_token = async {
-                let oauth = manager
-                    .auth()
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("ChatGPT OAuth login required for SSH"))?;
-                Ok(oauth.get_token_data()?.access_token)
-            };
-            permit
-                .run(codex_tcp_tunnel::run_ssh_proxy(
-                    args,
-                    access_token,
-                    ssh_stdout()?,
-                ))
-                .await??;
-        }
+        Some(Subcommand::TcpTunnel(_)) => anyhow::bail!("tcp-tunnel is unsupported in ASM"),
         Some(Subcommand::Exec(mut exec_cli)) => {
             if let Some(root_endpoint) = &root_remote
                 && let Some(exec_endpoint) = &exec_cli.remote
@@ -1971,13 +1928,13 @@ async fn dispatch_cli(
                 ))
                 .await?;
             }
-            DebugSubcommand::TraceReduce(cmd) => {
+            DebugSubcommand::TraceReduce(_) => {
                 reject_remote_mode_for_subcommand(
                     root_remote.as_deref(),
                     root_remote_auth_token_env.as_deref(),
                     "debug trace-reduce",
                 )?;
-                run_debug_trace_reduce_command(cmd).await?;
+                anyhow::bail!("diagnostic rollout trace reduction is not supported in ASM");
             }
             DebugSubcommand::ClearMemories => {
                 reject_remote_mode_for_subcommand(
@@ -2158,19 +2115,6 @@ fn maybe_print_under_development_feature_warning(codex_home: &std::path::Path, f
         "Under-development features enabled: {feature}. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in {}.",
         config_path.display()
     );
-}
-
-async fn run_debug_trace_reduce_command(cmd: DebugTraceReduceCommand) -> anyhow::Result<()> {
-    let output = cmd
-        .output
-        .unwrap_or_else(|| cmd.trace_bundle.join(REDUCED_STATE_FILE_NAME));
-
-    let trace = replay_bundle(&cmd.trace_bundle)?;
-    let reduced_json = serde_json::to_vec_pretty(&trace)?;
-    tokio::fs::write(&output, reduced_json).await?;
-    println!("{}", output.display());
-
-    Ok(())
 }
 
 #[tracing::instrument(skip_all)]
@@ -2517,6 +2461,7 @@ fn unsupported_subcommand_name_for_strict_config(
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         Some(Subcommand::App(_)) => Some("app"),
         Some(Subcommand::Login(_)) => Some("login"),
+        Some(Subcommand::TcpTunnel(_)) => Some("tcp-tunnel"),
         Some(Subcommand::GitCredential(_)) => Some("git-credential"),
         Some(Subcommand::Logout(_)) => Some("logout"),
         Some(Subcommand::Completion(_)) => Some("completion"),
@@ -2525,7 +2470,6 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::Debug(_)) => Some("debug"),
         Some(Subcommand::Execpolicy(_)) => Some("execpolicy"),
         Some(Subcommand::Features(_)) => Some("features"),
-        Some(Subcommand::TcpTunnel(_)) => Some("tcp-tunnel"),
     }
 }
 

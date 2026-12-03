@@ -78,7 +78,6 @@ codex-utils-cli = { workspace = true }
 codex-utils-elapsed = { workspace = true }
 codex-utils-fuzzy-match = { workspace = true }
 codex-utils-home-dir = { workspace = true }
-codex-utils-oss = { workspace = true }
 codex-utils-path = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 codex-utils-process = { workspace = true }
@@ -146,7 +145,6 @@ urlencoding = { workspace = true }
 webbrowser = { workspace = true }
 uuid = { workspace = true }
 
-codex-windows-sandbox = { workspace = true }
 tokio-util = { workspace = true, features = ["time"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -166,6 +164,7 @@ zbus = "4.4.0"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"
+codex-windows-sandbox = { workspace = true }
 image = { workspace = true, features = ["bmp"] }
 which = { workspace = true }
 windows-sys = { workspace = true, features = [
@@ -200,7 +199,7 @@ assert_matches = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 futures = { workspace = true }
 insta = { workspace = true }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 pretty_assertions = { workspace = true }
 rand = { workspace = true }
 serial_test = { workspace = true }

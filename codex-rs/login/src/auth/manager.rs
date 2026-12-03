@@ -39,7 +39,6 @@ use codex_agent_identity::ChatGptEnvironment;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::ModelProviderAuthInfo;
-use codex_workload_identity::ApiTokenMetadata;
 
 use super::access_token::CodexAccessToken;
 use super::access_token::classify_codex_access_token;
@@ -58,8 +57,8 @@ use super::change_state::same_login;
 use super::change_state::same_owner;
 use super::external_bearer::BearerTokenRefresher;
 use super::revoke::revoke_auth_tokens;
-use super::workload_identity::WorkloadIdentityExternalAuth;
 use super::workload_identity::WorkloadIdentitySessionError;
+use super::workload_identity::is_workload_identity_selected;
 use crate::auth::AuthHeaders;
 pub use crate::auth::agent_identity::AgentIdentityAuth;
 pub use crate::auth::agent_identity::AgentIdentityAuthError;
@@ -208,6 +207,13 @@ impl Debug for ApiKeyAuth {
             .field("api_key", &"[redacted]")
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ApiTokenMetadata {
+    pub(super) api_organization_id: String,
+    pub(super) api_project_id: String,
+    pub(super) user_id: String,
 }
 
 /// Account metadata from the selected workload identity exchange.
@@ -3257,19 +3263,6 @@ impl AuthManager {
         self.install_external_auth(external_auth).await
     }
 
-    async fn with_initial_external_auth(
-        mut self,
-        external_auth: Arc<dyn ExternalAuth>,
-    ) -> Result<Self, RefreshTokenError> {
-        // Hydrate startup credentials before this manager is shared. Initial WIF
-        // selection must not revoke policy composed for those credentials.
-        let owns_network_policy = self.owns_network_policy;
-        self.owns_network_policy = false;
-        self.install_external_auth(external_auth).await?;
-        self.owns_network_policy = owns_network_policy;
-        Ok(self)
-    }
-
     async fn install_external_auth(
         &self,
         external_auth: Arc<dyn ExternalAuth>,
@@ -3410,7 +3403,7 @@ impl AuthManager {
         )
     }
 
-    /// Builds a shared manager and activates process-configured workload identity when selected.
+    /// Builds a shared manager from resolved configuration.
     pub async fn shared_from_config(
         config: &impl AuthManagerConfig,
         enable_codex_api_key_env: bool,
@@ -3418,7 +3411,7 @@ impl AuthManager {
         Self::shared_from_auth_config(auth_config_from(config), enable_codex_api_key_env).await
     }
 
-    /// Activates workload identity against an auth config resolved before full runtime config.
+    /// Loads credentials against an auth config resolved before full runtime config.
     pub async fn shared_from_auth_config(
         auth_config: AuthConfig,
         enable_codex_api_key_env: bool,
@@ -3481,18 +3474,14 @@ impl AuthManager {
         allowed_auth_modes: Option<Vec<AuthMode>>,
         network_policy_ownership: NetworkPolicyOwnership,
     ) -> Result<Arc<Self>, AuthManagerInitializationError> {
-        let external_auth = WorkloadIdentityExternalAuth::from_process_config(&auth_config)?;
+        if is_workload_identity_selected() {
+            return Err(WorkloadIdentitySessionError.into());
+        }
         let mut manager =
             Self::new_from_auth_config(auth_config, enable_codex_api_key_env, allowed_auth_modes)
                 .await;
         manager.owns_network_policy =
             matches!(network_policy_ownership, NetworkPolicyOwnership::Primary);
-        manager.workload_identity_selected = external_auth.is_some();
-        if let Some(external_auth) = external_auth {
-            manager = manager
-                .with_initial_external_auth(Arc::new(external_auth))
-                .await?;
-        }
         Ok(Arc::new(manager))
     }
 

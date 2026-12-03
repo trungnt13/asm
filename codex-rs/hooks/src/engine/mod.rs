@@ -6,7 +6,6 @@ pub(crate) mod mcp_runner;
 pub(crate) mod output_parser;
 mod plugin_fingerprint;
 mod plugin_trust;
-pub(crate) mod schema_loader;
 
 pub(crate) use matcher::HookMatcher;
 
@@ -354,7 +353,6 @@ impl ClaudeHooksEngine {
             };
         }
 
-        let _ = schema_loader::generated_hook_schemas();
         let mut discovered = discovery::discover_handlers(
             config_layer_stack,
             plugin_hook_sources,

@@ -15,9 +15,11 @@ use crate::metrics::names::TURN_COST_MICROUSD_METRIC;
 use crate::metrics::names::TURN_TOKEN_USAGE_METRIC;
 use crate::metrics::validation::validate_tag_key;
 use crate::metrics::validation::validate_tag_value;
-use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::MeterProviderBuilder;
+use opentelemetry_sdk::metrics::PeriodicReader;
+use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use std::collections::BTreeMap;
-#[cfg(feature = "otlp")]
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,10 +42,30 @@ pub(super) const STATSIG_DISABLED_METRICS: &[&str] = &[
     TURN_TOKEN_USAGE_METRIC,
 ];
 
-#[derive(Clone, Debug)]
+type AttachPeriodicReader =
+    dyn Fn(MeterProviderBuilder, Option<Duration>) -> MeterProviderBuilder + Send + Sync;
+
+#[derive(Clone)]
 pub enum MetricsExporter {
     Otlp(OtelExporter),
-    InMemory(InMemoryMetricExporter),
+    InMemory(Arc<AttachPeriodicReader>),
+}
+
+impl fmt::Debug for MetricsExporter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Otlp(exporter) => formatter.debug_tuple("Otlp").field(exporter).finish(),
+            Self::InMemory(_) => formatter.write_str("InMemory"),
+        }
+    }
+}
+
+impl MetricsExporter {
+    pub(crate) fn in_memory(exporter: impl PushMetricExporter + Clone) -> Self {
+        Self::InMemory(Arc::new(move |provider, interval| {
+            with_periodic_reader(provider, exporter.clone(), interval)
+        }))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +125,7 @@ impl MetricsConfig {
         environment: impl Into<String>,
         service_name: impl Into<String>,
         service_version: impl Into<String>,
-        exporter: InMemoryMetricExporter,
+        exporter: impl PushMetricExporter + Clone,
     ) -> Self {
         Self {
             #[cfg(feature = "otlp")]
@@ -114,7 +136,7 @@ impl MetricsConfig {
             environment: environment.into(),
             service_name: service_name.into(),
             service_version: service_version.into(),
-            exporter: MetricsExporter::InMemory(exporter),
+            exporter: MetricsExporter::in_memory(exporter),
             export_interval: None,
             runtime_reader: false,
             statsig_settings: None,
@@ -143,4 +165,16 @@ impl MetricsConfig {
         self.default_tags.insert(key, value);
         Ok(self)
     }
+}
+
+pub(super) fn with_periodic_reader(
+    provider: MeterProviderBuilder,
+    exporter: impl PushMetricExporter,
+    interval: Option<Duration>,
+) -> MeterProviderBuilder {
+    let mut reader = PeriodicReader::builder(exporter);
+    if let Some(interval) = interval {
+        reader = reader.with_interval(interval);
+    }
+    provider.with_reader(reader.build())
 }

@@ -98,7 +98,6 @@ codex-utils-plugins = { workspace = true }
 codex-utils-pty = { workspace = true }
 codex-utils-string = { workspace = true }
 codex-utils-stream-parser = { workspace = true }
-codex-windows-sandbox = { package = "codex-windows-sandbox", path = "../windows-sandbox-rs" }
 dirs = { workspace = true }
 dunce = { workspace = true }
 eventsource-stream = { workspace = true }
@@ -121,8 +120,6 @@ rmcp = { workspace = true, default-features = false, features = [
 ] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-os_info = { workspace = true }
-sys-locale = { workspace = true }
 sha1 = { workspace = true }
 shlex = { workspace = true }
 similar = { workspace = true }
@@ -144,6 +141,9 @@ tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+codex-windows-sandbox = { workspace = true }
 
 [dev-dependencies]
 codex-analytics = { workspace = true, features = ["analytics-export"] }
@@ -177,10 +177,7 @@ pretty_assertions = { workspace = true }
 rcgen = { workspace = true }
 reqwest = { workspace = true }
 test-case = "3.3.1"
-opentelemetry_sdk = { workspace = true, features = [
-    "experimental_metrics_custom_reader",
-    "metrics",
-] }
+opentelemetry_sdk = { workspace = true, features = ["experimental_metrics_custom_reader", "testing"] }
 serial_test = { workspace = true }
 tempfile = { workspace = true }
 test-log = { workspace = true }

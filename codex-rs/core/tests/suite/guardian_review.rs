@@ -3448,7 +3448,13 @@ async fn yielded_code_mode_denials_interrupt_the_servicing_turn() -> Result<()> 
         });
     let mut test = builder.build_with_auto_env(&server).await?;
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?;
     let mut options = test.start_thread_options().await;
     options.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Legacy);
@@ -3681,7 +3687,13 @@ text(await tools.exec_command({
         .build_with_auto_env(&server)
         .await?;
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?;
     let mut options = test.start_thread_options().await;
     options.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Legacy);

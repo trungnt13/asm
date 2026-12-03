@@ -217,14 +217,14 @@ pub fn prepare_elevated_sandbox(
 #[cfg(any(target_os = "windows", test))]
 fn provisioning_settings(
     network: Option<&crate::config::NetworkProxySpec>,
-) -> std::io::Result<codex_windows_sandbox::WindowsSandboxProvisioningSettings> {
+) -> std::io::Result<(Vec<u16>, bool)> {
     let Some(network) = network.filter(|network| network.enabled()) else {
-        return Ok(codex_windows_sandbox::WindowsSandboxProvisioningSettings::default());
+        return Ok((Vec::new(), /*allow_local_binding*/ false));
     };
-    Ok(codex_windows_sandbox::WindowsSandboxProvisioningSettings {
-        proxy_ports: network.configured_proxy_ports()?,
-        allow_local_binding: network.allow_local_binding(),
-    })
+    Ok((
+        network.configured_proxy_ports()?,
+        network.allow_local_binding(),
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -233,10 +233,14 @@ pub fn run_elevated_provisioning_setup(
     real_user: &str,
     network: Option<&crate::config::NetworkProxySpec>,
 ) -> anyhow::Result<()> {
+    let (proxy_ports, allow_local_binding) = provisioning_settings(network)?;
     codex_windows_sandbox::run_elevated_provisioning_setup(
         codex_home,
         real_user,
-        provisioning_settings(network)?,
+        codex_windows_sandbox::WindowsSandboxProvisioningSettings {
+            proxy_ports,
+            allow_local_binding,
+        },
     )
 }
 

@@ -1024,7 +1024,13 @@ async fn delayed_score_only_covers_the_tool_call_it_classified(hosted: bool) -> 
         .build_with_auto_env(&server)
         .await?;
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?;
     let mut options = test.start_thread_options().await;
     options.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Legacy);

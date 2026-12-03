@@ -19,9 +19,13 @@ use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
+#[cfg(not(windows))]
+use codex_protocol::permissions::ResolvedFileSystemPermissions;
 use codex_protocol::permissions::compatibility_writable_roots_for_permission_profile;
 use codex_protocol::protocol::WritableRoot;
 use codex_utils_absolute_path::AbsolutePathBuf;
+#[cfg(windows)]
+use codex_windows_sandbox::expand_windows_deny_read_paths;
 
 use crate::SandboxType;
 
@@ -220,8 +224,7 @@ pub fn resolve_windows_restricted_token_filesystem_overrides(
     let resolved = file_system_sandbox_policy
         .resolve_for_enforcement(sandbox_policy_cwd, FileSystemPolicyProjection::Native)
         .map_err(|err| err.to_string())?;
-    let additional_deny_read_paths =
-        codex_windows_sandbox::expand_windows_deny_read_paths(&resolved, sandbox_policy_cwd)?;
+    let additional_deny_read_paths = expand_windows_deny_read_paths(&resolved, sandbox_policy_cwd)?;
     if !additional_deny_read_paths.is_empty() {
         return Err(
             "windows unelevated restricted-token sandbox cannot enforce deny-read restrictions directly; refusing to run unsandboxed"
@@ -344,8 +347,7 @@ pub fn resolve_windows_elevated_filesystem_overrides(
     let resolved = file_system_sandbox_policy
         .resolve_for_enforcement(sandbox_policy_cwd, FileSystemPolicyProjection::Native)
         .map_err(|err| err.to_string())?;
-    let additional_deny_read_paths =
-        codex_windows_sandbox::expand_windows_deny_read_paths(&resolved, sandbox_policy_cwd)?;
+    let additional_deny_read_paths = expand_windows_deny_read_paths(&resolved, sandbox_policy_cwd)?;
 
     let split_writable_roots = resolved.writable_roots;
     if has_reopened_writable_descendant(&split_writable_roots) {
@@ -459,6 +461,20 @@ pub fn resolve_windows_elevated_filesystem_overrides(
         additional_deny_read_paths,
         additional_deny_write_paths,
     }))
+}
+
+#[cfg(not(windows))]
+fn expand_windows_deny_read_paths(
+    permissions: &ResolvedFileSystemPermissions,
+    cwd: &AbsolutePathBuf,
+) -> Result<Vec<AbsolutePathBuf>, String> {
+    codex_file_system::expand_windows_deny_read_paths(
+        &permissions.unreadable_roots,
+        &permissions.unreadable_globs,
+        permissions.glob_scan_max_depth,
+        cwd,
+        |_| (),
+    )
 }
 
 fn normalize_windows_override_path(path: &Path) -> std::result::Result<PathBuf, String> {

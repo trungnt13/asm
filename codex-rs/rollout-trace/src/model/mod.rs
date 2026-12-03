@@ -54,12 +54,6 @@ pub type CorrelationId = String;
 #[serde(transparent)]
 pub struct ConversationItemId(String);
 
-impl ConversationItemId {
-    pub(crate) fn from_ordinal(ordinal: u64) -> Self {
-        Self(format!("conversation_item:{ordinal}"))
-    }
-}
-
 impl std::fmt::Display for ConversationItemId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -115,37 +109,4 @@ pub struct RolloutTrace {
     pub interaction_edges: BTreeMap<EdgeId, InteractionEdge>,
     /// Index from raw payload IDs to their shard and role.
     pub raw_payloads: BTreeMap<RawPayloadId, RawPayloadRef>,
-}
-
-impl RolloutTrace {
-    /// Builds an empty reduced trace that a reducer can populate.
-    pub(crate) fn new(
-        trace_id: String,
-        rollout_id: String,
-        root_thread_id: AgentThreadId,
-        started_at_unix_ms: i64,
-    ) -> Self {
-        Self {
-            schema_version: crate::bundle::REDUCED_TRACE_SCHEMA_VERSION,
-            trace_id,
-            rollout_id,
-            started_at_unix_ms,
-            ended_at_unix_ms: None,
-            status: RolloutStatus::Running,
-            recording_status: RecordingStatus::Unclosed,
-            root_thread_id,
-            threads: BTreeMap::new(),
-            codex_turns: BTreeMap::new(),
-            conversation_items: BTreeMap::new(),
-            inference_calls: BTreeMap::new(),
-            code_cells: BTreeMap::new(),
-            tool_calls: BTreeMap::new(),
-            terminal_sessions: BTreeMap::new(),
-            terminal_operations: BTreeMap::new(),
-            compactions: BTreeMap::new(),
-            compaction_requests: BTreeMap::new(),
-            interaction_edges: BTreeMap::new(),
-            raw_payloads: BTreeMap::new(),
-        }
-    }
 }

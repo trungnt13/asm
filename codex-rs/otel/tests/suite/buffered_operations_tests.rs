@@ -32,7 +32,13 @@ use std::time::Duration;
 fn install() -> MetricsClient {
     install_global_metrics(
         MetricsClient::new(
-            MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+            MetricsConfig::in_memory(
+                "test",
+                "test",
+                "1",
+                opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+            )
+            .with_runtime_reader(),
         )
         .expect("build in-memory metrics"),
     )
@@ -143,7 +149,13 @@ fn rejected_opt_out_preserves_recording_and_accepted_opt_out_survives_shutdown()
 
     for trace_exporter in [settings.trace_exporter.clone(), OtelExporter::None] {
         let original = MetricsClient::new(
-            MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+            MetricsConfig::in_memory(
+                "test",
+                "test",
+                "1",
+                opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+            )
+            .with_runtime_reader(),
         )
         .unwrap();
         let metrics = install_global_metrics(original.clone());

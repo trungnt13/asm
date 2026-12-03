@@ -22,9 +22,6 @@ use serde_json::Value;
 /// Monotonic sequence number assigned by the raw trace writer.
 pub type RawEventSeq = u64;
 
-/// Current raw event envelope schema version.
-pub(crate) const RAW_TRACE_EVENT_SCHEMA_VERSION: u32 = 3;
-
 /// One append-only raw trace event.
 ///
 /// Every event uses the same envelope so partial replay and corruption checks
@@ -47,16 +44,6 @@ pub struct RawTraceEvent {
 pub struct RawTraceEventContext {
     pub thread_id: Option<AgentThreadId>,
     pub codex_turn_id: Option<CodexTurnId>,
-}
-
-impl RawTraceEventContext {
-    /// Scopes an observation to a model or tool turn.
-    pub(crate) fn turn(thread_id: &str, codex_turn_id: &str) -> Self {
-        Self {
-            thread_id: Some(thread_id.to_owned()),
-            codex_turn_id: Some(codex_turn_id.to_owned()),
-        }
-    }
 }
 
 /// Runtime requester as observed at the raw tool boundary.
@@ -282,102 +269,4 @@ pub enum RawTraceEventPayload {
         /// Small structured metadata. Large data belongs in `payloads`.
         metadata: Value,
     },
-}
-
-impl RawTraceEventPayload {
-    /// Raw payload refs that must exist before this raw event is appended.
-    pub(crate) fn raw_payload_refs(&self) -> Vec<&RawPayloadRef> {
-        match self {
-            RawTraceEventPayload::RecordingCompleted
-            | RawTraceEventPayload::RolloutStarted { .. }
-            | RawTraceEventPayload::RolloutEnded { .. }
-            | RawTraceEventPayload::ThreadEnded { .. }
-            | RawTraceEventPayload::ThreadResumed { .. }
-            | RawTraceEventPayload::CodexTurnStarted { .. }
-            | RawTraceEventPayload::CodexTurnEnded { .. }
-            | RawTraceEventPayload::CompactionRequestFailed { .. }
-            | RawTraceEventPayload::CodeCellStarted { .. }
-            | RawTraceEventPayload::McpToolCallCorrelationAssigned { .. }
-            | RawTraceEventPayload::StdinTargetResolved { .. }
-            | RawTraceEventPayload::CodeCellWaitTargetResolved { .. }
-            | RawTraceEventPayload::AgentResultObserved {
-                carried_payload: None,
-                ..
-            } => Vec::new(),
-            RawTraceEventPayload::HistoryItemAccepted {
-                agent_message_payload,
-                tool_output_payload,
-                ..
-            } => agent_message_payload
-                .iter()
-                .chain(tool_output_payload)
-                .collect(),
-            RawTraceEventPayload::ThreadStarted {
-                metadata_payload, ..
-            } => metadata_payload.iter().collect(),
-            RawTraceEventPayload::InferenceStarted {
-                request_payload,
-                prepared_prompt_payload,
-                warmup_context_payload,
-                ..
-            } => [request_payload, prepared_prompt_payload]
-                .into_iter()
-                .chain(warmup_context_payload)
-                .collect(),
-            RawTraceEventPayload::InferenceCompleted {
-                response_payload: request_payload,
-                ..
-            }
-            | RawTraceEventPayload::CompactionRequestStarted {
-                request_payload, ..
-            }
-            | RawTraceEventPayload::CompactionRequestCompleted {
-                response_payload: request_payload,
-                ..
-            }
-            | RawTraceEventPayload::CompactionInstalled {
-                checkpoint_payload: request_payload,
-                ..
-            }
-            | RawTraceEventPayload::ProtocolEventObserved {
-                event_payload: request_payload,
-                ..
-            } => vec![request_payload],
-            RawTraceEventPayload::InferenceFailed {
-                partial_response_payload,
-                ..
-            }
-            | RawTraceEventPayload::InferenceCancelled {
-                partial_response_payload,
-                ..
-            }
-            | RawTraceEventPayload::ToolCallStarted {
-                invocation_payload: partial_response_payload,
-                ..
-            }
-            | RawTraceEventPayload::ToolCallEnded {
-                result_payload: partial_response_payload,
-                ..
-            }
-            | RawTraceEventPayload::CodeCellInitialResponse {
-                response_payload: partial_response_payload,
-                ..
-            }
-            | RawTraceEventPayload::CodeCellEnded {
-                response_payload: partial_response_payload,
-                ..
-            } => partial_response_payload.iter().collect(),
-            RawTraceEventPayload::AgentResultObserved {
-                carried_payload: Some(carried_payload),
-                ..
-            } => vec![carried_payload],
-            RawTraceEventPayload::ToolCallRuntimeStarted {
-                runtime_payload, ..
-            }
-            | RawTraceEventPayload::ToolCallRuntimeEnded {
-                runtime_payload, ..
-            } => vec![runtime_payload],
-            RawTraceEventPayload::Other { payloads, .. } => payloads.iter().collect(),
-        }
-    }
 }

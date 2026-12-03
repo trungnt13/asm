@@ -37,7 +37,13 @@ mod close_code;
 
 pub(super) fn fallback_metrics() -> MetricsClient {
     MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )
     .expect("in-memory metrics")
 }

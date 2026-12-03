@@ -157,6 +157,7 @@ fn test_provider(behavior: ShutdownBehavior) -> TestProvider {
         provider: OtelProvider {
             #[cfg(feature = "otlp")]
             headers_helper: None,
+            #[cfg(feature = "otlp")]
             logger: None,
             tracer_provider: Some(tracer_provider),
             tracer: None,

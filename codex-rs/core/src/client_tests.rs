@@ -65,14 +65,8 @@ use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
-use codex_rollout_trace::ExecutionStatus;
 use codex_rollout_trace::InferenceTraceAttempt;
 use codex_rollout_trace::InferenceTraceContext;
-use codex_rollout_trace::RawPayloadKind;
-use codex_rollout_trace::RawTraceEventPayload;
-use codex_rollout_trace::RolloutTrace;
-use codex_rollout_trace::TraceWriter;
-use codex_rollout_trace::replay_bundle;
 use codex_runtime_agent_instance::AgentHostAuthorization;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
@@ -86,18 +80,14 @@ use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::task::Context;
-use std::task::Poll;
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::sync::Notify;
 use tracing::Event;
 use tracing::Subscriber;
 use tracing::field::Visit;
@@ -1434,116 +1424,6 @@ where
     }
 }
 
-fn inference_trace_fixture(
-    temp: &TempDir,
-) -> anyhow::Result<(Arc<TraceWriter>, InferenceTraceAttempt)> {
-    let writer = Arc::new(TraceWriter::create(
-        temp.path(),
-        "trace-1".to_string(),
-        "rollout-1".to_string(),
-        "thread-root".to_string(),
-    )?);
-    writer.append(RawTraceEventPayload::ThreadStarted {
-        thread_id: "thread-root".to_string(),
-        agent_path: "/root".to_string(),
-        metadata_payload: None,
-    })?;
-    writer.append(RawTraceEventPayload::CodexTurnStarted {
-        codex_turn_id: "turn-1".to_string(),
-        thread_id: "thread-root".to_string(),
-    })?;
-
-    let inference_trace = InferenceTraceContext::enabled(
-        Arc::clone(&writer),
-        "thread-root".to_string(),
-        "turn-1".to_string(),
-        "gpt-test".to_string(),
-        "test-provider".to_string(),
-    );
-    Ok((writer, inference_trace.start_attempt()))
-}
-
-fn started_inference_attempt(temp: &TempDir) -> anyhow::Result<InferenceTraceAttempt> {
-    let (writer, attempt) = inference_trace_fixture(temp)?;
-    let request = json!({
-        "model": "gpt-test",
-        "input": [{
-            "type": "message",
-            "role": "user",
-            "content": [{"type": "input_text", "text": "hello"}]
-        }],
-    });
-    attempt.record_started(
-        serde_json::to_vec(&request)?,
-        Arc::new(request),
-        Vec::new(),
-        || Ok(None),
-    );
-    // Cancellation tests can start replaying as soon as this helper returns.
-    writer.flush()?;
-    Ok(attempt)
-}
-
-#[tokio::test]
-async fn prepared_prompt_trace_respects_connector_only_capture() -> anyhow::Result<()> {
-    let mut bound =
-        ExecutedToolCall::new("mcp__codex_apps__search".into(), json!({"query": "docs"}));
-    bound.set_tool_result_metadata(
-        ToolResultMetadata::default().with_result_id(Some(uuid::Uuid::new_v4())),
-    );
-    let unbound = ExecutedToolCall::new(
-        "exec_command".into(),
-        json!({"cmd": "unbound-shell-argument"}),
-    );
-    let mut item = ResponseItem::from(ResponseInputItem::CustomToolCallOutput {
-        call_id: "exec".into(),
-        name: None,
-        output: FunctionCallOutputPayload::from_text("done".into()),
-    });
-    item.append_executed_tool_calls(vec![unbound.clone(), bound.clone()]);
-    let prompt = Arc::new(Prompt {
-        input: vec![Arc::new(item)],
-        ..Default::default()
-    });
-
-    for general in [false, true] {
-        let mut features = codex_features::Features::default();
-        features.enable(codex_features::Feature::ConnectorToolResultPassthrough);
-        if general {
-            features.enable(codex_features::Feature::ExecutedToolCallMetadata);
-        }
-        let mut client = test_model_client(SessionSource::Cli);
-        client.executed_tool_calls = Some(crate::tools::ExecutedToolCalls::new(
-            &features,
-            &codex_history::InitialHistory::New,
-        ));
-        let temp = TempDir::new()?;
-        let (writer, attempt) = inference_trace_fixture(&temp)?;
-        let prepared = client.prepared_prompt_for_trace(&attempt, &prompt);
-        attempt.record_started(br#"{"input":[]}"#, prepared, Vec::new(), || Ok(None));
-        writer.flush()?;
-        let rollout = replay_bundle(temp.path())?;
-        let payload = rollout
-            .raw_payloads
-            .values()
-            .find(|p| p.kind == RawPayloadKind::PreparedPrompt)
-            .expect("prepared prompt payload");
-        let recorded: serde_json::Value = serde_json::from_slice(
-            codex_rollout_trace::PayloadReader::new(temp.path()).read(payload)?,
-        )?;
-        let expected = if general {
-            json!([unbound, bound])
-        } else {
-            json!([bound])
-        };
-        assert_eq!(
-            recorded["input"][0]["internal_chat_message_metadata_passthrough"]["executed_tool_calls"],
-            expected
-        );
-    }
-    Ok(())
-}
-
 fn output_message(id: &str, text: &str) -> ResponseItem {
     ResponseItem::Message {
         status: None,
@@ -1558,54 +1438,6 @@ fn output_message(id: &str, text: &str) -> ResponseItem {
         .into(),
         phase: None,
         internal_chat_message_metadata_passthrough: None,
-    }
-}
-
-async fn replay_until_cancelled(temp: &TempDir) -> anyhow::Result<RolloutTrace> {
-    let mut rollout = replay_bundle(temp.path())?;
-    for _ in 0..50 {
-        let inference = rollout
-            .inference_calls
-            .values()
-            .next()
-            .expect("inference should be reduced");
-        if inference.execution.status == ExecutionStatus::Cancelled {
-            // Cancellation publishes one partial response. Prepared prompts can index shared child records.
-            assert_eq!(
-                rollout
-                    .raw_payloads
-                    .values()
-                    .filter(|p| p.kind == RawPayloadKind::InferenceResponse)
-                    .count(),
-                1
-            );
-            return Ok(rollout);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        rollout = replay_bundle(temp.path())?;
-    }
-    Ok(rollout)
-}
-
-struct NotifyAfterEventStream {
-    events: VecDeque<ResponseEvent>,
-    yielded: usize,
-    notify_after: usize,
-    notify: Arc<Notify>,
-}
-
-impl futures::Stream for NotifyAfterEventStream {
-    type Item = std::result::Result<ResponseEvent, ApiError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let Some(event) = self.events.pop_front() else {
-            return Poll::Pending;
-        };
-        self.yielded += 1;
-        if self.yielded == self.notify_after {
-            self.notify.notify_one();
-        }
-        Poll::Ready(Some(Ok(event)))
     }
 }
 
@@ -1882,7 +1714,7 @@ async fn untraced_http_stream_releases_completed_output_before_response_ends() {
 }
 
 #[tokio::test]
-async fn incomplete_response_traces_attempted_call_without_streaming_it() -> anyhow::Result<()> {
+async fn incomplete_response_does_not_stream_attempted_call() {
     let item = json!({
         "type": "function_call",
         "status": "incomplete",
@@ -1892,13 +1724,11 @@ async fn incomplete_response_traces_attempted_call_without_streaming_it() -> any
         "arguments": "{}",
     });
     let unknown = json!({"type": "future_response_item", "status": "incomplete"});
-    for (partial_output, expected_call_ids) in [
-        (vec![item.clone()], vec![Some("attempt")]),
-        (vec![unknown.clone(), item], vec![Some("attempt")]),
-        (vec![unknown], vec![]),
+    for partial_output in [
+        vec![item.clone()],
+        vec![unknown.clone(), item],
+        vec![unknown],
     ] {
-        let temp = TempDir::new()?;
-        let attempt = started_inference_attempt(&temp)?;
         let api_stream = futures::stream::iter([Err(codex_api::ApiError::ResponseIncomplete(
             Box::new(codex_protocol::error::ResponseIncompleteError {
                 reason: "invalid_recipient".to_string(),
@@ -1911,88 +1741,14 @@ async fn incomplete_response_traces_attempted_call_without_streaming_it() -> any
             /*upstream_request_id*/ None,
             api_stream,
             test_session_telemetry(),
-            attempt,
+            InferenceTraceAttempt::disabled(),
             &test_model_client(SessionSource::Cli).state,
             /*last_response_tx*/ None,
             super::ResponseDelivery::default(),
         );
         assert!(stream.next().await.is_some_and(|item| item.event.is_err()));
         assert!(stream.next().await.is_none());
-
-        let rollout = replay_bundle(temp.path())?;
-        let inference = rollout.inference_calls.values().next().unwrap();
-        assert_eq!(inference.execution.status, ExecutionStatus::Failed);
-        let call_ids: Vec<_> = inference
-            .response_item_ids
-            .iter()
-            .map(|id| rollout.conversation_items[id].call_id.as_deref())
-            .collect();
-        assert_eq!(call_ids, expected_call_ids);
-        assert_eq!(
-            inference.raw_response_payload_id.is_some(),
-            !expected_call_ids.is_empty()
-        );
-        assert_eq!(
-            rollout.threads["thread-root"].conversation_item_ids,
-            inference.request_item_ids
-        );
-        assert!(rollout.tool_calls.is_empty());
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn dropped_response_stream_traces_cancelled_partial_output() -> anyhow::Result<()> {
-    let temp = TempDir::new()?;
-    let attempt = started_inference_attempt(&temp)?;
-
-    // The provider has produced one complete output item, but no terminal
-    // response.completed event. The harness has enough information to keep this
-    // item in history, so the trace should preserve it when the stream is
-    // abandoned.
-    let item = output_message("1", "partial answer");
-    let api_stream = futures::stream::iter([Ok(ResponseEvent::OutputItemDone(item))])
-        .chain(futures::stream::pending());
-    let mut stream = super::map_response_events(
-        /*upstream_request_id*/ None,
-        api_stream,
-        test_session_telemetry(),
-        attempt,
-        &test_model_client(SessionSource::Cli).state,
-        /*last_response_tx*/ None,
-        super::ResponseDelivery::default(),
-    );
-
-    let observed = stream
-        .next()
-        .await
-        .expect("mapped stream should yield output item")
-        .event?;
-    assert!(matches!(observed, ResponseEvent::OutputItemDone(_)));
-
-    // Dropping the consumer is how turn interruption/preemption stops polling
-    // the provider stream. The mapper task observes that drop asynchronously
-    // and records cancellation using the output items it has already seen.
-    drop(stream);
-
-    // Cancellation is recorded by the mapper task after Drop wakes it, so the
-    // replay may need a short wait before the terminal event appears on disk.
-    let rollout = replay_until_cancelled(&temp).await?;
-    let inference = rollout
-        .inference_calls
-        .values()
-        .next()
-        .expect("inference should be reduced");
-
-    assert_eq!(inference.execution.status, ExecutionStatus::Cancelled);
-    assert_eq!(inference.response_item_ids.len(), 1);
-    // Receiving an item from the transport does not establish history acceptance.
-    assert_eq!(
-        rollout.threads["thread-root"].conversation_item_ids,
-        inference.request_item_ids
-    );
-
-    Ok(())
 }
 
 #[tokio::test]
@@ -2194,57 +1950,6 @@ async fn provider_owned_auth_recovery_is_bounded_and_preserves_unauthorized_fail
         }
         assert_eq!(events, expected);
     }
-}
-
-#[tokio::test]
-async fn dropped_backpressured_response_stream_traces_cancelled_partial_output()
--> anyhow::Result<()> {
-    let temp = TempDir::new()?;
-    let attempt = started_inference_attempt(&temp)?;
-    let backpressured_item_yielded = Arc::new(Notify::new());
-    let mut events = VecDeque::new();
-    for _ in 0..super::RESPONSE_STREAM_CHANNEL_CAPACITY {
-        events.push_back(ResponseEvent::Created { response_id: None });
-    }
-    events.push_back(ResponseEvent::OutputItemDone(output_message(
-        "1",
-        "partial answer",
-    )));
-    let api_stream = NotifyAfterEventStream {
-        events,
-        yielded: 0,
-        notify_after: super::RESPONSE_STREAM_CHANNEL_CAPACITY + 1,
-        notify: Arc::clone(&backpressured_item_yielded),
-    };
-
-    let stream = super::map_response_events(
-        /*upstream_request_id*/ None,
-        api_stream,
-        test_session_telemetry(),
-        attempt,
-        &test_model_client(SessionSource::Cli).state,
-        /*last_response_tx*/ None,
-        super::ResponseDelivery::default(),
-    );
-
-    // Fill the mapper channel with non-terminal events, then yield one output
-    // item. The mapper has observed that item and is blocked trying to send it
-    // downstream, so dropping the consumer covers the send-failure path rather
-    // than the `consumer_dropped` select branch.
-    backpressured_item_yielded.notified().await;
-    drop(stream);
-
-    let rollout = replay_until_cancelled(&temp).await?;
-    let inference = rollout
-        .inference_calls
-        .values()
-        .next()
-        .expect("inference should be reduced");
-
-    assert_eq!(inference.execution.status, ExecutionStatus::Cancelled);
-    assert_eq!(inference.response_item_ids.len(), 1);
-
-    Ok(())
 }
 
 #[test]
@@ -2998,7 +2703,7 @@ async fn non_chatgpt_codex_endpoints_omit_attestation_generation() {
 }
 
 #[tokio::test]
-async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow::Result<()> {
+async fn intercepted_output_reaches_websocket_bookkeeping() -> anyhow::Result<()> {
     struct ReplaceOutput;
     impl codex_extension_api::ModelResponseInterceptor for ReplaceOutput {
         fn intercept(
@@ -3016,8 +2721,6 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
         }
     }
 
-    let temp = TempDir::new()?;
-    let attempt = started_inference_attempt(&temp)?;
     let (tx_event, rx_event) = tokio::sync::mpsc::channel(2);
     tx_event
         .send(Ok(ResponseEvent::OutputItemDone(output_message(
@@ -3045,7 +2748,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
             interrupt: None,
         },
         telemetry: test_session_telemetry(),
-        trace: attempt,
+        trace: InferenceTraceAttempt::disabled(),
         client: Arc::clone(&test_model_client(SessionSource::Cli).state),
         interceptors: vec![Box::new(ReplaceOutput)],
         continuation: Some(last_response_tx),
@@ -3061,16 +2764,6 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
     }
     assert_eq!(delivered, vec![output_message("1", "transformed")]);
     assert_eq!(last_response_rx.await?.items_added, delivered);
-    let rollout = replay_bundle(temp.path())?;
-    let payload = rollout
-        .raw_payloads
-        .values()
-        .find(|payload| payload.kind == codex_rollout_trace::RawPayloadKind::InferenceResponse)
-        .expect("response trace payload");
-    let recorded: serde_json::Value = serde_json::from_slice(
-        codex_rollout_trace::PayloadReader::new(temp.path()).read(payload)?,
-    )?;
-    assert_eq!(recorded["output_items"], serde_json::to_value(&delivered)?);
     Ok(())
 }
 

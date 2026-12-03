@@ -51,11 +51,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::W3cTraceContext;
 use codex_protocol::user_input::UserInput;
-use codex_rollout_trace::ConversationPart;
 use codex_rollout_trace::InferenceTraceContext;
-use codex_rollout_trace::RawTraceEventPayload;
-use codex_rollout_trace::TraceWriter;
-use codex_rollout_trace::replay_bundle;
 use core_test_support::TestCodexResponsesRequestKind;
 use core_test_support::ThreadIdle;
 use core_test_support::load_default_config_for_test;
@@ -908,7 +904,7 @@ async fn responses_websocket_request_prewarm_uses_caller_supplied_metadata() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_websocket_request_prewarm_traces_logical_request() {
+async fn responses_websocket_request_prewarm_continues_across_two_turns() {
     skip_if_no_network!();
 
     let server = start_websocket_server(vec![vec![
@@ -937,38 +933,6 @@ async fn responses_websocket_request_prewarm_traces_logical_request() {
         .await
         .expect("websocket prewarm failed");
 
-    let trace_dir = TempDir::new().expect("trace dir");
-    let writer = Arc::new(
-        TraceWriter::create(
-            trace_dir.path(),
-            "trace-1".to_string(),
-            harness.session_id.to_string(),
-            harness.thread_id.to_string(),
-        )
-        .expect("trace writer"),
-    );
-    writer
-        .append(RawTraceEventPayload::ThreadStarted {
-            thread_id: harness.thread_id.to_string(),
-            agent_path: "/root".to_string(),
-            metadata_payload: None,
-        })
-        .expect("thread started");
-    writer
-        .append(RawTraceEventPayload::CodexTurnStarted {
-            codex_turn_id: "turn-1".to_string(),
-            thread_id: harness.thread_id.to_string(),
-        })
-        .expect("turn started");
-
-    let inference_trace = InferenceTraceContext::enabled(
-        Arc::clone(&writer),
-        harness.thread_id.to_string(),
-        "turn-1".to_string(),
-        harness.model_info.slug.clone(),
-        "test-provider".to_string(),
-    );
-
     let responses_metadata = turn_metadata(&harness, /*turn_id*/ None);
     let mut stream = client_session
         .stream(
@@ -979,7 +943,7 @@ async fn responses_websocket_request_prewarm_traces_logical_request() {
             harness.summary,
             /*service_tier*/ None,
             &responses_metadata,
-            &inference_trace,
+            &InferenceTraceContext::disabled(),
         )
         .await
         .expect("websocket stream failed");
@@ -1004,7 +968,7 @@ async fn responses_websocket_request_prewarm_traces_logical_request() {
             harness.summary,
             /*service_tier*/ None,
             &responses_metadata,
-            &inference_trace,
+            &InferenceTraceContext::disabled(),
         )
         .await
         .expect("second websocket stream");
@@ -1021,52 +985,13 @@ async fn responses_websocket_request_prewarm_traces_logical_request() {
     assert_eq!(follow_up["previous_response_id"].as_str(), Some("warm-1"));
     assert_eq!(follow_up["input"], serde_json::json!([]));
 
-    writer.flush().expect("publish the live trace");
-    let rollout = replay_bundle(trace_dir.path()).expect("replay trace");
-    let mut reader = codex_rollout_trace::PayloadReader::new(trace_dir.path());
-    assert_eq!(rollout.inference_calls.len(), 2);
-    for (index, response_id, previous, wire_items, prepared_items) in
-        [(1, "resp-1", "warm-1", 0, 1), (2, "resp-2", "resp-1", 1, 2)]
-    {
-        let call = rollout
-            .inference_calls
-            .values()
-            .find(|call| call.response_id.as_deref() == Some(response_id))
-            .unwrap();
-        let outgoing = connection[index].body_json();
-        assert_eq!(
-            reader
-                .read_json(&rollout.raw_payloads[&call.raw_request_payload_id])
-                .unwrap(),
-            outgoing
-        );
-        assert_eq!(outgoing["previous_response_id"], previous);
-        assert_eq!(outgoing["input"].as_array().unwrap().len(), wire_items);
-        let prepared = reader
-            .read_json(&rollout.raw_payloads[&call.prepared_prompt_payload_id])
-            .unwrap();
-        assert_eq!(prepared["base_instructions"]["text"], "Base rules");
-        assert_eq!(
-            prepared["input"],
-            serde_json::to_value(&prompt.input[..prepared_items]).unwrap()
-        );
-        if index == 2 {
-            assert_eq!(
-                prepared["input"][1]["internal_chat_message_metadata_passthrough"]["content_item_metadata"],
-                attribution
-            );
-            assert!(outgoing["input"][0]["internal_chat_message_metadata_passthrough"]["content_item_metadata"].is_null());
-        }
-        assert_eq!(call.request_item_ids.len(), prepared_items + 1);
-        assert_eq!(
-            rollout.conversation_items[&call.request_item_ids[1]]
-                .body
-                .parts,
-            vec![ConversationPart::Text {
-                text: "hello".to_string()
-            }]
-        );
-    }
+    let outgoing = connection[2].body_json();
+    assert_eq!(outgoing["previous_response_id"], "resp-1");
+    assert_eq!(outgoing["input"].as_array().unwrap().len(), 1);
+    assert!(
+        outgoing["input"][0]["internal_chat_message_metadata_passthrough"]["content_item_metadata"]
+            .is_null()
+    );
 
     server.shutdown().await;
 }

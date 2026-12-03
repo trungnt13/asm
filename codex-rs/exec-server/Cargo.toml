@@ -106,7 +106,7 @@ codex-utils-cargo-bin = { workspace = true }
 codex-windows-sandbox-test-support = { workspace = true }
 ctor = { workspace = true }
 http = { workspace = true }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 pretty_assertions = { workspace = true }
 rcgen = { workspace = true }
 rustls = { workspace = true }

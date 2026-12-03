@@ -23,6 +23,8 @@ otlp = [
     "dep:opentelemetry-http",
     "dep:opentelemetry-otlp",
     "opentelemetry_sdk/experimental_trace_batch_span_processor_with_async_runtime",
+    "opentelemetry_sdk/internal-logs",
+    "opentelemetry_sdk/logs",
     "opentelemetry_sdk/rt-tokio",
     "reqwest/blocking",
 ]
@@ -59,9 +61,7 @@ opentelemetry-otlp = { workspace = true, optional = true, features = [
 ]}
 opentelemetry_sdk = { workspace = true, features = [
     "experimental_metrics_custom_reader",
-    "logs",
     "metrics",
-    "testing",
     "trace",
 ] }
 http = { workspace = true }

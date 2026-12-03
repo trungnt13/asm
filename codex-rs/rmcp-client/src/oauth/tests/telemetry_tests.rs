@@ -194,8 +194,13 @@ fn expected_metric(count: u64, tags: &[(&str, &str)]) -> MetricRecord {
 fn test_metrics() -> Result<codex_otel::MetricsClient> {
     Ok(codex_otel::install_global_metrics(
         codex_otel::MetricsClient::new(
-            codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
-                .with_runtime_reader(),
+            codex_otel::MetricsConfig::in_memory(
+                "test",
+                "test",
+                "1",
+                opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+            )
+            .with_runtime_reader(),
         )?,
     ))
 }

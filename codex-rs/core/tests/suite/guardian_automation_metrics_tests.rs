@@ -24,7 +24,13 @@ async fn guardian_metrics_distinguish_automation_main_and_subagent_turns() -> Re
         .build_with_auto_env(&server)
         .await?;
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?;
     let mut expected = BTreeMap::new();
     for source in [

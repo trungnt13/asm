@@ -617,8 +617,13 @@ async fn mcp_tool_call_exports_intended_error_to_metrics_and_span(
 
     let (session, turn_context) = make_session_and_context().await;
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "mcp-error-test", "1", Default::default())
-            .with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "mcp-error-test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )
     .expect("metrics client");
     let telemetry = turn_context
