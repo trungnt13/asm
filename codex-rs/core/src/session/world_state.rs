@@ -583,7 +583,7 @@ impl Session {
                         .multi_agent_v2
                         .subagent_model_list
                         .as_deref(),
-                    &turn_context.subagent_context_windows,
+                    &turn_context.subagent_model_catalog_details,
                 )
             } else {
                 ModelCatalogState::default()

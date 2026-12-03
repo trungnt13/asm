@@ -63,6 +63,7 @@ pub(crate) fn turn_model_catalog(
     mut active_models: Vec<ModelInfo>,
     base_catalog: Option<(&dyn ModelsManager, Vec<ModelInfo>)>,
     config: &Config,
+    parent_model: &str,
     version: MultiAgentVersion,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
     let base_provider = base_catalog
@@ -116,7 +117,7 @@ pub(crate) fn turn_model_catalog(
     if !config.include_model_catalog_in_spawn_agent_list {
         return (presets, Arc::default());
     }
-    let windows = advertised_models(
+    let details = advertised_models(
         &presets,
         version,
         config.multi_agent_v2.subagent_model_list.as_deref(),
@@ -124,18 +125,29 @@ pub(crate) fn turn_model_catalog(
     .unwrap_or_default()
     .into_iter()
     .map(|model| {
-        (
-            model.model.clone(),
-            resolved_context_window_label(
-                config,
-                &model.model,
-                metadata.get(&model.model).and_then(|(_, window)| *window),
-                base_provider,
-            ),
-        )
+        let id = &model.model;
+        let route = config.resolve_subagent_model_route(id).ok();
+        let mut label = resolved_context_window_label(
+            config,
+            id,
+            metadata.get(id).and_then(|(_, window)| *window),
+            base_provider,
+            route,
+        );
+        let supports_full_history = route.is_some_and(|route| {
+            let child_provider = match route {
+                SubagentModelRoute::Provider(id) | SubagentModelRoute::BaseProvider(id) => id,
+                SubagentModelRoute::NativeRuntime => config.model_provider_id.as_str(),
+            };
+            config.supports_full_history_spawn(parent_model, id, child_provider)
+        });
+        if !supports_full_history {
+            label.push_str(" `fork_turns=\"all\"` unsupported; use `none`.");
+        }
+        (id.clone(), label)
     })
     .collect();
-    (presets, Arc::new(windows))
+    (presets, Arc::new(details))
 }
 
 fn configured_window(config: &Config, model: &str) -> Option<i64> {
@@ -146,8 +158,8 @@ fn configured_window(config: &Config, model: &str) -> Option<i64> {
         .or_else(|| config.inherited_subagent_context_window())
 }
 
-pub(crate) fn context_window_label<'a>(windows: &'a HashMap<String, String>, id: &str) -> &'a str {
-    windows.get(id).map_or("Context: unknown.", String::as_str)
+pub(crate) fn model_catalog_details<'a>(details: &'a HashMap<String, String>, id: &str) -> &'a str {
+    details.get(id).map_or("Context: unknown.", String::as_str)
 }
 
 fn resolved_context_window_label(
@@ -155,9 +167,10 @@ fn resolved_context_window_label(
     model: &str,
     active_window: Option<i64>,
     base_provider: Option<&str>,
+    route: Option<SubagentModelRoute<'_>>,
 ) -> String {
-    match config.resolve_subagent_model_route(model) {
-        Ok(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
+    match route {
+        Some(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
             Some((NativeRuntime::ClaudeCode, _)) => config
                 .subagent_model_context_windows
                 .get(model)
@@ -168,7 +181,7 @@ fn resolved_context_window_label(
             Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
             None => "Context: unknown.".to_string(),
         },
-        Ok(SubagentModelRoute::Provider(provider_id))
+        Some(SubagentModelRoute::Provider(provider_id))
             if provider_id != config.model_provider_id
                 && Some(provider_id) != base_provider
                 && config.model_catalog.is_none() =>
@@ -185,10 +198,10 @@ fn resolved_context_window_label(
             };
             context_window_text(tokens)
         }
-        Ok(SubagentModelRoute::Provider(_) | SubagentModelRoute::BaseProvider(_)) => {
+        Some(SubagentModelRoute::Provider(_) | SubagentModelRoute::BaseProvider(_)) => {
             context_window_text(active_window)
         }
-        Err(_) => "Context: unknown.".to_string(),
+        None => "Context: unknown.".to_string(),
     }
 }
 

@@ -436,7 +436,7 @@ pub struct TurnContext {
     // so owner-provided environment settings govern the remaining sandbox decisions.
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
     pub(crate) available_models: Vec<ModelPreset>,
-    pub(crate) subagent_context_windows: Arc<HashMap<String, String>>,
+    pub(crate) subagent_model_catalog_details: Arc<HashMap<String, String>>,
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
@@ -551,7 +551,7 @@ impl TurnContext {
             originator: self.originator.clone(),
             initial_environments: self.initial_environments.clone(),
             available_models,
-            subagent_context_windows: Arc::default(),
+            subagent_model_catalog_details: Arc::default(),
             current_date: self.current_date.clone(),
             timezone: self.timezone.clone(),
             app_server_client_name: self.app_server_client_name.clone(),
@@ -985,11 +985,12 @@ impl TurnContext {
             )
             .await
             .models;
-        let (available_models, subagent_context_windows) = turn_model_catalog(
+        let (available_models, subagent_model_catalog_details) = turn_model_catalog(
             models_manager.as_ref(),
             active_models,
             /*base_catalog*/ None,
             &config,
+            &model_info.slug,
             self.multi_agent_version,
         );
         let model_info = Arc::new(model_info);
@@ -1043,7 +1044,7 @@ impl TurnContext {
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             available_models,
-            subagent_context_windows,
+            subagent_model_catalog_details,
             final_output_json_schema: self.final_output_json_schema.clone(),
             prompt_cache_ttl: self.prompt_cache_ttl,
             turn_metadata_state: self.turn_metadata_state.clone(),
@@ -1233,11 +1234,12 @@ impl Session {
         let model_info = &step_settings.model_info;
         let session_telemetry_for_context = step_settings.telemetry(session_telemetry);
         let session_source = session_configuration.session_source.clone();
-        let (available_models, subagent_context_windows) = turn_model_catalog(
+        let (available_models, subagent_model_catalog_details) = turn_model_catalog(
             models_manager.as_ref(),
             models_manager.try_get_remote_models().unwrap_or_default(),
             base_catalog,
             &per_turn_config,
+            &model_info.slug,
             multi_agent_version,
         );
 
@@ -1348,7 +1350,7 @@ impl Session {
             network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
             available_models,
-            subagent_context_windows,
+            subagent_model_catalog_details,
             final_output_json_schema: None,
             prompt_cache_ttl: None,
             turn_metadata_state,

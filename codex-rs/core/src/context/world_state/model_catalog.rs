@@ -8,7 +8,7 @@ use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
 use crate::agent::model_catalog::CONTEXT_WINDOW_SCOPE;
-use crate::agent::model_catalog::context_window_label;
+use crate::agent::model_catalog::model_catalog_details;
 use crate::context::ContextualUserFragment;
 use crate::context::environment_context::push_xml_escaped_text;
 use codex_protocol::models::ContentItem;
@@ -37,7 +37,7 @@ impl ModelCatalogState {
         models: &[ModelPreset],
         multi_agent_version: MultiAgentVersion,
         configured: Option<&[String]>,
-        windows: &HashMap<String, String>,
+        model_details: &HashMap<String, String>,
     ) -> Self {
         let mut catalog = String::new();
         let mut models = match crate::agent::model_catalog::advertised_models(
@@ -75,7 +75,7 @@ impl ModelCatalogState {
         let mut rows = Vec::new();
         let mut remaining = body_budget - catalog.len();
         for model in models {
-            let mut line = context_window_label(windows, &model.model).to_owned();
+            let mut line = model_catalog_details(model_details, &model.model).to_owned();
             if !model.supported_reasoning_efforts.is_empty() {
                 line.push_str(" Reasoning efforts: ");
                 for (index, preset) in model.supported_reasoning_efforts.iter().enumerate() {

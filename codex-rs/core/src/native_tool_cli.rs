@@ -54,11 +54,7 @@ async fn call_native_tool() -> anyhow::Result<Value> {
                 let name = arguments
                     .get(/*index*/ 1)
                     .context("Missing ASM tool name")?;
-                let id = arguments.get(/*index*/ 2);
-                (
-                    "/call",
-                    json!({"name":name,"arguments":body,"nativeToolUseId":id}),
-                )
+                ("/call", json!({"name":name,"arguments":body}))
             }
         }
         _ => bail!("Usage: --asm-native-tools list | call <name> (JSON arguments on stdin)"),
