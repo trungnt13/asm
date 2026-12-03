@@ -35,6 +35,7 @@ pub(crate) fn model_supports_multi_agent_backend(
 
 pub(crate) struct SpawnConfigOptions<'a> {
     pub(crate) full_history_fork: bool,
+    pub(crate) requested_full_history: bool,
     pub(crate) role_name: Option<&'a str>,
     pub(crate) model: Option<&'a str>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
@@ -105,14 +106,16 @@ pub(crate) async fn prepare_agent_spawn_config(
         config.apply_external_model_provider()
     }
     .map_err(|err| err.to_string())?;
+    if options.requested_full_history {
+        config.validate_full_history_spawn(
+            &step_context.settings.model_info.slug,
+            &turn.config.model_provider_id,
+        )?;
+    }
     config
         .validate_external_subagent_model()
         .map_err(|err| err.to_string())?;
     let changed_provider = config.model_provider_id != turn.config.model_provider_id;
-    if !turn.multi_agent_version.uses_v2_runtime() && options.full_history_fork && changed_provider
-    {
-        return Err("Cross-provider subagents require fork_turns=none".to_string());
-    }
     let model = config
         .model
         .as_deref()

@@ -1,7 +1,6 @@
 //! Loads stored agent context and prepares the history a child inherits when it forks.
 
 use crate::agent::control::LocalAgentRuntime;
-use crate::agent::types::NativeForkCut;
 use crate::agent::types::SpawnAgentOptions;
 use crate::compact_remote_v2::retained_client_items;
 use crate::config::Config;
@@ -24,7 +23,6 @@ use crate::context_manager::estimate_item_token_count_with_audio;
 use crate::context_manager::strip_audio_when_unsupported;
 use crate::context_manager::strip_images_when_unsupported;
 use crate::external_runtime::is_native_model;
-use crate::handoff::PortableHistory;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::FileAudioDurations;
 use crate::session::file_audio;
@@ -364,7 +362,6 @@ pub(super) async fn load_agent_model_context(
 pub(super) struct ForkedHistory {
     pub(super) initial_history: InitialHistory,
     pub(super) history_mode: Option<ThreadHistoryMode>,
-    pub(super) portable: Option<PortableHistory>,
     pub(super) limit: Option<ChildForkLimit>,
 }
 
@@ -453,6 +450,10 @@ pub(super) async fn prepare_forked_history(
 
     let parent_thread_id = *parent_thread_id;
     let parent_thread = state.get_thread(parent_thread_id).await?;
+    let parent = parent_thread.config_snapshot().await;
+    config
+        .validate_full_history_spawn(&parent.model, &parent.model_provider_id)
+        .map_err(CodexErr::InvalidRequest)?;
     let (subagent_developer_instructions, parent_developer_instructions) = match (
         multi_agent_version,
         config
@@ -481,46 +482,9 @@ pub(super) async fn prepare_forked_history(
         (MultiAgentVersion::Disabled | MultiAgentVersion::V1, _)
         | (MultiAgentVersion::V2 | MultiAgentVersion::V3, _) => (None, None),
     };
-    let parent = parent_thread.config_snapshot().await;
     let parent_history_mode = parent.history_mode;
     let destination_history_mode = matches!(parent_history_mode, ThreadHistoryMode::Paginated)
         .then_some(ThreadHistoryMode::Paginated);
-    let retain = |item: &ResponseItemEnvelope| item.child_retention() != Some(false);
-    let max_history_bytes = config.handoff.max_history_bytes.get();
-    let project_rollout = |history: &InitialHistory| {
-        crate::handoff::project(history, parent_history_mode, max_history_bytes, retain)
-    };
-    let hidden_handoff = |items: Vec<ResponseItemEnvelope>| ForkedHistory {
-        limit: config.max_child_fork_percent.map(|percent| ChildForkLimit {
-            percent,
-            inherited_item_count: items.len(),
-            audio_durations: Arc::default(),
-        }),
-        initial_history: InitialHistory::Forked(
-            items.into_iter().map(RolloutItem::ResponseItem).collect(),
-        ),
-        history_mode: destination_history_mode,
-        portable: Some(PortableHistory::Hidden),
-    };
-    if multi_agent_version.uses_v2_runtime() {
-        if let Some(cut) = &options.native_fork_cut {
-            let items = match cut {
-                NativeForkCut::Rollout(history) => project_rollout(history),
-                NativeForkCut::LivePrefix { items, len } => {
-                    let prefix = items.get(..*len).ok_or_else(|| {
-                        CodexErr::InvalidRequest("Invalid active native history prefix".into())
-                    })?;
-                    crate::handoff::project_items(prefix, max_history_bytes, retain)
-                }
-            }?;
-            return Ok(hidden_handoff(items));
-        }
-        if is_native_model(&parent.model) && parent_thread.has_active_turn().await {
-            return Err(CodexErr::InvalidRequest(
-                "Cannot fork without a verified active native history snapshot".into(),
-            ));
-        }
-    }
     // Flush asynchronous rollout writes before snapshotting stored history.
     parent_thread.ensure_rollout_materialized().await;
     parent_thread.flush_rollout().await?;
@@ -528,11 +492,6 @@ pub(super) async fn prepare_forked_history(
         load_agent_model_context(state, parent_thread_id, parent_history_mode)
             .await?
             .items;
-    if multi_agent_version.uses_v2_runtime()
-        && requires_handoff(Some(&parent.model), &parent.model_provider_id, config)
-    {
-        return project_rollout(&InitialHistory::Forked(forked_rollout_items)).map(hidden_handoff);
-    }
 
     let multi_agent_v2_usage_hint_texts_to_filter: Vec<String> =
         if multi_agent_version.uses_v2_runtime() {
@@ -722,7 +681,6 @@ pub(super) async fn prepare_forked_history(
     Ok(ForkedHistory {
         initial_history: InitialHistory::Forked(forked_rollout_items),
         history_mode: destination_history_mode,
-        portable: None,
         limit,
     })
 }

@@ -2187,7 +2187,6 @@ impl ThreadManager {
                 &options.initial_history,
                 source_history_mode,
                 options.config.handoff.max_history_bytes.get(),
-                |_| true,
             )?;
             fork_persistence = ForkPersistence::Copied;
             options.initial_history = InitialHistory::Forked(

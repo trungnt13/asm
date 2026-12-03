@@ -18,6 +18,35 @@ pub(crate) enum SubagentModelRoute<'a> {
 }
 
 impl Config {
+    pub(crate) fn supports_full_history_spawn(
+        &self,
+        parent_model: &str,
+        child_model: &str,
+        child_provider: &str,
+    ) -> bool {
+        supports_full_history_spawn(
+            parent_model,
+            &self.model_provider_id,
+            child_model,
+            child_provider,
+        )
+    }
+
+    pub(crate) fn validate_full_history_spawn(
+        &self,
+        parent_model: &str,
+        parent_provider: &str,
+    ) -> Result<(), String> {
+        let child_model = self.model.as_deref().unwrap_or(parent_model);
+        let child_provider = &self.model_provider_id;
+        if supports_full_history_spawn(parent_model, parent_provider, child_model, child_provider) {
+            return Ok(());
+        }
+        Err(format!(
+            "Cannot spawn `{child_model}` ({child_provider}) from `{parent_model}` ({parent_provider}) with fork_turns=\"all\". Use fork_turns=\"none\" and include a handoff package with the task, relevant context, constraints, and findings."
+        ))
+    }
+
     /// Keep the configured default when a request only overrides the active provider.
     pub fn set_subagent_base_model_provider_id(&mut self, provider_id: String) {
         self.base_model_provider_id = provider_id;
@@ -219,4 +248,15 @@ impl Config {
         }
         Ok(provider)
     }
+}
+
+fn supports_full_history_spawn(
+    parent_model: &str,
+    parent_provider: &str,
+    child_model: &str,
+    child_provider: &str,
+) -> bool {
+    parent_provider == child_provider
+        && !crate::external_runtime::is_native_model(parent_model)
+        && !crate::external_runtime::is_native_model(child_model)
 }

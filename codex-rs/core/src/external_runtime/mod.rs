@@ -1,5 +1,4 @@
 //! Thread-scoped lifecycle for the official CLI's native conversation and tools.
-mod active_handoff;
 mod activity;
 mod bridge;
 mod completion;
@@ -18,7 +17,6 @@ mod input;
 mod messages;
 mod portable;
 mod state;
-pub(crate) use active_handoff::active_handoff_history;
 use bridge::ExternalMessageBridge;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
@@ -894,15 +892,9 @@ async fn run_conversation(
             baseline.cursor_submitted = baseline.rendered.clone();
             turn.extension_data
                 .insert(CursorMailbox::new(runtime.checkpoint.input_count));
-            turn.extension_data
-                .insert(active_handoff::CursorHandoffCapture::default());
         }
         let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
         let mut stream = events::MessageStream::default();
-        let handoff_capture = active_handoff::HandoffCapture::default();
-        if native_runtime == NativeRuntime::ClaudeCode {
-            turn.extension_data.insert(handoff_capture.clone());
-        }
         stream.activity.messaging = true;
         stream.activity.server = native_runtime.id();
         // Only Claude accepts queued input during inference.
@@ -944,7 +936,6 @@ async fn run_conversation(
                         if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
                             &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
                             stream.submitted_steering_count += 1;
-                            handoff_capture.send_replace(None);
                         }
                     }
                     changed = mid_turn_delivery.changed(), if steering => {

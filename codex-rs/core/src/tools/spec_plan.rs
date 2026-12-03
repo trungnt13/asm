@@ -1517,7 +1517,9 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                     SpawnAgentHandlerV2::new(
                         SpawnAgentToolOptions {
                             available_models: turn_context.available_models.clone(),
-                            context_windows: Arc::clone(&turn_context.subagent_context_windows),
+                            model_catalog_details: Arc::clone(
+                                &turn_context.subagent_model_catalog_details,
+                            ),
                             subagent_model_list: turn_context
                                 .config
                                 .multi_agent_v2
