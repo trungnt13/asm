@@ -32,7 +32,6 @@ pub(crate) fn project(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
-    retain: impl Fn(&ResponseItemEnvelope) -> bool,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
     let reconstructed = ContextManager::reconstruct_rollout(
         history.get_rollout_items(),
@@ -40,18 +39,10 @@ pub(crate) fn project(
         |context_ids| ContextManager::new(context_ids, /*retention*/ None),
         TruncationPolicy::Bytes(0),
     );
-    project_items(&reconstructed.history, max_history_bytes, retain)
-}
-
-pub(crate) fn project_items(
-    items: &[ResponseItemEnvelope],
-    max_history_bytes: usize,
-    retain: impl Fn(&ResponseItemEnvelope) -> bool,
-) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
     let mut candidates = Vec::new();
     let mut last_source_turn = None;
     let mut turn_id = crate::session::new_submission_id();
-    for envelope in items.iter().filter(|item| retain(item)) {
+    for envelope in &reconstructed.history {
         let ResponseItem::Message {
             role,
             content,

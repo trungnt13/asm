@@ -130,19 +130,13 @@ pub(crate) fn resolve_usage_hints(
         }
 
         let base = message.text();
-        if base.is_empty() {
+        if base.is_empty() || config.disable_native_tools {
             return None;
-        }
-        if config.disable_native_tools {
-            return Some(MultiAgentRoleInstructions::concurrency_only(
-                config.max_concurrent_threads_per_session,
-            ));
         }
         Some(MultiAgentRoleInstructions::Composed {
             version: multi_agent_messages.role_version,
             base: base.to_owned(),
             omit_update_plan_instructions,
-            max_concurrency: config.max_concurrent_threads_per_session,
             wait_agent_enabled: config.wait_agent_enabled,
             expose_model_overrides: config.expose_spawn_agent_model_overrides
                 && !config.requires_spawn_agent_model(),

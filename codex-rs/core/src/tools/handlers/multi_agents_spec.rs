@@ -1,5 +1,5 @@
 use crate::agent::model_catalog::CONTEXT_WINDOW_SCOPE;
-use crate::agent::model_catalog::context_window_label;
+use crate::agent::model_catalog::model_catalog_details;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::JsonSchema;
@@ -22,7 +22,7 @@ const MAX_REASONING_EFFORT_CHARS_IN_SPAWN_AGENT_DESCRIPTION: usize = 64;
 #[derive(Debug, Clone)]
 pub struct SpawnAgentToolOptions {
     pub available_models: Vec<ModelPreset>,
-    pub(crate) context_windows: Arc<HashMap<String, String>>,
+    pub(crate) model_catalog_details: Arc<HashMap<String, String>>,
     pub subagent_model_list: Option<Vec<String>>,
     pub agent_type_description: String,
     pub expose_agent_type: bool,
@@ -40,7 +40,7 @@ impl Default for SpawnAgentToolOptions {
     fn default() -> Self {
         Self {
             available_models: Vec::new(),
-            context_windows: Arc::default(),
+            model_catalog_details: Arc::default(),
             subagent_model_list: None,
             agent_type_description: String::new(),
             expose_agent_type: true,
@@ -92,7 +92,7 @@ pub fn create_spawn_agent_tool_v2(
                 &options.available_models,
                 options.multi_agent_version,
                 options.subagent_model_list.as_deref(),
-                &options.context_windows,
+                &options.model_catalog_details,
                 heading,
             )
         });
@@ -514,7 +514,7 @@ If the parent transcript is not forked, include the context needed for the task 
     };
 
     let tool_description = format!(
-        "{tool_description}\nAcross providers or runtimes, `fork_turns=\"all\"` transfers visible user and assistant messages, not provider state. Native runtime models use their native instructions, tools and permissions. Cursor agents cannot call agent messaging tools; their final answer is still returned."
+        "{tool_description}\nUse `fork_turns=\"none\"` when the parent or child uses a native runtime or when their providers differ. Native runtime models use their native instructions, tools and permissions. Cursor agents cannot call agent messaging tools; their final answer is still returned."
     );
 
     if let Some(usage_hint_text) = usage_hint_text {
@@ -531,7 +531,7 @@ fn spawn_agent_models_description(
     models: &[ModelPreset],
     multi_agent_version: MultiAgentVersion,
     configured: Option<&[String]>,
-    windows: &HashMap<String, String>,
+    model_details: &HashMap<String, String>,
     heading: &str,
 ) -> String {
     let visible_models = match crate::agent::model_catalog::advertised_models(
@@ -581,8 +581,8 @@ fn spawn_agent_models_description(
         };
         let model_slug = &model.model;
         let description = &model.description;
-        let window = context_window_label(windows, model_slug);
-        let line = format!("\n- `{model_slug}`: {description}{reasoning_efforts_suffix} {window}");
+        let details = model_catalog_details(model_details, model_slug);
+        let line = format!("\n- `{model_slug}`: {description}{reasoning_efforts_suffix} {details}");
         if catalog.len() + line.len() + OMITTED_NOTICE.len() > MAX_RENDERED_BYTES {
             catalog.push_str(OMITTED_NOTICE);
             break;

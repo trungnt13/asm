@@ -65,7 +65,7 @@ fn resolved_root_usage_hint(config: &Config, request: &ResponsesRequest) -> Stri
         .into_iter()
         .rev()
         .find_map(|group| {
-            (group.len() == 1 && group[0].contains("available concurrency slots"))
+            (group.len() == 1 && group[0].starts_with("<multi_agent_role>"))
                 .then(|| group[0].clone())
         })
         .expect("resolved root usage hint should be a standalone developer message")
@@ -242,6 +242,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
                         "message": "Do the task",
                         "task_name": "worker",
                         "model": "missing-model",
+                        "fork_turns": "none",
                     })
                     .to_string(),
                 ),
@@ -288,11 +289,22 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     let expected = (1..=16)
         .map(|index| format!("picker-model-{index:02}"))
         .collect::<Vec<_>>();
-    assert_eq!(listed, expected);
     if model_catalog_in_context {
+        assert_eq!(listed, expected);
         assert!(!listing.contains(&"x".repeat(251)));
     } else {
-        assert!(listing.contains(&long_description));
+        // The schema list has a byte budget in addition to the model-count cap.
+        let (catalog, _) = listing
+            .trim_start()
+            .split_once("\n        Spawns an agent")
+            .expect("catalog followed by the tool description");
+        assert!(catalog.trim_end().len() <= 1_000);
+        assert_eq!(listed, expected[..listed.len()]);
+        assert_eq!(
+            catalog.contains("Additional model choices omitted."),
+            listed.len() < expected.len()
+        );
+        assert!(catalog.contains(&long_description));
     }
 
     let (output, _) = requests[1]
@@ -301,7 +313,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     assert_eq!(
         output,
         Some(format!(
-            "Unknown model `missing-model` for spawn_agent. Available models: {}",
+            "Unknown model `missing-model` for spawn_agent. Available models (up to 16 shown; list may be incomplete): {}",
             expected.join(", ")
         ))
     );
@@ -388,6 +400,7 @@ pub(super) async fn model_catalog_refresh_requests(
                     .expect("enable context catalogs");
             }
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
+            config.multi_agent_v2.subagent_model_list = Some(vec!["visible-model".to_string()]);
             config.include_model_catalog_in_spawn_agent_list =
                 include_model_catalog_in_spawn_agent_list;
             config.base_instructions = Some("Test model instructions.".to_string());

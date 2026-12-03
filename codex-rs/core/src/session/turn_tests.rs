@@ -215,7 +215,10 @@ async fn realtime_sampling_pairs_history_with_confirmed_input() {
                 session.services.image_store.as_ref(),
             )
             .await;
-        assert_eq!(legacy_notify_input_messages(&prompt), expected_text);
+        assert_eq!(
+            legacy_notify_input_messages(prompt.iter().map(AsRef::as_ref)),
+            expected_text
+        );
         assert_eq!(snapshot.native_realtime_origin, expected_origin);
     }
 }

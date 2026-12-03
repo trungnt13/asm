@@ -1195,7 +1195,6 @@ max_concurrent_threads_per_session = 17
     .expect("multi-agent v2 config should parse");
 
     let config = resolve_multi_agent_v2_config(&config_toml);
-    let concurrency_guidance = "There are 17 available concurrency slots, meaning that up to 17 agents can be active at once, including you.";
     let messages = ResolvedModelMessages::bundled().multi_agent();
     assert!(config.wait_agent_enabled);
     for wait_agent_enabled in [true, false] {
@@ -1209,7 +1208,6 @@ max_concurrent_threads_per_session = 17
                 .expect("default usage hints should be present")
                 .body()
                 .expect_text();
-            assert!(hint.contains(concurrency_guidance));
             assert_eq!(
                 hint.contains("When calling `wait_agent`, prefer longer waits"),
                 wait_agent_enabled
@@ -1273,7 +1271,7 @@ expose_spawn_agent_model_overrides = true
 }
 
 #[test]
-fn multi_agent_v2_disabled_native_tools_keep_only_concurrency() {
+fn multi_agent_v2_disabled_native_tools_omit_default_role_hints() {
     let mut config = resolve_multi_agent_v2_config(&ConfigToml::default());
     config.disable_native_tools = true;
     config.max_concurrent_threads_per_session = 17;
@@ -1286,13 +1284,7 @@ fn multi_agent_v2_disabled_native_tools_keep_only_concurrency() {
         let usage_hints = resolve_usage_hints(
             &config, messages, /*omit_update_plan_instructions*/ false,
         );
-        let expected = Some(
-            crate::context::MultiAgentRoleInstructions::concurrency_only(
-                /*max_concurrency*/ 17,
-            ),
-        );
-        assert_eq!(usage_hints.root, expected);
-        assert_eq!(usage_hints.subagent, expected);
+        assert!(usage_hints.root.is_none() && usage_hints.subagent.is_none());
     }
 }
 

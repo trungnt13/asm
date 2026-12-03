@@ -114,7 +114,7 @@ async function toolDefinitions(activeTurn) {
     return [name, {
       description,
       inputSchema,
-      async execute(args, { toolCallId } = {}) {
+      async execute(args) {
         if (active !== activeTurn || activeTurn.cancelled) {
           throw new Error("No active ASM tool turn.");
         }
@@ -122,7 +122,7 @@ async function toolDefinitions(activeTurn) {
           throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
         }
         try {
-          const result = await request("/call", { name, arguments: args, nativeToolUseId: toolCallId },
+          const result = await request("/call", { name, arguments: args },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
           const isError = result.isError === true;
@@ -568,7 +568,7 @@ async function prompt(frame, turn) {
         } else if (update.type === "thinking-completed") {
           emit({ type: "thinking_end" });
         } else if (update.type === "tool-call-started") {
-          emit({ type: "assistant_end", cursorToolCallId: update.callId });
+          emit({ type: "assistant_end" });
         }
       },
     });
