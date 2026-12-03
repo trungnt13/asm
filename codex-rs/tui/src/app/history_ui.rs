@@ -31,7 +31,7 @@ impl App {
             .downcast_mut::<history_cell::FinalMessageSeparator>()
             && let Some((thread_id, turn_id)) = completion.session_turn()
         {
-            let count = self.turn_agent_counts.count(thread_id, turn_id);
+            let count = self.threads.turn_agent_counts.count(thread_id, turn_id);
             completion.set_agent_count(count);
         }
         self.link_viewed_image(cell.as_mut());
@@ -257,7 +257,7 @@ impl App {
 
     fn reset_terminal_display_state(&mut self) {
         self.overlay = None;
-        self.turn_tips.dismiss();
+        self.threads.turn_tips.dismiss();
         self.chat_widget.warning_display_state.dismissed.clear();
         self.chat_widget.warning_display_state.transcript = Arc::default();
         self.chat_widget.warning_display_state.synced_cells = None;

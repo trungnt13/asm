@@ -1079,3 +1079,7 @@ impl ConfigEditsBuilder {
 #[cfg(test)]
 #[path = "edit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mcp_edit_tests.rs"]
+mod mcp_edit_tests;

@@ -111,6 +111,7 @@ use codex_protocol::protocol::W3cTraceContext;
 use codex_rollout::state_db::StateDbHandle;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_skills_extension::HostSkillsService;
+use codex_state::SessionModelIdMapping;
 use codex_thread_store::InheritedHistoryVisibility;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::LocalThreadStore;
@@ -156,6 +157,7 @@ static FORCE_TEST_THREAD_MANAGER_BEHAVIOR: AtomicBool = AtomicBool::new(false);
 type CapturedOps = Vec<(ThreadId, Op)>;
 type SharedCapturedOps = Arc<std::sync::Mutex<CapturedOps>>;
 pub(crate) type ThreadIdGenerator = Arc<dyn Fn() -> ThreadId + Send + Sync>;
+type ChildThreadIdGenerator = Box<dyn Fn(ThreadId) -> ThreadId + Send + Sync>;
 type AgentControlFactory =
     Arc<dyn Fn(ThreadId) -> BoxFuture<'static, CodexResult<Arc<dyn AgentControl>>> + Send + Sync>;
 
@@ -582,6 +584,7 @@ struct ThreadSpawnRequest {
     forked_from_thread_id: Option<ThreadId>,
     fork_persistence: ForkPersistence,
     inherited_environments: Option<TurnEnvironmentSnapshot>,
+    fork_model_id_mapping: Option<Arc<SessionModelIdMapping>>,
     inherited_instructions: Option<SessionInstructions>,
     inherited_exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
     user_shell_override: Option<crate::shell::Shell>,
@@ -607,6 +610,7 @@ impl ThreadSpawnRequest {
             forked_from_thread_id: None,
             fork_persistence: ForkPersistence::Copied,
             inherited_environments: None,
+            fork_model_id_mapping: None,
             inherited_instructions: None,
             inherited_exec_policy: None,
             user_shell_override: None,
@@ -670,6 +674,7 @@ pub(crate) struct ThreadManagerState {
     shared_thread_instructions: shared_instructions::SharedThreadInstructionsProviders,
     thread_created_tx: broadcast::Sender<ThreadId>,
     thread_id_generator: ThreadIdGenerator,
+    pub(crate) child_thread_id_generator: Option<ChildThreadIdGenerator>,
     agent_control_factory: Option<AgentControlFactory>,
     auth_manager: Arc<AuthManager>,
     runtime_auth: crate::runtime_auth::RuntimeAuthSlot,
@@ -775,6 +780,7 @@ impl ThreadManager {
                 shared_thread_instructions: Default::default(),
                 thread_created_tx,
                 thread_id_generator: default_thread_id_generator(),
+                child_thread_id_generator: None,
                 agent_control_factory: None,
                 model_catalog,
                 git_root_discovery: Arc::default(),
@@ -803,7 +809,7 @@ impl ThreadManager {
         }
     }
 
-    /// Generate every new thread identifier with the caller-provided factory.
+    /// Generate new thread IDs unless a local child has its own generator.
     pub fn with_thread_id_generator(
         mut self,
         generator: impl Fn() -> ThreadId + Send + Sync + 'static,
@@ -812,6 +818,20 @@ impl ThreadManager {
             unreachable!("thread ID generator must be set before thread manager is shared");
         };
         state.thread_id_generator = Arc::new(generator);
+        self
+    }
+
+    /// Use the parent's ID to allocate a local child ID before saving the spawn edge.
+    /// Install the generator before sharing the manager.
+    /// Without a parent or this callback, Core uses the regular thread ID generator.
+    pub fn with_child_thread_id_generator(
+        mut self,
+        generator: impl Fn(ThreadId) -> ThreadId + Send + Sync + 'static,
+    ) -> Self {
+        let Some(state) = Arc::get_mut(&mut self.state) else {
+            unreachable!("child thread ID generator must be set before thread manager is shared");
+        };
+        state.child_thread_id_generator = Some(Box::new(generator));
         self
     }
 
@@ -999,6 +1019,7 @@ impl ThreadManager {
                 shared_thread_instructions: Default::default(),
                 thread_created_tx,
                 thread_id_generator: default_thread_id_generator(),
+                child_thread_id_generator: None,
                 agent_control_factory: None,
                 model_catalog: model_catalog::ThreadModelCatalog::new(
                     provider,
@@ -2123,18 +2144,24 @@ impl ThreadManager {
         };
         // Capture the live source before later startup work can unload it. Keep
         // the fork's own providers, not the source's task-bound callback.
+        let session_source = options
+            .session_source
+            .as_ref()
+            .unwrap_or(&self.state.session_source);
+        let source = self
+            .state
+            .source_for_spawn(session_source, source_thread_id.filter(|_| !portable))
+            .await;
         let instructions = self
             .state
             .instructions_for_spawn(
-                options
-                    .session_source
-                    .as_ref()
-                    .unwrap_or(&self.state.session_source),
-                /*parent_thread_id*/ None,
-                source_thread_id.filter(|_| !portable),
+                session_source,
+                source.as_deref(),
                 options.thread_instructions_provider.clone(),
             )
             .await;
+        let fork_model_id_mapping =
+            source.map(|thread| Arc::clone(&thread.session.services.model_id_mapping));
         let multi_agent_version = self
             .state
             .effective_multi_agent_version_for_spawn(
@@ -2206,6 +2233,7 @@ impl ThreadManager {
         request.forked_from_thread_id = source_thread_id;
         request.fork_persistence = fork_persistence;
         request.inherited_instructions = Some(instructions);
+        request.fork_model_id_mapping = fork_model_id_mapping;
         let new_thread = self.state.spawn_thread(request).await?;
         if let Some(seed) = native_fork {
             new_thread.thread.session.external_runtime.seed_fork(seed);
@@ -2573,6 +2601,16 @@ impl ThreadManagerState {
         resolve_multi_agent_version(initial_history, inherited_multi_agent_version)
     }
 
+    async fn source_for_spawn(
+        &self,
+        session_source: &SessionSource,
+        source_id: Option<ThreadId>,
+    ) -> Option<Arc<CodexThread>> {
+        self.get_thread(session_source.parent_thread_id().or(source_id)?)
+            .await
+            .ok()
+    }
+
     /// Selects instruction sources for a newly spawned runtime without loading providers.
     ///
     /// Fresh roots, cold resumes, and root forks retain the global and any supplied
@@ -2585,21 +2623,11 @@ impl ThreadManagerState {
     async fn instructions_for_spawn(
         &self,
         session_source: &SessionSource,
-        parent_thread_id: Option<ThreadId>,
-        forked_from_thread_id: Option<ThreadId>,
+        source: Option<&CodexThread>,
         thread_provider: Option<Arc<dyn ThreadInstructionsProvider>>,
     ) -> SessionInstructions {
-        let inherited_thread_id = match session_source {
-            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                parent_thread_id, ..
-            }) => Some(*parent_thread_id),
-            _ => parent_thread_id.or(forked_from_thread_id),
-        };
-        let inherited = match inherited_thread_id {
-            Some(thread_id) => match self.get_thread(thread_id).await {
-                Ok(thread) => thread.session.inherited_instructions().await,
-                Err(_) => SessionInstructions::default(),
-            },
+        let inherited = match source {
+            Some(source) => source.session.inherited_instructions().await,
             None => SessionInstructions::default(),
         };
         if session_source.is_non_root_agent() {
@@ -2884,6 +2912,7 @@ impl ThreadManagerState {
             forked_from_thread_id,
             fork_persistence,
             inherited_environments,
+            fork_model_id_mapping,
             inherited_instructions,
             inherited_exec_policy,
             user_shell_override,
@@ -3212,10 +3241,12 @@ impl ThreadManagerState {
             Some(instructions) => instructions,
             None if isolation == SessionIsolation::Isolated => SessionInstructions::default(),
             None => {
+                let source = self
+                    .source_for_spawn(&session_source, parent_thread_id.or(forked_from_thread_id))
+                    .await;
                 self.instructions_for_spawn(
                     &session_source,
-                    parent_thread_id,
-                    forked_from_thread_id,
+                    source.as_deref(),
                     thread_instructions_provider,
                 )
                 .await
@@ -3505,6 +3536,7 @@ impl ThreadManagerState {
             dynamic_tools,
             metrics_service_name,
             inherited_environments,
+            inherited_model_id_mapping: fork_model_id_mapping,
             inherited_exec_policy: startup_context.exec_policy,
             parent_rollout_thread_trace: startup_context.parent_rollout_thread_trace,
             user_shell_override,

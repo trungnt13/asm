@@ -22,6 +22,7 @@ impl App {
             return;
         }
         if self
+            .threads
             .pending_thread_titles
             .contains_key(&(thread_id, ThreadTitleDestination::ExplicitAutoRename))
         {

@@ -3414,6 +3414,7 @@ mod tests {
             ApiError::ModelNotFound {
                 message: message(),
                 status: Some(http::StatusCode::NOT_FOUND),
+                subreason: None,
             },
             ApiError::InvalidPrompt { message: message() },
             ApiError::ContentPolicyViolation {

@@ -85,7 +85,7 @@ impl App {
         error: Option<codex_protocol::protocol::System1Error>,
         failure_episode: u64,
     ) {
-        if let Some(blank) = self.agents_overview.blank_sessions.get_mut(&thread_id)
+        if let Some(blank) = self.threads.overview.blank_sessions.get_mut(&thread_id)
             && revision > blank.session.system1_revision
         {
             blank.session.system1_enabled = enabled;
@@ -102,7 +102,7 @@ impl App {
             session.system1_error = error;
             session.system1_failure_episode = failure_episode;
         }
-        if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+        if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if enabled
                 && store.session.as_ref().is_some_and(|session| {

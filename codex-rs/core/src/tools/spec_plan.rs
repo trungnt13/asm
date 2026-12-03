@@ -9,6 +9,7 @@ use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
 use crate::tools::handlers::CurrentTimeHandler;
 use crate::tools::handlers::DynamicToolHandler;
+use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::ExecCommandHandler;
 use crate::tools::handlers::ExecCommandHandlerOptions;
 use crate::tools::handlers::GetContextRemainingHandler;
@@ -104,6 +105,21 @@ struct CoreToolPlanContext<'a> {
     tool_suggest_candidates: Option<&'a crate::tools::router::ToolSuggestCandidates>,
     wait_for_environment_tool_config: Option<&'a Arc<crate::WaitForEnvironmentToolConfig>>,
     default_agent_type_description: &'a str,
+}
+
+impl CoreToolPlanContext<'_> {
+    fn executor_environment_id_description(&self) -> Option<&'static str> {
+        let features = self.turn_context.config.features.get();
+        if features.enabled(Feature::PerEnvironmentContext) {
+            return Some(ENVIRONMENT_ID_DESCRIPTION);
+        }
+        // Preserve the legacy single-environment tool shape.
+        matches!(
+            tool_environment_mode(self.environments),
+            ToolEnvironmentMode::Multiple
+        )
+        .then_some(ENVIRONMENT_ID_DESCRIPTION)
+    }
 }
 
 #[instrument(level = "trace", skip_all)]
@@ -1183,6 +1199,7 @@ fn tool_environment_mode(environments: &TurnEnvironmentSnapshot) -> ToolEnvironm
 }
 
 fn should_include_windows_shell_guidance(environments: &TurnEnvironmentSnapshot) -> bool {
+    // TODO(anp): Give shell guidance per environment without changing the tool declaration.
     let mut environments = environments.turn_environments();
     let Some(environment) = environments.next() else {
         return false;
@@ -1205,7 +1222,6 @@ fn should_include_windows_shell_guidance(environments: &TurnEnvironmentSnapshot)
 fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
     let turn_context = context.turn_context;
     let features = turn_context.config.features.get();
-    let environment_mode = tool_environment_mode(context.environments);
     if !features.enabled(Feature::ShellTool)
         || matches!(context.model_info.shell_type, ConfigShellToolType::Disabled)
     {
@@ -1217,11 +1233,10 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
     }
     let exec_permission_approvals_enabled = features.enabled(Feature::ExecPermissionApprovals)
         && context.tool_policy.expose_additional_permissions;
-    let include_environment_id = matches!(environment_mode, ToolEnvironmentMode::Multiple);
     let options = ExecCommandHandlerOptions {
         allow_tty: features.enabled(Feature::UnifiedExecTty),
         exec_permission_approvals_enabled,
-        include_environment_id,
+        environment_id_description: context.executor_environment_id_description(),
         include_windows_shell_guidance: should_include_windows_shell_guidance(context.environments),
         has_powershell: context.environments.turn_environments().any(|environment| {
             environment
@@ -1276,6 +1291,7 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
     let turn_context = context.turn_context;
     let features = turn_context.config.features.get();
     let environment_mode = tool_environment_mode(context.environments);
+    let model_messages = ResolvedModelMessages::from_model(context.model_info);
 
     if turn_context.config.update_plan_enabled {
         registry.add(PlanHandler);
@@ -1316,7 +1332,6 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
                 )
             })
     {
-        let model_messages = ResolvedModelMessages::from_model(context.model_info);
         registry.add_with_exposure(
             RequestUserInputAsyncHandler {
                 description: model_messages
@@ -1345,15 +1360,23 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
         } else {
             ToolExposure::DirectModelOnly
         };
-        registry.add_with_exposure(SendMessageToUserAsyncHandler, exposure);
+        registry.add_with_exposure(
+            SendMessageToUserAsyncHandler::new(model_messages.send_message_to_user_async()),
+            exposure,
+        );
     }
 
     if features.enabled(Feature::RequestPermissionsTool) {
-        registry.add(RequestPermissionsHandler);
+        registry.add(RequestPermissionsHandler {
+            explicit_targeting: features.enabled(Feature::PerEnvironmentContext)
+                || matches!(
+                    tool_environment_mode(context.environments),
+                    ToolEnvironmentMode::Multiple
+                ),
+        });
     }
 
     if features.enabled(Feature::TokenBudget) {
-        let model_messages = ResolvedModelMessages::from_model(context.model_info);
         let messages = model_messages.context_management();
         registry.add_with_exposure(
             NewContextWindowHandler::new(
@@ -1435,7 +1458,6 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
     if features.enabled(Feature::ViewImage)
         && turn_context.provider.info().wire_api == codex_model_provider_info::WireApi::Responses
     {
-        let include_environment_id = matches!(environment_mode, ToolEnvironmentMode::Multiple);
         registry.add(ViewImageHandler::new(ViewImageToolOptions {
             can_request_original_image_detail: can_request_original_image_detail(
                 context.model_info,
@@ -1444,7 +1466,7 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, registry: &mut Tool
                 &turn_context.config.features,
                 context.model_info,
             ),
-            include_environment_id,
+            environment_id_description: context.executor_environment_id_description(),
         }));
     }
 }
