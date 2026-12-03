@@ -74,6 +74,18 @@ impl WorldStateSection for MultiAgentGuidanceState {
     const ID: &'static str = "multi_agent_guidance";
     type Snapshot = usize;
 
+    fn matches_legacy_fragment(role: &str, text: &str) -> bool {
+        role == "developer" && text.starts_with("<multi_agent_guidance>")
+    }
+
+    fn has_retained_fragment_matcher() -> bool {
+        true
+    }
+
+    fn matches_retained_fragment(role: &str, text: &str) -> bool {
+        Self::matches_legacy_fragment(role, text)
+    }
+
     fn render_diff(
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
@@ -83,9 +95,18 @@ impl WorldStateSection for MultiAgentGuidanceState {
         {
             return (None, Vec::new());
         }
-        let text = format!(
-            "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.</multi_agent_guidance>"
-        );
+        let text = if max_concurrency > 1 {
+            format!(
+                "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.</multi_agent_guidance>"
+            )
+        } else if matches!(
+            previous,
+            PreviousSectionState::Unknown | PreviousSectionState::Known(2..)
+        ) {
+            "<multi_agent_guidance>The previously provided multi-agent concurrency guidance no longer applies.</multi_agent_guidance>".to_owned()
+        } else {
+            return (None, Vec::new());
+        };
         let fragment = codex_context_fragments::RenderedFragment::new(
             "developer",
             codex_context_fragments::AnnotatedContent::text(
