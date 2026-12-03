@@ -322,10 +322,7 @@ impl ExecPolicyManager {
 
     #[instrument(level = "info", skip_all)]
     pub(crate) async fn load(config_stack: &ConfigLayerStack) -> Result<Self, ExecPolicyError> {
-        let (policy, warning) = load_exec_policy_with_warning(config_stack).await?;
-        if let Some(err) = warning.as_ref() {
-            tracing::warn!("failed to parse rules: {err}");
-        }
+        let policy = load_exec_policy(config_stack).await?;
         let source_requirements = config_stack.requirements().exec_policy.as_deref().cloned();
         Ok(Self::from_snapshot(
             Arc::new(policy),
@@ -658,71 +655,21 @@ pub async fn check_execpolicy_for_warnings(
     Ok(warning)
 }
 
-fn exec_policy_message_for_display(source: &codex_execpolicy::Error) -> String {
-    let message = source.to_string();
-    if let Some(line) = message
-        .lines()
-        .find(|line| line.trim_start().starts_with("error: "))
-    {
-        return line.to_owned();
-    }
-    if let Some(first_line) = message.lines().next()
-        && let Some((_, detail)) = first_line.rsplit_once(": starlark error: ")
-    {
-        return detail.trim().to_string();
-    }
-
-    message
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
-fn parse_starlark_line_from_message(message: &str) -> Option<(PathBuf, usize)> {
-    let first_line = message.lines().next()?.trim();
-    let (path_and_position, _) = first_line.rsplit_once(": starlark error:")?;
-
-    let mut parts = path_and_position.rsplitn(3, ':');
-    let _column = parts.next()?.parse::<usize>().ok()?;
-    let line = parts.next()?.parse::<usize>().ok()?;
-    let path = PathBuf::from(parts.next()?);
-
-    if line == 0 {
-        return None;
-    }
-
-    Some((path, line))
-}
-
 pub fn format_exec_policy_error_with_source(error: &ExecPolicyError) -> String {
     match error {
         ExecPolicyError::ParsePolicy { path, source } => {
-            let rendered_source = source.to_string();
-            let structured_location = source
-                .location()
-                .map(|location| (PathBuf::from(location.path), location.range.start.line));
-            let parsed_location = parse_starlark_line_from_message(&rendered_source);
-            let location = match (structured_location, parsed_location) {
-                (Some((_, 1)), Some((parsed_path, parsed_line))) if parsed_line > 1 => {
-                    Some((parsed_path, parsed_line))
-                }
-                (Some(structured), _) => Some(structured),
-                (None, parsed) => parsed,
+            let message = match source {
+                codex_execpolicy::Error::Parse { message, .. } => message.to_string(),
+                codex_execpolicy::Error::Rule(error) => error.to_string(),
             };
-            let message = exec_policy_message_for_display(source);
-            match location {
-                Some((path, line)) => {
-                    format!(
-                        "{}:{}: {} (problem is on or around line {})",
-                        path.display(),
-                        line,
-                        message,
-                        line
-                    )
-                }
-                None => format!("{path}: {message}"),
+            if let Some(location) = source.location() {
+                let line = location.range.start.line;
+                format!(
+                    "{}:{line}: {message} (problem is on or around line {line})",
+                    location.path
+                )
+            } else {
+                format!("{path}: {message}")
             }
         }
         _ => error.to_string(),

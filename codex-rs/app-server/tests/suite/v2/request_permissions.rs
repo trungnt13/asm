@@ -43,7 +43,7 @@ use tokio::time::timeout;
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// An awaited permission approval applies to the next command in the same code-mode cell.
-/// Strict review must also apply immediately, even to a command needing no additional access.
+/// Strict review fails closed even when the next command needs no additional access.
 #[test_case(PermissionGrantScope::Turn, false; "turn")]
 #[test_case(PermissionGrantScope::Session, false; "session")]
 #[test_case(PermissionGrantScope::Turn, true; "strict_review")]
@@ -82,31 +82,26 @@ async fn code_mode_uses_permissions_approved_in_the_same_cell(
     } else {
         "echo same-cell-grant > granted.txt"
     };
-    let mut events = vec![responses::sse(vec![
-        responses::ev_response_created("same-cell"),
-        responses::ev_custom_tool_call(
-            "same-cell",
-            "exec",
-            &format!(
-                r#"// @exec: {{"yield_time_ms": 60000}}
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("same-cell"),
+                responses::ev_custom_tool_call(
+                    "same-cell",
+                    "exec",
+                    &format!(
+                        r#"// @exec: {{"yield_time_ms": 60000}}
 await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}}});
 text(await tools.exec_command({{cmd: "{command}"}}));"#,
-            ),
-        ),
-        responses::ev_completed("same-cell"),
-    ])];
-    if strict_auto_review {
-        events.push(responses::sse(vec![
-            responses::ev_response_created("guardian-review"),
-            responses::ev_assistant_message(
-                "guardian-review",
-                r#"{"outcome":"deny","rationale":"same-cell command requires review"}"#,
-            ),
-            responses::ev_completed("guardian-review"),
-        ]));
-    }
-    events.push(create_final_assistant_message_sse_response("done")?);
-    let mock = responses::mount_sse_sequence(&server, events).await;
+                    ),
+                ),
+                responses::ev_completed("same-cell"),
+            ]),
+            create_final_assistant_message_sse_response("done")?,
+        ],
+    )
+    .await;
     let TurnStartResponse { turn } = app
         .request(|request_id| ClientRequest::TurnStart {
             request_id,
@@ -206,25 +201,17 @@ text(await tools.exec_command({{cmd: "{command}"}}));"#,
     }
 
     let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
     let output = requests
         .last()
         .expect("model continuation")
         .custom_tool_call_output("same-cell");
     if strict_auto_review {
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| {
-                    request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
-                })
-                .count(),
-            1,
-            "strict review must apply to the next command in the same cell; output: {output}",
-        );
         assert!(
             output
                 .to_string()
-                .contains("same-cell command requires review")
+                .contains("Guardian review is not supported in ASM"),
+            "strict review must block the next command in the same cell: {output}"
         );
     } else {
         let contents = fs
@@ -587,22 +574,6 @@ await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}
         .and_then(|rest| rest.lines().next())
         .with_context(|| format!("background cell must yield: {output}"))?;
 
-    // Guardian and the parent may sample concurrently after the barrier releases.
-    let guardian_mock = responses::mount_sse_once_match(
-        &server,
-        wiremock::matchers::body_partial_json(json!({
-            "client_metadata": {"x-openai-subagent": "guardian"},
-        })),
-        responses::sse(vec![
-            responses::ev_response_created("guardian-review"),
-            responses::ev_assistant_message(
-                "guardian-review",
-                r#"{"outcome":"deny","rationale":"background command requires review"}"#,
-            ),
-            responses::ev_completed("guardian-review"),
-        ]),
-    )
-    .await;
     let mut events = vec![responses::sse(vec![
         responses::ev_response_created("next-turn"),
         responses::ev_custom_tool_call(
@@ -697,19 +668,8 @@ await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}
         "A's approved write must not need a second approval after B starts"
     );
     let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
     if strict_auto_review {
-        assert_eq!(
-            guardian_mock
-                .requests()
-                .iter()
-                .filter(
-                    |request| request.body_json()["client_metadata"]["x-openai-subagent"]
-                        == "guardian"
-                )
-                .count(),
-            1,
-            "strict review must apply to A's next command after B starts"
-        );
         let output = requests
             .last()
             .expect("next turn continuation")
@@ -717,7 +677,8 @@ await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}
         assert!(
             output
                 .to_string()
-                .contains("background command requires review")
+                .contains("Guardian review is not supported in ASM"),
+            "strict review must block A's next command after B starts: {output}"
         );
     } else {
         assert_eq!(

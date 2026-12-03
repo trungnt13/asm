@@ -284,25 +284,6 @@ async fn format_exec_policy_error_with_source_renders_range() {
     assert!(rendered.contains("on or around line 1"));
 }
 
-#[test]
-fn parse_starlark_line_from_message_extracts_path_and_line() {
-    let parsed = parse_starlark_line_from_message(
-        "/tmp/default.rules:143:1: starlark error: error: Parse error: unexpected new line",
-    )
-    .expect("parse should succeed");
-
-    assert_eq!(parsed.0, PathBuf::from("/tmp/default.rules"));
-    assert_eq!(parsed.1, 143);
-}
-
-#[test]
-fn parse_starlark_line_from_message_rejects_zero_line() {
-    let parsed = parse_starlark_line_from_message(
-        "/tmp/default.rules:0:1: starlark error: error: Parse error: unexpected new line",
-    );
-    assert_eq!(parsed, None);
-}
-
 #[tokio::test]
 async fn loads_policies_from_policy_subdirectory() {
     let temp_dir = tempdir().expect("create temp dir");

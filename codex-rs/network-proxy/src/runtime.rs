@@ -1,6 +1,3 @@
-use crate::aws_sigv4::AwsSigV4Signer;
-use crate::aws_sigv4::mask_local_aws_env;
-use crate::aws_sigv4::mask_local_aws_text;
 use crate::config::NetworkDomainPermission;
 use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
@@ -8,10 +5,6 @@ use crate::config::ValidatedUnixSocketPath;
 use crate::credential_broker::CredentialBroker;
 use crate::credential_broker::env_value;
 use crate::domain_matcher::DomainPatternSet;
-use crate::mitm::MitmState;
-use crate::mitm_hook::HookEvaluation;
-use crate::mitm_hook::MitmHooksByHost;
-use crate::mitm_hook::evaluate_mitm_hooks;
 use crate::network_policy::NetworkPolicyAuditObserver;
 use crate::policy::Host;
 use crate::policy::is_non_public_ip;
@@ -184,8 +177,6 @@ pub struct ConfigState {
     pub allow_set: DomainPatternSet,
     pub deny_set: DomainPatternSet,
     pub review_set: DomainPatternSet,
-    pub mitm: Option<Arc<MitmState>>,
-    pub mitm_hooks: MitmHooksByHost,
     pub constraints: NetworkProxyConstraints,
     pub blocked: VecDeque<BlockedRequest>,
     pub blocked_total: u64,
@@ -207,17 +198,6 @@ impl ConfigState {
         } else {
             HostBlockDecision::Blocked(HostBlockReason::NotAllowed)
         }
-    }
-
-    fn local_aws_signers(&self) -> Vec<Arc<AwsSigV4Signer>> {
-        if !self.config.enabled || !self.config.credential_broker || !self.config.mitm {
-            return Vec::new();
-        }
-        self.mitm_hooks
-            .values()
-            .flatten()
-            .filter_map(|hook| hook.actions.aws_sigv4.clone())
-            .collect()
     }
 }
 
@@ -310,20 +290,12 @@ pub struct NetworkProxyState {
     pub(crate) policy_audit_observer: Option<NetworkPolicyAuditObserver>,
     pub(crate) launch_span_context: Option<SpanContext>,
     pub(crate) process_log_metadata: crate::NetworkProxyProcessLogMetadata,
-    /// Shared by this proxy's listeners; rebinding leaves other proxies' cached brokers intact.
+    /// Rebinding leaves other proxies' cached brokers intact.
     credential_broker: Arc<std::sync::RwLock<CredentialBroker>>,
-    local_aws_signers: Arc<std::sync::RwLock<Vec<Arc<AwsSigV4Signer>>>>,
     audit_metadata: NetworkProxyAuditMetadata,
     execution_attributions: Arc<Mutex<HashMap<String, ExecutionAttribution>>>,
     environment_id: Option<Arc<str>>,
     execution_id: Option<Arc<str>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HostMitmRequirement {
-    None,
-    Credential(crate::brokered_tunnel::BrokeredProtocols),
-    Always,
 }
 
 #[derive(Clone)]
@@ -354,7 +326,6 @@ impl Clone for NetworkProxyState {
             launch_span_context: self.launch_span_context.clone(),
             process_log_metadata: self.process_log_metadata.clone(),
             credential_broker: self.credential_broker.clone(),
-            local_aws_signers: self.local_aws_signers.clone(),
             audit_metadata: self.audit_metadata.clone(),
             execution_attributions: self.execution_attributions.clone(),
             environment_id: self.environment_id.clone(),
@@ -373,15 +344,6 @@ impl NetworkProxyState {
     /// Require the trusted HTTP CONNECT endpoint for opaque SOCKS TCP connections.
     pub fn set_tcp_upstream_proxy(&mut self, proxy: crate::TcpUpstreamProxy) {
         self.tcp_upstream_proxy = Some(proxy);
-    }
-
-    /// A remote DNS answer cannot be checked at our direct socket boundary.
-    pub(crate) async fn permits_remote_tcp_dns(&self) -> Result<bool> {
-        self.reload_if_needed().await?;
-        let guard = self.state.read().await;
-        Ok(self.local_binding_policy.resolve(&guard.config)
-            && !guard.deny_set.may_restrict_ip()
-            && !guard.review_set.may_restrict_ip())
     }
 
     /// Builds runtime state for one executor-local proxy launch.
@@ -484,7 +446,6 @@ impl NetworkProxyState {
         credential_broker.configure(&local_binding_policy.resolved_config(&state.config));
         Self {
             credential_broker: Arc::new(std::sync::RwLock::new(credential_broker)),
-            local_aws_signers: Arc::new(std::sync::RwLock::new(state.local_aws_signers())),
             state: Arc::new(RwLock::new(state)),
             local_binding_policy,
             standalone: false,
@@ -539,15 +500,6 @@ impl NetworkProxyState {
             execution_id: Some(attribution.execution_id.into()),
             ..self.clone()
         })
-    }
-
-    pub(crate) fn for_environment_id(&self, environment_id: Option<&str>) -> Self {
-        Self {
-            environment_id: environment_id
-                .map(Arc::from)
-                .or_else(|| self.environment_id.clone()),
-            ..self.clone()
-        }
     }
 
     pub(crate) fn environment_id(&self) -> Option<&str> {
@@ -624,27 +576,6 @@ impl NetworkProxyState {
         Ok(())
     }
 
-    fn install_config(&self, current: &mut ConfigState, next: ConfigState) {
-        let mut signers = self
-            .local_aws_signers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *signers = next.local_aws_signers();
-        *current = next;
-    }
-
-    pub(crate) fn mask_local_aws_credentials(
-        &self,
-        env: &mut HashMap<String, String>,
-        ca_path: Option<&Path>,
-    ) {
-        let signers = self
-            .local_aws_signers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        mask_local_aws_env(&signers, env, ca_path);
-    }
-
     pub fn virtualize_child_credentials(&self, env: &mut HashMap<String, String>) {
         self.virtualize_child_credentials_for_environment(env, self.environment_id());
     }
@@ -674,15 +605,6 @@ impl NetworkProxyState {
         self.credential_broker().restore_child_env(env, command);
     }
 
-    pub(crate) fn virtualize_snapshot_credentials(
-        &self,
-        env: &mut HashMap<String, String>,
-        environment_id: Option<&str>,
-    ) {
-        self.credential_broker()
-            .virtualize_snapshot_env(env, environment_id);
-    }
-
     pub(crate) fn child_credential_alias_matches(
         &self,
         key: &str,
@@ -708,11 +630,6 @@ impl NetworkProxyState {
         text: &mut String,
         env: &HashMap<String, String>,
     ) -> bool {
-        let signers = self
-            .local_aws_signers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        mask_local_aws_text(&signers, text);
         self.credential_broker().virtualize_text(text, env)
     }
 
@@ -769,7 +686,7 @@ impl NetworkProxyState {
         self.credential_broker().restore_text(text)
     }
 
-    pub fn inject_request_credentials(&self, host: &str, headers: &mut rama_http::HeaderMap) {
+    pub fn inject_request_credentials(&self, host: &str, headers: &mut http::HeaderMap) {
         self.credential_broker()
             .inject_request_headers_for_environment(host, headers, self.environment_id());
     }
@@ -831,7 +748,7 @@ impl NetworkProxyState {
                     // Log policy diffs without dumping potentially sensitive config values.
                     log_policy_changes(&guard.config, &new_state.config);
                     new_state.blocked = guard.blocked.clone();
-                    self.install_config(&mut guard, new_state);
+                    *guard = new_state;
                 }
                 let source = self.reloader.source_label();
                 info!("reloaded config from {source}");
@@ -853,7 +770,7 @@ impl NetworkProxyState {
         log_policy_changes(&guard.config, &new_state.config);
         new_state.blocked = guard.blocked.clone();
         new_state.blocked_total = guard.blocked_total;
-        self.install_config(&mut guard, new_state);
+        *guard = new_state;
         info!("updated network proxy config state");
         Ok(())
     }
@@ -1100,32 +1017,6 @@ impl NetworkProxyState {
         Ok(guard.config.allow_upstream_proxy)
     }
 
-    /// The logical host has already passed policy. Fail closed if the actual
-    /// socket needs an IP-specific denial or review the hostname did not receive.
-    pub(crate) async fn resolved_target_blocked(
-        &self,
-        host: &str,
-        ip: IpAddr,
-        authorization: HostAuthorization,
-    ) -> Result<bool> {
-        self.reload_if_needed().await?;
-        let guard = self.state.read().await;
-        if guard.deny_set.restricts_ip(ip) {
-            return Ok(true);
-        }
-        if !guard.review_set.restricts_ip(ip) {
-            return Ok(false);
-        }
-        if authorization != HostAuthorization::Approved {
-            return Ok(true);
-        }
-        let host = Host::parse(host)?;
-        let host = host.as_str();
-        Ok(!domains_match_host_or_unscoped(&guard.review_set, host)
-            && crate::policy::numeric_host_address(host)
-                .is_none_or(|target| target.to_canonical() != ip.to_canonical()))
-    }
-
     pub async fn allow_local_binding(&self) -> Result<bool> {
         self.reload_if_needed().await?;
         let guard = self.state.read().await;
@@ -1164,108 +1055,15 @@ impl NetworkProxyState {
         }
     }
 
-    pub async fn mitm_state(&self) -> Result<Option<Arc<MitmState>>> {
-        self.reload_if_needed().await?;
-        let guard = self.state.read().await;
-        Ok(guard.mitm.clone())
-    }
-
-    pub(crate) async fn evaluate_mitm_hook_request(
-        &self,
-        host: &str,
-        req: &rama_http::Request,
-        origin: &crate::mitm_hook::MitmHookOrigin,
-        credential_destinations: &[String],
-    ) -> Result<HookEvaluation> {
-        self.reload_if_needed().await?;
-        let hooked_hosts = {
-            let guard = self.state.read().await;
-            match evaluate_mitm_hooks(&guard.mitm_hooks, host, req, origin, self.environment_id()) {
-                HookEvaluation::Matched { actions }
-                    if actions.jwt.is_some()
-                        && (!guard.config.enabled
-                            || !guard.config.credential_broker
-                            || !guard.config.mitm
-                            || guard.configured_host_decision(host)
-                                != HostBlockDecision::Allowed
-                            || !guard.config.mode.allows_method(req.method().as_str())) =>
-                {
-                    return Ok(HookEvaluation::HookedHostNoMatch);
-                }
-                HookEvaluation::NoHooksForHost if !guard.mitm_hooks.is_empty() => {
-                    guard.mitm_hooks.keys().cloned().collect::<Vec<_>>()
-                }
-                evaluation => return Ok(evaluation),
-            }
-        };
-
-        let credential_broker = self.credential_broker();
-        if credential_destinations.iter().any(|destination| {
-            credential_broker.request_matches_hooked_host_alias(
-                destination,
-                req.headers(),
-                &hooked_hosts,
-                self.environment_id(),
-            )
-        }) {
-            Ok(HookEvaluation::HookedHostNoMatch)
-        } else {
-            Ok(HookEvaluation::NoHooksForHost)
-        }
-    }
-
-    /// Binds a trusted provider grant to the current compiled rule on this proxy.
-    /// Retain the grant handle while attached and revoke it on unlink. A policy
-    /// replacement requires a fresh binding. Only the attributed environment can
-    /// present the alias through an intercepted request.
+    #[tracing::instrument(skip_all)]
     pub async fn bind_jwt_bearer_grant(
         &self,
-        environment_id: &str,
-        host: &str,
-        exact_path: &str,
-        grant: &Arc<crate::jwt_grant::JwtBearerGrant>,
+        _environment_id: &str,
+        _host: &str,
+        _exact_path: &str,
+        _grant: &Arc<crate::JwtBearerGrant>,
     ) -> Result<()> {
-        self.reload_if_needed().await?;
-        let mut guard = self.state.write().await;
-        if !guard.config.enabled
-            || !guard.config.credential_broker
-            || !guard.config.mitm
-            || self.environment_id().is_some_and(|id| id != environment_id)
-        {
-            anyhow::bail!("JWT binding requires an active managed proxy for the environment");
-        }
-        crate::mitm_hook::bind_jwt(
-            &mut guard.mitm_hooks,
-            environment_id,
-            host,
-            exact_path,
-            grant,
-        )
-    }
-
-    pub(crate) async fn host_mitm_requirement(
-        &self,
-        host: &str,
-        port: u16,
-    ) -> Result<HostMitmRequirement> {
-        self.reload_if_needed().await?;
-        let normalized_host = normalize_host(host);
-        let host_has_mitm_hooks = {
-            let guard = self.state.read().await;
-            guard.mitm_hooks.contains_key(&normalized_host)
-        };
-        let protocols = self.credential_broker().host_protocols_for_environment(
-            &normalized_host,
-            port,
-            self.environment_id(),
-        );
-        Ok(if host_has_mitm_hooks {
-            HostMitmRequirement::Always
-        } else if protocols.tls || protocols.http {
-            HostMitmRequirement::Credential(protocols)
-        } else {
-            HostMitmRequirement::None
-        })
+        Err(crate::managed_proxy_unsupported().into())
     }
 
     pub async fn add_allowed_domain(&self, host: &str) -> Result<()> {
@@ -1335,7 +1133,7 @@ impl NetworkProxyState {
             }
 
             log_policy_changes(&guard.config, &candidate);
-            self.install_config(&mut guard, new_state);
+            *guard = new_state;
             info!("updated network {list_name} with {normalized_host}");
             return Ok(());
         }
@@ -1352,7 +1150,7 @@ impl NetworkProxyState {
                     log_policy_changes(&guard.config, &new_state.config);
                     new_state.blocked = guard.blocked.clone();
                     new_state.blocked_total = guard.blocked_total;
-                    self.install_config(&mut guard, new_state);
+                    *guard = new_state;
                 }
                 let source = self.reloader.source_label();
                 info!("reloaded config from {source}");
@@ -1545,8 +1343,6 @@ pub(crate) fn network_proxy_state_for_policy(
         deny_set: crate::policy::compile_denylist(&config.denied_domains().unwrap_or_default())
             .unwrap(),
         review_set: crate::policy::compile_allowlist(&config.review_domains).unwrap(),
-        mitm: None,
-        mitm_hooks: crate::mitm_hook::compile_mitm_hooks(&config).unwrap(),
         config,
     };
 

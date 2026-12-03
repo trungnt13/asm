@@ -1,21 +1,30 @@
 //! Loads executor startup configuration and remote authentication without changing CLI policy.
 
 use anyhow::Context;
-use codex_app_server::in_process::EmbeddedNetworkPolicy;
+use codex_cloud_config::bind_bootstrap_auth;
 use codex_cloud_config::chatgpt_config_bundle_loader;
 use codex_cloud_config::managed_config_bundle_loader_for_auth;
+use codex_config::ConfigLoadOptions;
 use codex_config::LoaderOverrides;
-use codex_core::config::ConfigBuilder;
-use codex_core::config::ConfigLoadOptions;
-use codex_core::config::bootstrap_auth_config;
-use codex_core::config::find_codex_home;
-use codex_core::config::load_config_toml_with_layer_stack;
+use codex_config::startup::destination_policy;
+use codex_config::startup::http_client_factory;
+use codex_config::startup::load_config_toml_with_layer_stack;
+use codex_config::startup_features::resolve_startup_features;
+use codex_config::types::OtelConfig;
+use codex_features::Feature;
+use codex_http_client::HttpClientFactory;
+use codex_http_client::NetworkPolicyController;
+use codex_login::AuthConfig;
 use codex_login::AuthManager;
+use codex_login::AuthRouteConfig;
 use codex_login::CodexAuth;
 use codex_login::read_codex_access_token_from_env;
+use codex_login::startup::auth_config_for_startup;
+use codex_login::startup::bootstrap_auth_config;
 use codex_protocol::auth::AuthMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
+use codex_utils_home_dir::find_codex_home;
 use std::io::BufRead;
 use std::io::Read;
 use std::sync::Arc;
@@ -85,7 +94,7 @@ fn chatgpt_auth_from_line(line: &str, account_id: Option<String>) -> anyhow::Res
 }
 
 pub(super) async fn load_exec_server_remote_auth_provider(
-    config: &codex_core::config::Config,
+    config: &ExecutorConfig,
     base_url: &str,
     use_agent_identity_auth: bool,
 ) -> anyhow::Result<codex_api::SharedAuthProvider> {
@@ -93,11 +102,14 @@ pub(super) async fn load_exec_server_remote_auth_provider(
         read_codex_access_token_from_env().ok_or_else(|| {
             anyhow::anyhow!("CODEX_ACCESS_TOKEN is required when --use-agent-identity-auth is set")
         })?;
-        let auth = AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ false)
-            .await?
-            .auth()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("Agent Identity authentication is unavailable"))?;
+        let auth = AuthManager::shared_from_auth_config(
+            config.auth.clone(),
+            /*enable_codex_api_key_env*/ false,
+        )
+        .await?
+        .auth()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("Agent Identity authentication is unavailable"))?;
         if !matches!(auth, CodexAuth::AgentIdentity(_)) {
             anyhow::bail!(
                 "CODEX_ACCESS_TOKEN did not provide permitted Agent Identity authentication"
@@ -122,12 +134,7 @@ pub(super) async fn load_exec_server_remote_auth_provider(
         validate_api_key_remote_host(base_url)?;
     }
 
-    if auth_manager.is_workload_identity_selected() {
-        Ok(codex_model_provider::auth_provider_from_auth_manager(
-            auth_manager,
-            &auth,
-        ))
-    } else if auth.is_chatgpt_auth() {
+    if auth.is_chatgpt_auth() {
         Ok(exec_server_auth::chatgpt_auth_provider(
             auth_manager,
             &auth,
@@ -175,75 +182,179 @@ pub(super) fn validate_api_key_remote_host(base_url: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+pub(super) struct ExecutorConfig {
+    pub auth: AuthConfig,
+    pub http_client_factory: HttpClientFactory,
+    #[cfg(target_os = "macos")]
+    pub allowed_symlinked_codex_home: Option<AbsolutePathBuf>,
+    pub managed_otel: Option<codex_config::OtelRequirementsToml>,
+    pub otel: OtelConfig,
+    pub diagnostic_log_capture: bool,
+    pub analytics_enabled: Option<bool>,
+    pub runtime_metrics: bool,
+}
+
 pub(super) async fn load_exec_server_config(
     root_config_overrides: &CliConfigOverrides,
     strict_config: bool,
     enable_cloud_config: bool,
     stdin_auth: Option<&CodexAuth>,
-) -> anyhow::Result<codex_core::config::Config> {
-    let cli_kv_overrides = root_config_overrides
+) -> anyhow::Result<ExecutorConfig> {
+    let cli_overrides = root_config_overrides
         .parse_overrides()
         .map_err(anyhow::Error::msg)?;
-    let bootstrap_cli_overrides = cli_kv_overrides.clone();
-    let mut builder = ConfigBuilder::default()
-        .cli_overrides(cli_kv_overrides)
-        .strict_config(strict_config);
+    let codex_home = find_codex_home()?;
+    let cwd = AbsolutePathBuf::current_dir()?;
+    let fs = codex_exec_server::LOCAL_FS.as_ref();
+    let effective = NetworkPolicyController::default();
+    let mut options = ConfigLoadOptions {
+        strict_config,
+        ..Default::default()
+    };
+
     if enable_cloud_config {
-        let codex_home = find_codex_home()?;
-        let loader_overrides = LoaderOverrides::default();
-        let network_policy = EmbeddedNetworkPolicy::load(&loader_overrides).await;
-        let bootstrap_cwd = AbsolutePathBuf::current_dir()?;
-        let bootstrap_config = load_config_toml_with_layer_stack(
+        let local = NetworkPolicyController::default();
+        let application = codex_config::loader::load_local_application_requirements(
+            fs,
+            &LoaderOverrides::default(),
+        )
+        .await?
+        .compose(Default::default())?;
+        local.publish(
+            local.policy().revision(),
+            destination_policy(application.as_ref()),
+        );
+        let bootstrap = load_config_toml_with_layer_stack(
+            fs,
             &codex_home,
-            Some(&bootstrap_cwd),
-            bootstrap_cli_overrides,
-            ConfigLoadOptions {
-                loader_overrides,
-                strict_config,
-                cloud_config_bundle: Default::default(),
-            },
+            Some(&cwd),
+            cli_overrides.clone(),
+            options.clone(),
         )
         .await?;
-        let bootstrap_auth_config = network_policy
-            .bind_bootstrap_auth(bootstrap_auth_config(&codex_home, &bootstrap_config)?);
-        let cloud_config_bundle = if let Some(auth) = stdin_auth {
+        let bootstrap_auth = bind_bootstrap_auth(
+            bootstrap_auth_config(&codex_home, &bootstrap)?,
+            local.policy(),
+            effective.policy(),
+        );
+        options.cloud_config_bundle = if let Some(auth) = stdin_auth {
             anyhow::ensure!(
-                bootstrap_auth_config.allows_auth(auth),
+                bootstrap_auth.allows_auth(auth),
                 "ChatGPT authentication is not permitted for this account"
             );
-            managed_config_bundle_loader_for_auth(bootstrap_auth_config, auth).await?
+            managed_config_bundle_loader_for_auth(bootstrap_auth, auth).await?
         } else {
             let auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
-                bootstrap_auth_config.clone(),
+                bootstrap_auth.clone(),
                 /*enable_codex_api_key_env*/ true,
                 REMOTE_AUTH_MODES.to_vec(),
             )
             .await?;
             chatgpt_config_bundle_loader(
                 auth_manager,
-                bootstrap_auth_config
+                bootstrap_auth
                     .chatgpt_base_url
-                    .unwrap_or_else(|| "https://chatgpt.com/backend-api/".to_string()),
-                bootstrap_auth_config.codex_home,
-                bootstrap_auth_config
+                    .unwrap_or_else(|| codex_model_provider::DEFAULT_CHATGPT_BASE_URL.to_string()),
+                bootstrap_auth.codex_home,
+                bootstrap_auth
                     .auth_route_config
                     .http_client_factory()
                     .clone(),
             )
         };
-        builder = builder.cloud_config_bundle(cloud_config_bundle);
     }
-    let mut config = builder.build().await?;
-    EmbeddedNetworkPolicy::default().activate(&mut config);
-    Ok(config)
+
+    let mut loaded =
+        load_config_toml_with_layer_stack(fs, &codex_home, Some(&cwd), cli_overrides, options)
+            .await?;
+    codex_config::startup::reject_legacy_profile(&loaded.config_toml)?;
+    let requirements = loaded.config_layer_stack.requirements();
+    effective.publish(
+        effective.policy().revision(),
+        destination_policy(
+            requirements
+                .application
+                .as_ref()
+                .map(|requirement| &requirement.value),
+        ),
+    );
+
+    let features = resolve_startup_features(
+        &loaded.config_toml,
+        requirements.feature_requirements.as_ref(),
+    )?;
+    let mut auth = auth_config_for_startup(&codex_home, &loaded, &features);
+    if requirements.cli_auth_credentials_store.is_none() {
+        auth.auth_credentials_store_mode =
+            codex_config::startup::resolve_cli_auth_credentials_store_mode(
+                auth.auth_credentials_store_mode,
+                env!("CARGO_PKG_VERSION"),
+            );
+    }
+    auth.chatgpt_base_url
+        .get_or_insert_with(|| codex_model_provider::DEFAULT_CHATGPT_BASE_URL.to_string());
+    let mut factory = http_client_factory(&features).with_network_policy(effective.policy());
+    let model_provider = requirements
+        .model_provider
+        .as_ref()
+        .map(|required| &required.value)
+        .or(loaded.config_toml.model_provider.as_ref());
+    if let Some(provider) = model_provider.and_then(|id| {
+        requirements
+            .model_providers
+            .as_ref()
+            .and_then(|providers| providers.value.get(id))
+            .or_else(|| loaded.config_toml.model_providers.get(id))
+    }) && provider
+        .gateway_oauth
+        .as_ref()
+        .is_some_and(|gateway| gateway.uses_credential_export())
+    {
+        factory = factory.with_sensitive_header_protection();
+    }
+    if features.enabled(Feature::Psp) {
+        factory =
+            factory.with_chatgpt_cookies([http::HeaderValue::from_static("oai-chat-psp=true")]);
+    }
+    auth.auth_route_config = AuthRouteConfig::from_http_client_factory(factory.clone());
+    let managed_otel = loaded
+        .config_layer_stack
+        .requirements_toml()
+        .otel
+        .as_deref()
+        .cloned();
+    let mut otel = loaded.config_toml.otel.take().unwrap_or_default();
+    if let Some(managed) = &managed_otel {
+        codex_config::apply_otel_requirements(&mut otel, managed);
+    }
+    Ok(ExecutorConfig {
+        auth,
+        http_client_factory: factory,
+        #[cfg(target_os = "macos")]
+        allowed_symlinked_codex_home: codex_config::allowed_symlinked_codex_home(
+            &loaded.config_layer_stack,
+            &codex_home,
+        ),
+        managed_otel,
+        otel: codex_exec_server::startup_telemetry::resolve_config(otel, &mut Vec::new()),
+        diagnostic_log_capture: loaded
+            .config_toml
+            .diagnostic_log_capture
+            .unwrap_or_default(),
+        analytics_enabled: loaded
+            .config_toml
+            .analytics
+            .and_then(|config| config.enabled),
+        runtime_metrics: features.enabled(Feature::RuntimeMetrics),
+    })
 }
 
 async fn load_exec_server_remote_auth(
-    config: &codex_core::config::Config,
+    config: &ExecutorConfig,
     missing_auth_error: &'static str,
 ) -> anyhow::Result<(Arc<AuthManager>, codex_login::CodexAuth)> {
-    let auth_manager = AuthManager::shared_from_config_with_auth_modes(
-        config,
+    let auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
+        config.auth.clone(),
         /*enable_codex_api_key_env*/ true,
         REMOTE_AUTH_MODES.to_vec(),
     )

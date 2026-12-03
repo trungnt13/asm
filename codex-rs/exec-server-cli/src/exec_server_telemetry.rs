@@ -1,5 +1,6 @@
 //! Executor telemetry and shutdown coordination shared by both entry points.
 
+use crate::config::ExecutorConfig;
 use std::future::Future;
 
 use tracing_subscriber::EnvFilter;
@@ -21,7 +22,7 @@ pub(crate) enum ShutdownBehavior {
 }
 
 pub(crate) fn init(
-    config: Option<&codex_core::config::Config>,
+    config: Option<&ExecutorConfig>,
 ) -> (impl Send + Sync, codex_exec_server::ExecServerTelemetry) {
     let fmt_layer = config
         .filter(|config| config.diagnostic_log_capture)
@@ -31,11 +32,18 @@ pub(crate) fn init(
                 .with_filter(stderr_env_filter())
         });
     let otel = match config {
-        Some(config) => codex_core::otel_init::build_provider(
-            config,
-            env!("CARGO_PKG_VERSION"),
-            Some(OTEL_SERVICE_NAME),
-            DEFAULT_ANALYTICS_ENABLED,
+        Some(config) => codex_exec_server::startup_telemetry::build_provider(
+            &config.otel,
+            codex_exec_server::startup_telemetry::ProviderSettings {
+                managed_otel: config.managed_otel.as_ref(),
+                codex_home: &config.auth.codex_home,
+                http_client_factory: config.http_client_factory.clone(),
+                service_name: OTEL_SERVICE_NAME,
+                service_version: env!("CARGO_PKG_VERSION"),
+                analytics_enabled: config.analytics_enabled,
+                default_analytics_enabled: DEFAULT_ANALYTICS_ENABLED,
+                runtime_metrics: config.runtime_metrics,
+            },
         )
         .unwrap_or_else(|error| {
             eprintln!("Could not create otel exporter: {error}");
@@ -44,7 +52,9 @@ pub(crate) fn init(
         None => None,
     };
     let provider = otel.as_ref();
-    codex_core::otel_init::record_process_start(provider, OTEL_SERVICE_NAME);
+    if let Some(metrics) = provider.and_then(codex_otel::OtelProvider::metrics) {
+        let _ = codex_otel::record_process_start_once(metrics, OTEL_SERVICE_NAME);
+    }
 
     let otel_logger_layer = provider.and_then(|otel| otel.logger_layer());
     let otel_tracing_layer = provider.and_then(|otel| otel.tracing_layer());

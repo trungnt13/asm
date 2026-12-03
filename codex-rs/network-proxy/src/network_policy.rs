@@ -1,12 +1,19 @@
 use crate::reasons::REASON_POLICY_DENIED;
 use crate::request_cancellation::NetworkRequestCancellation;
 use crate::request_disconnect::NetworkRequestDisconnect;
+#[cfg(test)]
 use crate::runtime::HostAuthorization;
+#[cfg(test)]
 use crate::runtime::HostBlockDecision;
+#[cfg(test)]
 use crate::runtime::HostBlockReason;
+#[cfg(test)]
 use crate::state::NetworkProxyState;
+#[cfg(test)]
 use anyhow::Result;
+#[cfg(test)]
 use chrono::SecondsFormat;
+#[cfg(test)]
 use chrono::Utc;
 pub use codex_network_policy_types::NetworkDecisionSource;
 pub use codex_network_policy_types::NetworkPolicyDecision;
@@ -14,14 +21,23 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+#[cfg(test)]
 const AUDIT_TARGET: &str = "codex_otel.network_proxy";
+#[cfg(test)]
 const POLICY_DECISION_EVENT_NAME: &str = "codex.network_proxy.policy_decision";
+#[cfg(test)]
 const POLICY_SCOPE_DOMAIN: &str = "domain";
+#[cfg(test)]
 const POLICY_SCOPE_NON_DOMAIN: &str = "non_domain";
+#[cfg(test)]
 const POLICY_DECISION_ALLOW: &str = "allow";
+#[cfg(test)]
 const POLICY_DECISION_DENY: &str = "deny";
+#[cfg(test)]
 const POLICY_REASON_ALLOW: &str = "allow";
+#[cfg(test)]
 const DEFAULT_METHOD: &str = "none";
+#[cfg(test)]
 const DEFAULT_CLIENT_ADDRESS: &str = "unknown";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +184,7 @@ impl NetworkDecision {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct BlockDecisionAuditEventArgs<'a> {
     pub source: NetworkDecisionSource,
     pub reason: &'a str,
@@ -178,6 +195,7 @@ pub(crate) struct BlockDecisionAuditEventArgs<'a> {
     pub client_addr: Option<&'a str>,
 }
 
+#[cfg(test)]
 pub(crate) fn emit_block_decision_audit_event(
     state: &NetworkProxyState,
     args: BlockDecisionAuditEventArgs<'_>,
@@ -185,13 +203,7 @@ pub(crate) fn emit_block_decision_audit_event(
     emit_non_domain_policy_decision_audit_event(state, args, POLICY_DECISION_DENY);
 }
 
-pub(crate) fn emit_allow_decision_audit_event(
-    state: &NetworkProxyState,
-    args: BlockDecisionAuditEventArgs<'_>,
-) {
-    emit_non_domain_policy_decision_audit_event(state, args, POLICY_DECISION_ALLOW);
-}
-
+#[cfg(test)]
 fn emit_non_domain_policy_decision_audit_event(
     state: &NetworkProxyState,
     args: BlockDecisionAuditEventArgs<'_>,
@@ -216,6 +228,7 @@ fn emit_non_domain_policy_decision_audit_event(
     );
 }
 
+#[cfg(test)]
 struct PolicyAuditEventArgs<'a> {
     scope: &'static str,
     decision: &'a str,
@@ -230,6 +243,7 @@ struct PolicyAuditEventArgs<'a> {
     policy_override: bool,
 }
 
+#[cfg(test)]
 fn emit_policy_audit_event(state: &NetworkProxyState, args: PolicyAuditEventArgs<'_>) {
     let audit_metadata = state.audit_metadata();
     let process_log_metadata = &state.process_log_metadata;
@@ -295,6 +309,7 @@ fn emit_policy_audit_event(state: &NetworkProxyState, args: PolicyAuditEventArgs
     }
 }
 
+#[cfg(test)]
 fn audit_timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -327,22 +342,11 @@ where
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn evaluate_host_policy(
     state: &NetworkProxyState,
     decider: Option<&Arc<dyn NetworkPolicyDecider>>,
     request: &NetworkPolicyRequest,
-) -> Result<NetworkDecision> {
-    evaluate_host_policy_for_dial(state, decider, request, /*dial*/ None).await
-}
-
-pub(crate) async fn evaluate_host_policy_for_dial(
-    state: &NetworkProxyState,
-    decider: Option<&Arc<dyn NetworkPolicyDecider>>,
-    request: &NetworkPolicyRequest,
-    dial: Option<(
-        &rama_net::address::HostWithPort,
-        &mut rama_core::extensions::Extensions,
-    )>,
 ) -> Result<NetworkDecision> {
     let execution_id = state.execution_id();
     let host_decision = state.host_blocked(&request.host, request.port).await?;
@@ -434,23 +438,10 @@ pub(crate) async fn evaluate_host_policy_for_dial(
         },
     );
 
-    if let Some((target, extensions)) = dial
-        && matches!(decision, NetworkDecision::Allow)
-    {
-        let authorization = if policy_override {
-            HostAuthorization::Approved
-        } else {
-            HostAuthorization::RequireAllowlist
-        };
-        extensions.insert(crate::connect_policy::DialPolicy::new(
-            target,
-            authorization,
-            request,
-        ));
-    }
     Ok(decision)
 }
 
+#[cfg(test)]
 fn map_decider_decision(decision: NetworkDecision) -> NetworkDecision {
     match decision {
         NetworkDecision::Allow => NetworkDecision::Allow,

@@ -1,14 +1,12 @@
 use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
+use crate::error_code::method_not_found;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
-use codex_app_server_protocol::ThreadGuardianAssessment;
 use codex_app_server_protocol::ThreadGuardianReviewParams;
-use codex_app_server_protocol::ThreadGuardianReviewResponse;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanResponse;
-use codex_core::guardian_review::RecordedReviewMode;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::AgentMessageInputContent;
@@ -198,64 +196,16 @@ impl TurnRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         params: ThreadGuardianReviewParams,
-        cancellation: &CancellationToken,
+        _cancellation: &CancellationToken,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         self.config_manager
             .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
-        match self
-            .ensure_conversation_listener(
-                thread_id,
-                request_id.connection_id,
-                /*raw_events_enabled*/ false,
-            )
-            .await?
-        {
-            EnsureConversationListenerResult::Attached => {}
-            EnsureConversationListenerResult::ConnectionClosed => return Ok(None),
-        }
-        // Older servers silently ignore rootEvidence. Acknowledge it on success so clients
-        // can distinguish a worker review from one that used only the injected history.
-        let used_root_evidence = params.root_evidence.is_some();
-        // The startup flag installs the reviewer. A thread override cannot change it.
-        let mode = if self.config.features.enabled(Feature::GuardianV3) {
-            if used_root_evidence {
-                return Err(invalid_request(
-                    "Guardian V3 recorded review does not support rootEvidence",
-                ));
-            }
-            RecordedReviewMode::Attached(Box::pin(codex_guardian_v3::route_pending_history(
-                Arc::clone(&thread),
-            )))
-        } else {
-            RecordedReviewMode::Transcript {
-                root_evidence: params.root_evidence,
-            }
-        };
-        let result = thread
-            .review_recorded_call(&params.tool_call, mode, cancellation)
-            .await
-            .map_err(|err| match err.details() {
-                CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
-                _ => internal_error(format!("Guardian review failed: {err}")),
-            })?;
-        Ok(Some(
-            ThreadGuardianReviewResponse {
-                used_root_evidence,
-                call_id: result.call_id,
-                assessment: ThreadGuardianAssessment {
-                    outcome: result.assessment.outcome,
-                    risk_level: result.assessment.risk_level.into(),
-                    user_authorization: result.assessment.user_authorization.into(),
-                    rationale: result.assessment.rationale,
-                },
-            }
-            .into(),
-        ))
+        Err(method_not_found("Guardian review is not supported in ASM"))
     }
 
     pub(crate) async fn thread_inject_items(

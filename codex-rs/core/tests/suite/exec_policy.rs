@@ -829,7 +829,7 @@ prefix_rules = [{ pattern = [{ token = "touch" }, { token = "denied-ma\u0301rker
 }
 
 #[tokio::test]
-async fn malformed_custom_rules_preserve_managed_forbidden_prefix() -> Result<()> {
+async fn malformed_custom_rules_block_session_even_with_managed_policy() -> Result<()> {
     skip_if_target_windows!(
         Ok(()),
         "managed prefix fixture uses POSIX executable semantics"
@@ -861,46 +861,13 @@ prefix_rules = [
             fs::write(policy_path, "prefix_rule(").expect("write malformed policy file");
         });
     let server = start_mock_server().await;
-    let test = builder.build_with_auto_env(&server).await?;
-    let call_id = "managed-shell-forbidden";
-    let args = json!({
-        "cmd": "echo blocked",
-        "yield_time_ms": 1_000,
-    });
-
-    mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("resp-managed-1"),
-            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
-            ev_completed("resp-managed-1"),
-        ]),
-    )
-    .await;
-    let results_mock = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_assistant_message("msg-managed-1", "done"),
-            ev_completed("resp-managed-2"),
-        ]),
-    )
-    .await;
-
-    test.submit_turn_with_approval_and_permission_profile(
-        "run shell command",
-        AskForApproval::Never,
-        PermissionProfile::Disabled,
-    )
-    .await?;
-
-    let output_item = results_mock.single_request().function_call_output(call_id);
-    let output = output_item
-        .get("output")
-        .and_then(Value::as_str)
-        .expect("function call output should include a string output payload");
+    let Err(error) = builder.build_with_auto_env(&server).await else {
+        anyhow::bail!("session started with malformed rules");
+    };
+    let message = format!("{error:#}");
     assert!(
-        output.contains("policy forbids commands starting with `echo`"),
-        "unexpected output: {output}"
+        message.contains("failed to parse rules file") && message.contains("broken.rules"),
+        "{message}"
     );
 
     Ok(())

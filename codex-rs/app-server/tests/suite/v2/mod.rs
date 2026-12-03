@@ -75,7 +75,8 @@ mod fs;
 #[path = "gateway_oauth_tests.rs"]
 mod gateway_oauth;
 mod git_attribution;
-mod guardian_v2;
+#[path = "goal_history_tests.rs"]
+mod goal_history;
 mod history_notes_extension;
 mod hooks_list;
 mod host_skills;

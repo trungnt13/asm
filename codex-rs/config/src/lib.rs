@@ -48,6 +48,8 @@ mod requirements_layers;
 pub mod schema;
 mod shell_environment_policy;
 mod skills_config;
+pub mod startup;
+pub mod startup_features;
 mod state;
 mod strict_config;
 mod system1;

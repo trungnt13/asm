@@ -5,8 +5,8 @@ use codex_build_info::BuildInfo;
 use crate::protocol::EnvironmentInfo;
 
 pub(super) fn local_environment_info() -> EnvironmentInfo {
-    EnvironmentInfo {
-        executor_version: BuildInfo::get().version().to_string(),
-        ..EnvironmentInfo::local()
-    }
+    let mut info = EnvironmentInfo::local();
+    info.executor_version = BuildInfo::get().version().to_string();
+    info.capabilities.disable_local_network_proxy();
+    info
 }

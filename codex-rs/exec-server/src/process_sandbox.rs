@@ -9,19 +9,15 @@ use codex_exec_server_protocol::ProcessStartErrorData;
 use codex_file_system::WindowsSandboxSelection;
 use codex_network_proxy::NetworkPolicyAuditObserver;
 use codex_network_proxy::NetworkPolicyDecider;
-use codex_network_proxy::NetworkProxy;
 use codex_network_proxy::NetworkProxyHandle;
-use codex_network_proxy::NetworkProxyState;
 use codex_network_proxy::PreparedNetworkRoute;
 use codex_network_proxy::RemoteCredentialBrokerCache;
-use codex_network_proxy::ShellStartupCredentials;
 use codex_sandboxing::SandboxCommand;
 use codex_sandboxing::SandboxExecutables;
 use codex_sandboxing::SandboxManager;
 use codex_sandboxing::SandboxNetwork;
 use codex_sandboxing::SandboxTransformRequest;
 use codex_sandboxing::WrappedSandboxCommand;
-use codex_sandboxing::executor_managed_proxy_routing;
 #[cfg(windows)]
 use codex_shell_command::shell_detect::fallback_powershell_shell_for_windows_sandbox;
 use codex_utils_path_uri::PathUri;
@@ -31,10 +27,8 @@ use crate::CODEX_ARG0_EXEC_HELPER_ARG1;
 use crate::ExecServerRuntimeOptions;
 use crate::process_telemetry::trace_process_id;
 use crate::protocol::ExecParams;
-use crate::rpc::internal_error;
 use crate::rpc::invalid_params;
 use crate::sandbox_selection::sandbox_selection;
-use crate::sandbox_selection::windows_sandbox_backend;
 
 #[tracing::instrument(
     name = "codex.exec_server.process_prepare_sandbox",
@@ -45,11 +39,16 @@ pub(crate) async fn prepare_exec_request_with_telemetry(
     params: &ExecParams,
     env: HashMap<String, String>,
     runtime_paths: Option<&ExecServerRuntimeOptions>,
-    network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
-    network_policy_audit_observer: Option<NetworkPolicyAuditObserver>,
-    credential_brokers: &RemoteCredentialBrokerCache,
-    telemetry: &ProcessTelemetry,
+    _network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+    _network_policy_audit_observer: Option<NetworkPolicyAuditObserver>,
+    _credential_brokers: &RemoteCredentialBrokerCache,
+    _telemetry: &ProcessTelemetry,
 ) -> Result<(WrappedSandboxCommand, Option<NetworkProxyHandle>), JSONRPCErrorError> {
+    if params.network_proxy.is_some() {
+        return Err(invalid_params(
+            codex_network_proxy::managed_proxy_unsupported().to_string(),
+        ));
+    }
     let transparent_tcp = params.requests_transparent_tcp();
     if transparent_tcp && (!cfg!(target_os = "linux") || params.sandbox.is_none()) {
         return Err(invalid_params(
@@ -72,17 +71,23 @@ pub(crate) async fn prepare_exec_request_with_telemetry(
             );
         }
     }
-    let (env, managed_network, proxy_handle) = prepare_managed_network(
-        params,
-        credential_brokers,
-        runtime_paths,
-        env,
-        network_policy_decider,
-        network_policy_audit_observer,
-        telemetry,
-    )
-    .await?;
+    if (params.enforce_managed_network || params.managed_network.is_some())
+        && runtime_paths.is_some_and(|paths| paths.tcp_upstream_proxy.is_some())
+    {
+        return Err(invalid_params(
+            "a mandatory TCP upstream requires an executor-local managed proxy".to_string(),
+        ));
+    }
+    let managed_network = params
+        .managed_network
+        .clone()
+        .map(PreparedNetworkRoute::from_portable_context);
     let Some(sandbox_context) = params.sandbox.as_ref() else {
+        if params.enforce_managed_network || managed_network.is_some() {
+            return Err(invalid_params(
+                "managed networking requires a sandbox on this executor".to_string(),
+            ));
+        }
         validate_native_cwd(&params.cwd)?;
         let prepared = WrappedSandboxCommand::native(
             params.argv.clone(),
@@ -91,7 +96,7 @@ pub(crate) async fn prepare_exec_request_with_telemetry(
             params.arg0.clone(),
         )
         .map_err(|err| invalid_params(err.to_string()))?;
-        return Ok((prepared, proxy_handle));
+        return Ok((prepared, None));
     };
     let runtime_paths = runtime_paths.ok_or_else(|| {
         ProcessStartErrorData::SandboxUnavailable.attach_to(invalid_params(
@@ -165,7 +170,7 @@ pub(crate) async fn prepare_exec_request_with_telemetry(
             selection,
             network: SandboxNetwork::new(
                 enforce_managed_network,
-                proxy_handle.as_ref().and_then(NetworkProxyHandle::proxy),
+                /*proxy*/ None,
                 /*environment_id*/ None,
             ),
             sandbox_policy_cwd: &sandbox_context.cwd,
@@ -184,127 +189,7 @@ pub(crate) async fn prepare_exec_request_with_telemetry(
             err => sandbox_preparation_error(err),
         })?;
     crate::run_integrity_checks(prepared.integrity_request(sandbox_context.sandbox_override)).await;
-    Ok((prepared, proxy_handle))
-}
-
-async fn prepare_managed_network(
-    params: &ExecParams,
-    credential_brokers: &RemoteCredentialBrokerCache,
-    runtime_paths: Option<&ExecServerRuntimeOptions>,
-    env: HashMap<String, String>,
-    network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
-    network_policy_audit_observer: Option<NetworkPolicyAuditObserver>,
-    telemetry: &ProcessTelemetry,
-) -> Result<
-    (
-        HashMap<String, String>,
-        Option<PreparedNetworkRoute>,
-        Option<NetworkProxyHandle>,
-    ),
-    JSONRPCErrorError,
-> {
-    let without_executor_proxy = |env| {
-        if (params.enforce_managed_network || params.managed_network.is_some())
-            && runtime_paths.is_some_and(|paths| paths.tcp_upstream_proxy.is_some())
-        {
-            return Err(invalid_params(
-                "a mandatory TCP upstream requires an executor-local managed proxy".to_string(),
-            ));
-        }
-        let route = params
-            .managed_network
-            .clone()
-            .map(PreparedNetworkRoute::from_portable_context);
-        Ok((env, route, None))
-    };
-    let Some(launch) = &params.network_proxy else {
-        return without_executor_proxy(env);
-    };
-    let routing = executor_managed_proxy_routing(
-        params
-            .sandbox
-            .as_ref()
-            .map(|sandbox| windows_sandbox_backend(sandbox.windows_sandbox_selection)),
-    );
-    let Some(routing) = routing else {
-        let mut native_env = env;
-        codex_network_proxy::strip_managed_proxy_env(&mut native_env);
-        return without_executor_proxy(native_env);
-    };
-    let mut state = NetworkProxyState::from_remote_launch_config(
-        launch.clone(),
-        codex_utils_path_uri::Platform::native(),
-        credential_brokers,
-        &env,
-    )
-    .map_err(|err| invalid_params(format!("invalid network proxy config: {err}")))?;
-    let credential_masking = state
-        .current_cfg()
-        .await
-        .map_err(|err| {
-            internal_error(format!(
-                "failed to read executor network proxy config: {err}"
-            ))
-        })?
-        .credential_broker;
-    if let Some(paths) = runtime_paths {
-        state.set_proxy_private_ips_via_upstream(paths.proxy_private_ips_via_upstream);
-        if let Some(proxy) = &paths.tcp_upstream_proxy {
-            state.set_tcp_upstream_proxy(proxy.clone());
-        }
-    }
-    if let Some(observer) = network_policy_audit_observer {
-        state.set_policy_audit_observer(observer);
-    }
-    if let Some(launch_context) = &telemetry.launch_context {
-        state.set_launch_span_context(launch_context.clone());
-    }
-    state.set_process_log_metadata(codex_network_proxy::NetworkProxyProcessLogMetadata {
-        thread_id: telemetry.thread_id.clone(),
-        tool_call_id: telemetry.tool_call_id.clone(),
-        executor_identity: telemetry
-            .executor_registration
-            .as_ref()
-            .map(|registration| codex_network_proxy::ExecutorLogIdentity {
-                environment_id: registration.environment_id.clone(),
-                registration_id: registration.executor_registration_id.clone(),
-            }),
-    });
-    let (proxy, handle) = NetworkProxy::start_managed(
-        state,
-        routing,
-        network_policy_decider,
-        /*blocked_request_observer*/ None,
-    )
-    .await
-    .map_err(|err| internal_error(err.to_string()))?;
-    let credentials = credential_masking.then(|| {
-        ShellStartupCredentials::for_command(
-            &params.argv,
-            params.arg0.as_deref(),
-            params
-                .shell_snapshot
-                .as_ref()
-                .map(|snapshot| (snapshot.shell.name.as_str(), snapshot.shell.path.as_str())),
-            &env,
-        )
-    });
-    let mut prepared = proxy
-        .prepare_for_optional_environment(env, /*environment_id*/ None)
-        .map_err(|err| {
-            internal_error(format!("failed to prepare executor network proxy: {err}"))
-        })?;
-    if let Some(credentials) = credentials {
-        if matches!(credentials, ShellStartupCredentials::UnmaskedCommand) {
-            tracing::warn!(
-                "Credential masking is unavailable for this shell startup; preserving shell profiles and snapshots and running with unmasked credentials."
-            );
-        }
-        credentials
-            .apply(&proxy, &mut prepared.env)
-            .map_err(|err| invalid_params(err.to_string()))?;
-    }
-    Ok((prepared.env, Some(prepared.sandbox_context), Some(handle)))
+    Ok((prepared, None))
 }
 
 fn sandbox_preparation_error(err: impl std::fmt::Display) -> JSONRPCErrorError {

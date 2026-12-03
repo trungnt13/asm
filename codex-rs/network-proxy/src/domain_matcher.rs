@@ -62,18 +62,6 @@ impl DomainPatternSet {
     }
 
     /// Conservatively include wildcard patterns that could match a canonical IP spelling.
-    pub(crate) fn may_restrict_ip(&self) -> bool {
-        !self.restricted_ip_literals.is_empty()
-            || self.patterns.iter().any(|p| {
-                p.iter().any(|b| matches!(b, b'*' | b'?'))
-                    && p.iter()
-                        .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.' | b'*' | b'?'))
-                    // Dots occur only in the decimal IPv4 tail, including mapped IPv6.
-                    && p.iter().skip_while(|b| **b != b'.')
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'*' | b'?'))
-            })
-    }
-
     /// An IPv4 address and its IPv4-mapped IPv6 form can dial the same peer.
     /// Check both spellings for restrictive rules, without expanding allowlists.
     pub(crate) fn restricts_ip(&self, ip: IpAddr) -> bool {

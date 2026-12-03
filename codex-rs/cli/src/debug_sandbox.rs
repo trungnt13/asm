@@ -428,13 +428,24 @@ async fn start_command_under_sandbox(
         config.effective_local_windows_sandbox_type()
     };
 
+    let configured_network_proxy = config
+        .permissions
+        .network
+        .as_ref()
+        .filter(|spec| spec.enabled());
+    let recomputed_network_proxy = configured_network_proxy
+        .filter(|_| &permission_profile != config.permissions.permission_profile())
+        .map(|spec| spec.recompute_for_permission_profile(&permission_profile))
+        .transpose()
+        .context("invalid managed network policy")?;
+    let network_proxy_spec = recomputed_network_proxy
+        .as_ref()
+        .or(configured_network_proxy)
+        .filter(|spec| spec.enabled());
     let transparent_tcp = match sandbox_type {
         SandboxType::Linux { transparent_tcp } => {
             transparent_tcp
-                || config
-                    .permissions
-                    .network
-                    .as_ref()
+                || network_proxy_spec
                     .is_some_and(codex_core::config::NetworkProxySpec::transparent_tcp)
         }
         #[cfg(target_os = "macos")]
@@ -491,7 +502,7 @@ async fn start_command_under_sandbox(
 
     // Keep the proxy alive until the child exits.
     let network_proxy = if sandbox != SandboxBackend::None
-        && let Some(spec) = &config.permissions.network
+        && let Some(spec) = network_proxy_spec
     {
         Some(
             spec.start_proxy(

@@ -326,19 +326,6 @@ fn resolve_sqlite_home_env(resolved_cwd: &Path) -> Option<AbsolutePathBuf> {
     ))
 }
 
-fn resolve_cli_auth_credentials_store_mode(
-    configured: AuthCredentialsStoreMode,
-    package_version: &str,
-) -> AuthCredentialsStoreMode {
-    match (package_version, configured) {
-        (
-            LOCAL_DEV_BUILD_VERSION,
-            AuthCredentialsStoreMode::Keyring | AuthCredentialsStoreMode::Auto,
-        ) => AuthCredentialsStoreMode::File,
-        (_, mode) => mode,
-    }
-}
-
 fn resolve_mcp_oauth_credentials_store_mode(
     configured: OAuthCredentialsStoreMode,
     package_version: &str,
@@ -2501,55 +2488,24 @@ pub fn resolve_profile_v2_config_path(
     )
 }
 
-/// Partially loaded config plus the layer stack used to derive it.
-///
-/// This is intended for startup paths that must inspect raw config before a
-/// full [`Config`] can be constructed, but still need access to managed
-/// requirements loaded with the config layers.
-pub struct ConfigTomlLoadResult {
-    pub config_toml: ConfigToml,
-    pub config_layer_stack: ConfigLayerStack,
-}
+pub use codex_config::startup::ConfigTomlLoadResult;
+pub use codex_config::startup::deserialize_config_toml_with_base;
 
-/// Loads the partially merged config together with the layer stack used to
-/// derive it, before constructing a full [`Config`].
+/// Loads the effective inputs before constructing a full session config.
 pub async fn load_config_toml_with_layer_stack(
     codex_home: &Path,
     cwd: Option<&AbsolutePathBuf>,
     cli_overrides: Vec<(String, TomlValue)>,
     options: impl Into<ConfigLoadOptions>,
 ) -> std::io::Result<ConfigTomlLoadResult> {
-    let config_layer_stack = load_config_layers_state(
+    codex_config::startup::load_config_toml_with_layer_stack(
         LOCAL_FS.as_ref(),
         codex_home,
-        cwd.cloned(),
-        &cli_overrides,
+        cwd,
+        cli_overrides,
         options,
-        &codex_config::NoopThreadConfigLoader,
     )
-    .await?;
-
-    let merged_toml = config_layer_stack.effective_config();
-    let cfg = deserialize_config_toml_with_base(merged_toml, codex_home).map_err(|e| {
-        tracing::error!("Failed to deserialize overridden config: {e}");
-        e
-    })?;
-
-    Ok(ConfigTomlLoadResult {
-        config_toml: cfg,
-        config_layer_stack,
-    })
-}
-
-pub fn deserialize_config_toml_with_base(
-    root_value: TomlValue,
-    config_base_dir: &Path,
-) -> std::io::Result<ConfigToml> {
-    // This guard ensures that any relative paths that is deserialized into an
-    // [AbsolutePathBuf] is resolved against `config_base_dir`.
-    let _guard = AbsolutePathBufGuard::new(config_base_dir);
-    ConfigToml::try_from(root_value)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    .await
 }
 
 /// Validate user-visible feature settings against managed feature requirements.
@@ -3541,28 +3497,9 @@ pub fn resolve_bootstrap_http_client_factory(
     cfg: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
 ) -> std::io::Result<HttpClientFactory> {
-    let configured_features = Features::from_sources(
-        FeatureConfigSource {
-            features: cfg.features.as_ref(),
-            experimental_use_unified_exec_tool: cfg.experimental_use_unified_exec_tool,
-        },
-        FeatureConfigSource::default(),
-        FeatureOverrides::default(),
-    );
     let features =
-        ManagedFeatures::from_configured(configured_features, feature_requirements.cloned())?;
-    let outbound_proxy_policy = if features.enabled(Feature::RespectSystemProxy) {
-        OutboundProxyPolicy::RespectSystemProxy
-    } else {
-        OutboundProxyPolicy::ReqwestDefault
-    };
-    let mut factory = HttpClientFactory::new(outbound_proxy_policy);
-    if outbound_proxy_policy == OutboundProxyPolicy::ReqwestDefault
-        && features.enabled(Feature::SystemProxyFallback)
-    {
-        factory = factory.with_system_proxy_fallback();
-    }
-    Ok(factory)
+        codex_config::startup_features::resolve_startup_features(cfg, feature_requirements)?;
+    Ok(codex_config::startup::http_client_factory(&features))
 }
 
 pub(crate) fn resolve_web_search_mode_for_turn(
@@ -3937,14 +3874,7 @@ impl Config {
                 "`permission_profile` and `default_permissions` overrides cannot both be set",
             ));
         }
-        if let Some(profile) = cfg.profile.as_deref() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "legacy `profile = \"{profile}\"` config is no longer supported; use `--profile {profile}` with `{profile}.config.toml` instead"
-                ),
-            ));
-        }
+        codex_config::startup::reject_legacy_profile(&cfg)?;
 
         let tool_suggest = resolve_tool_suggest_config(&cfg, &config_layer_stack);
         let feature_overrides = FeatureOverrides {
@@ -5209,7 +5139,7 @@ impl Config {
             // is important in code to differentiate the mode from the store implementation.
             cli_auth_credentials_store_mode: match cli_auth_credentials_store {
                 Some(required) => required.value,
-                None => resolve_cli_auth_credentials_store_mode(
+                None => codex_config::startup::resolve_cli_auth_credentials_store_mode(
                     cfg.cli_auth_credentials_store.unwrap_or_default(),
                     env!("CARGO_PKG_VERSION"),
                 ),

@@ -204,7 +204,7 @@ async fn approval_review_contributor_skips_existing_guardian_model_call() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn require_escalated_bypasses_extension_approval_and_runs_guardian() -> Result<()> {
+async fn require_escalated_cannot_bypass_unavailable_guardian() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "exec_command requires host-native paths");
 
@@ -227,20 +227,6 @@ async fn require_escalated_bypasses_extension_approval_and_runs_guardian() -> Re
                     .to_string(),
                 ),
                 ev_completed("resp-parent-1"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-guardian"),
-                ev_assistant_message(
-                    "msg-guardian",
-                    &json!({
-                        "risk_level": "high",
-                        "user_authorization": "low",
-                        "outcome": "deny",
-                        "rationale": "The unsandboxed command is not authorized.",
-                    })
-                    .to_string(),
-                ),
-                ev_completed("resp-guardian"),
             ]),
             sse(vec![
                 ev_response_created("resp-parent-2"),
@@ -281,20 +267,12 @@ async fn require_escalated_bypasses_extension_approval_and_runs_guardian() -> Re
         }
     }
 
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 3);
-    let guardian_request = requests
-        .iter()
-        .find(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
-        .context("expected full Guardian review for require_escalated")?;
-    assert!(guardian_request.body_contains_text(justification));
+    assert_eq!(responses.requests().len(), 2);
     assert!(
         responses
             .function_call_output_text(call_id)
             .context("expected exec_command output")?
-            .contains("not authorized")
+            .contains("Guardian review is not supported in ASM")
     );
 
     Ok(())
@@ -334,20 +312,6 @@ async fn required_model_bypasses_extension_approval_when_guardian_v2_is_disabled
                     .to_string(),
                 ),
                 ev_completed("resp-required-model-parent"),
-            ]),
-            sse(vec![
-                ev_response_created("resp-required-model-review"),
-                ev_assistant_message(
-                    "msg-required-model-review",
-                    &json!({
-                        "risk_level": "high",
-                        "user_authorization": "low",
-                        "outcome": "deny",
-                        "rationale": "The requested network access is not authorized.",
-                    })
-                    .to_string(),
-                ),
-                ev_completed("resp-required-model-review"),
             ]),
             sse(vec![
                 ev_response_created("resp-required-model-followup"),
@@ -429,20 +393,13 @@ async fn required_model_bypasses_extension_approval_when_guardian_v2_is_disabled
             strict_auto_review: false,
         }
     );
-    let requests = responses.requests();
-    let guardian_request = requests
-        .iter()
-        .find(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
-        .context("expected full Guardian review for the required model")?;
-    assert!(guardian_request.body_contains_text(reason));
+    assert_eq!(responses.requests().len(), 2);
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_model_override_uses_catalog_model_for_strict_auto_review() -> Result<()> {
+async fn strict_auto_review_with_a_catalog_override_still_requires_a_reviewer() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 
@@ -485,20 +442,6 @@ async fn remote_model_override_uses_catalog_model_for_strict_auto_review() -> Re
                 ev_response_created("resp-parent-2"),
                 ev_apply_patch_custom_tool_call(patch_call_id, patch),
                 ev_completed_with_tokens("resp-parent-2", /*total_tokens*/ 20),
-            ]),
-            sse(vec![
-                ev_response_created("resp-guardian"),
-                ev_assistant_message(
-                    "msg-guardian",
-                    &json!({
-                        "risk_level": "low",
-                        "user_authorization": "high",
-                        "outcome": "allow",
-                        "rationale": "The patch only exercises Guardian model selection.",
-                    })
-                    .to_string(),
-                ),
-                ev_completed_with_tokens("resp-guardian", /*total_tokens*/ 7),
             ]),
             sse(vec![
                 ev_response_created("resp-parent-3"),
@@ -614,23 +557,10 @@ async fn remote_model_override_uses_catalog_model_for_strict_auto_review() -> Re
     )
     .await;
 
-    let guardian_request = responses
-        .requests()
-        .into_iter()
-        .find(|request| {
-            request.body_contains_text("auto-review-model-override.txt")
-                && request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
-        })
-        .expect("expected Guardian request for apply_patch");
-    assert_eq!(
-        guardian_request.body_json()["model"].as_str(),
-        Some(review_model)
-    );
-    assert_eq!(guardian_request.path(), "/v1/responses");
+    assert_eq!(responses.requests().len(), 3);
     codex.flush_rollout().await?;
     let history = codex.load_history(/*include_archived*/ false).await?;
     let mut agent_totals = Vec::new();
-    let mut reviews = Vec::new();
     for item in history.items {
         match item {
             RolloutItem::TokenUsageRecord(record) => {
@@ -639,28 +569,11 @@ async fn remote_model_override_uses_catalog_model_for_strict_auto_review() -> Re
             RolloutItem::EventMsg {
                 event: EventMsg::RawResponseCompleted(event),
                 ..
-            } => reviews.push(event),
+            } => assert!(event.guardian.is_none()),
             _ => {}
         }
     }
     assert_eq!(agent_totals, [10, 30, 60]);
-    assert_eq!(reviews.len(), 1);
-    let attribution = reviews[0].guardian.as_ref().expect("review attribution");
-    assert_eq!(attribution.model, review_model);
-    assert!(!attribution.incomplete_error);
-    assert_eq!(
-        guardian_request.body_json()["client_metadata"]["parent_turn_id"],
-        attribution.parent_turn_id
-    );
-    assert_eq!(reviews[0].response_id, "resp-guardian");
-    assert_eq!(
-        reviews[0].token_usage,
-        Some(codex_protocol::protocol::TokenUsage {
-            input_tokens: 7,
-            total_tokens: 7,
-            ..Default::default()
-        })
-    );
 
     timeout(Duration::from_secs(10), codex.shutdown_and_wait()).await??;
 

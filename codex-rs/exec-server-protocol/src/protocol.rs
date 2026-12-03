@@ -207,6 +207,14 @@ pub struct EnvironmentCapabilities {
 }
 
 impl EnvironmentCapabilities {
+    /// Stops advertising local proxy startup without changing portable network routing.
+    pub fn disable_local_network_proxy(&mut self) {
+        self.network_proxy_launch = false;
+        self.network_proxy_review_domains = false;
+        self.credential_masking = false;
+        self.credential_masking_custom_providers = false;
+    }
+
     /// Network proxy features available through this executor.
     pub fn network_proxy(&self) -> NetworkProxyCapabilities {
         NetworkProxyCapabilities {

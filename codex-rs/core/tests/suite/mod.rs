@@ -92,8 +92,6 @@ mod fork_thread;
 mod git_enrichment;
 mod guardian_authorization;
 mod guardian_authorization_refresh;
-#[path = "guardian_cached_score_tests.rs"]
-mod guardian_cached_score;
 #[path = "guardian_checkpoint_migration_tests.rs"]
 mod guardian_checkpoint_migration;
 mod guardian_host;
@@ -106,19 +104,14 @@ mod gateway_auth;
 mod guardian_connector_trust;
 #[cfg(not(target_os = "windows"))]
 mod guardian_context_budget;
-#[path = "guardian_cyber_access_program_tests.rs"]
-mod guardian_cyber_access_program;
 mod guardian_history;
 mod guardian_mcp_elicitation;
 #[cfg(not(target_os = "windows"))]
 #[path = "guardian_persistence_tests.rs"]
 mod guardian_persistence;
 mod guardian_retained_context;
-mod guardian_retry;
 #[cfg(not(target_os = "windows"))]
 mod guardian_review;
-#[cfg(not(target_os = "windows"))]
-mod guardian_review_cancellation;
 #[cfg(not(target_os = "windows"))]
 mod guardian_subagent_authorization;
 #[cfg(not(target_os = "windows"))]
