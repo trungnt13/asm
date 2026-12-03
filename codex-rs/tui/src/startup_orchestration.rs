@@ -38,7 +38,9 @@ pub(super) async fn run_main_inner(
         )
         .map_err(std::io::Error::other)?;
     if cli.cloud.enabled
-        && (cli.approval_policy.is_some() || cli.resume_approval_preset.is_some() || cli.web_search)
+        && (cli.approval_policy.is_some()
+            || cli.initial_approval_preset.is_some()
+            || cli.web_search)
     {
         return Err(std::io::Error::other(
             "--cloud uses server-managed permissions and web search",
@@ -95,9 +97,6 @@ pub(super) async fn run_main_inner(
             cli.approval_policy.map(Into::into),
         )
     };
-
-    cli.shared
-        .take_auto_review_config_overrides(&mut cli.config_overrides);
 
     let mut cli_kv_overrides = match cli.config_overrides.parse_overrides() {
         Ok(v) => v,
@@ -170,7 +169,7 @@ pub(super) async fn run_main_inner(
         &cli_kv_overrides,
         &launch_loader_overrides,
         workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
+        |name| std::env::var_os(name).is_some(),
     );
     // Preserve first-login preflight for search even when --no-daemon or an
     // explicit executor rules out a shared server.
@@ -180,6 +179,20 @@ pub(super) async fn run_main_inner(
         && loader_overrides_are_default(&launch_loader_overrides)
         && !strict_config
         && !cli.bypass_hook_trust;
+    // Only explicit launch overrides participate in daemon selection.
+    if cli.auto_review {
+        let mut config = cli.config_overrides.clone();
+        cli.shared.take_auto_review_config_overrides(&mut config);
+        if cli.agents_overview {
+            // The overview has no initial thread. Keep its invocation defaults locally.
+            cli_kv_overrides = config.parse_overrides().map_err(std::io::Error::other)?;
+        } else {
+            cli.initial_approval_preset = Some(InitialApprovalPreset {
+                config,
+                overrides_root_permissions: false,
+            });
+        }
+    }
     // Like --model, --search applies to the thread without configuring the daemon.
     // Append it after explicit -c overrides to preserve its precedence.
     if cli.web_search {
@@ -484,6 +497,17 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
+
+    // A custom OSS provider can come from the CLI or the merged config. Its auth
+    // settings are launch-specific, so keep it on the embedded startup path.
+    if implicit_connection
+        && daemon_exclusion.is_none()
+        && let Some(provider) = model_provider_override.as_deref()
+        && !daemon_startup::is_builtin_oss_provider(provider)
+    {
+        daemon_exclusion = Some(daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION);
+        app_server_target = AppServerTarget::Embedded;
+    }
 
     // Pass the --oss provider to the embedded app-server so catalog reloads keep
     // the launch choice after workspace requirements are removed.
@@ -795,7 +819,10 @@ pub(super) async fn run_main_inner(
                 _ if elevated_warning.is_some() => "windows_elevated",
                 Some("--no-daemon") => "explicit_no_daemon",
                 Some("--profile") => "profile",
-                Some("--oss") => "oss",
+                Some(
+                    daemon_startup::OSS_ENDPOINT_EXCLUSION
+                    | daemon_startup::CUSTOM_OSS_PROVIDER_EXCLUSION,
+                ) => "oss",
                 Some("--strict-config") => "strict_config",
                 Some("--dangerously-bypass-hook-trust") => "bypass_hook_trust",
                 Some("workload identity") => "workload_identity",
@@ -844,8 +871,8 @@ pub(super) async fn run_main_inner(
 
     set_default_client_residency_requirement(config.enforce_residency.value());
 
-    // A resume-only preset is validated against the selected thread's config.
-    if cli.resume_approval_preset.is_none()
+    // The initial approval preset is validated against the selected thread's config.
+    if cli.initial_approval_preset.is_none()
         && let Some(warning) = add_dir_warning_message(
             &cli.add_dir,
             &config.permissions.effective_permission_profile(),

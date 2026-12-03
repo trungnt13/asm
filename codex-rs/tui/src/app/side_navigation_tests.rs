@@ -7,7 +7,9 @@ async fn navigation_discards_temporary_side_only_when_returning_to_its_parent() 
     let parent = ThreadId::new();
     let side = ThreadId::new();
     let elsewhere = ThreadId::new();
-    app.side_threads.insert(side, SideThreadState::new(parent));
+    app.threads
+        .side_threads
+        .insert(side, SideThreadState::new(parent));
     for (active, target, expected) in [
         (side, side, None),
         (side, parent, Some(side)),
