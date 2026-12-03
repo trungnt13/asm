@@ -12,12 +12,18 @@ cd "$root"
 experiment=${ASM_V3_EXPERIMENT:-}
 cargo_config=()
 musl_link_flags=1
+layout=0
 case "$experiment" in
   '') ;;
   size) cargo_config=(--config "$root/scripts/linux-v3-size.toml") ;;
-  layout) ;;
+  layout) layout=1 ;;
   relr) musl_link_flags=relr ;;
-  *) echo 'ASM_V3_EXPERIMENT must be empty, size, layout, or relr.' >&2; exit 1 ;;
+  combined)
+    cargo_config=(--config "$root/scripts/linux-v3-size.toml")
+    musl_link_flags=relr
+    layout=1
+    ;;
+  *) echo 'ASM_V3_EXPERIMENT must be empty, size, layout, relr, or combined.' >&2; exit 1 ;;
 esac
 
 if [[ "$(uname -s):$(uname -m)" != Linux:x86_64 || "$(getconf GNU_LIBC_VERSION)" != "glibc 2.35" ]]; then
@@ -114,7 +120,7 @@ while IFS= read -r setting; do
     # Zig spells the x86-64-v3 CPU name with underscores.
     CFLAGS=*|CXXFLAGS=*) setting+=" -march=x86_64_v3" ;;
     RUSTFLAGS=*)
-      if [[ "$experiment" == layout ]]; then
+      if [[ "$layout" == 1 ]]; then
         # Leave Bubblewrap's non-PGO link untouched. Encode the script path as one argument.
         read -ra flags <<< "${setting#RUSTFLAGS=}"
         flags+=(-Clink-arg=-Xlinker "-Clink-arg=--script=$root/scripts/linux-v3-text-layout.ld")
@@ -148,11 +154,11 @@ if [[ -n "$experiment" ]]; then
       echo "$executable is not a static PIE with GNU RELRO." >&2
       exit 1
     fi
-    if [[ "$experiment" == relr && ( "$elf" != *'(RELR)'* || "$elf" != *'(RELRSZ)'* ) ]]; then
+    if [[ "$musl_link_flags" == relr && ( "$elf" != *'(RELR)'* || "$elf" != *'(RELRSZ)'* ) ]]; then
       echo "$executable does not use packed relative relocations." >&2
       exit 1
     fi
-    if [[ "$experiment" == layout && ( "$executable" == codex || "$executable" == codex-app-server ) &&
+    if [[ "$layout" == 1 && ( "$executable" == codex || "$executable" == codex-app-server ) &&
           ( "$elf" != *' .text.hot '* || "$elf" != *' .text.unlikely '* ) ]]; then
       echo "$executable is missing hot/cold text sections." >&2
       exit 1

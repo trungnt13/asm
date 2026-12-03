@@ -7,7 +7,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -28,7 +27,6 @@ type GitStatusFuture = BoxFuture<'static, Option<GitWorktreeStatus>>;
 type GitStatusRuns = Mutex<HashMap<PathBuf, WeakShared<GitStatusFuture>>>;
 
 const MAX_PROBE_DIRECTORIES: usize = 4;
-const STATUS_COALESCE_WINDOW: Duration = Duration::from_millis(12);
 
 fn git_status_runs() -> &'static GitStatusRuns {
     static RUNS: OnceLock<GitStatusRuns> = OnceLock::new();
@@ -56,9 +54,6 @@ pub async fn get_worktree_status_in_repo(
     let cwd = cwd.to_path_buf();
     let key = canonical_worktree_root(repo_root).await;
     share_git_status_run(key, move || async move {
-        // Let sibling turns join before observing the worktree. A completed
-        // scan is never cached, so a later turn does not replay a dirty bit.
-        tokio::time::sleep(STATUS_COALESCE_WINDOW).await;
         let fsmonitor = detect_local_fsmonitor_override(&git, &cwd).await;
         // Submodule worktree scans can execute filters selected by task-writable
         // Git configuration. Skip those scans while retaining gitlink changes.
