@@ -2,7 +2,6 @@
 clap.opt-level = "s"
 clap_builder.opt-level = "s"
 codex-app-server-protocol.opt-level = "s"
-codex-cli.opt-level = "s"
 codex-config.opt-level = "s"
 codex-core-plugins.opt-level = "s"
 codex-exec.opt-level = "s"

@@ -91,8 +91,10 @@ profile in each arm. Give each arm a separate output directory. Set exactly one
 `ASM_V3_EXPERIMENT` value: `size` (Cargo package overrides), `layout` (link
 LLVM's hot and unlikely text into separate regions), `relr` (explicit LLD
 relocation packing), or `combined` (all three). A combined comparison alone
-cannot establish the effect of individual flags. Experiments keep smoke-checked archives under the
-private staging attempt and do not write publishable archive provenance. The
+cannot establish the effect of individual flags. Keep the executable packages
+at the release optimization level: the final Fat LTO pass uses that level
+across crates. Experiments keep smoke-checked archives in private staging and
+do not write publishable archive provenance. The
 default release build is unchanged. Check `elf-audit.log` and compare the bytes
 and resident pages of **all** executable sections, not only `.text`.
 
