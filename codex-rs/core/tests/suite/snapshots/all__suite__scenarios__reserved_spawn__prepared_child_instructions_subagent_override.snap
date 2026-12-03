@@ -59,12 +59,14 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-05:message/user:
+05:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     Prepare a worker with my instructions.
-06:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-07:function_call/host_spawn:{}
-08:function_call_output:Done.
+08:function_call/host_spawn:{}
+09:function_call_output:Done.
 
 ## Window 2 (after request 2: input diverged at item 00)
 Settings: relative to window 1
@@ -112,5 +114,7 @@ Settings: relative to window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-05:message/user:
+05:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     Report your findings.

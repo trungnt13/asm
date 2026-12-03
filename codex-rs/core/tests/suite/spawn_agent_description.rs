@@ -242,6 +242,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
                         "message": "Do the task",
                         "task_name": "worker",
                         "model": "missing-model",
+                        "fork_turns": "none",
                     })
                     .to_string(),
                 ),
@@ -301,7 +302,7 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     assert_eq!(
         output,
         Some(format!(
-            "Unknown model `missing-model` for spawn_agent. Available models: {}",
+            "Unknown model `missing-model` for spawn_agent. Available models (up to 16 shown; list may be incomplete): {}",
             expected.join(", ")
         ))
     );
@@ -388,6 +389,7 @@ pub(super) async fn model_catalog_refresh_requests(
                     .expect("enable context catalogs");
             }
             config.multi_agent_v2.hide_spawn_agent_metadata = false;
+            config.multi_agent_v2.subagent_model_list = Some(vec!["visible-model".to_string()]);
             config.include_model_catalog_in_spawn_agent_list =
                 include_model_catalog_in_spawn_agent_list;
             config.base_instructions = Some("Test model instructions.".to_string());
