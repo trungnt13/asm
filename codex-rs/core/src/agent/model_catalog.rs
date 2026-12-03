@@ -73,7 +73,7 @@ pub(crate) fn turn_model_catalog(
     active_models.retain(
         |info| match config.resolve_subagent_model_route(&info.slug) {
             Ok(SubagentModelRoute::Provider(id)) => Some(id) != base_provider,
-            Ok(SubagentModelRoute::NativeRuntime) => true,
+            Ok(SubagentModelRoute::NativeRuntime) => !info.slug.starts_with("agy/"),
             Ok(SubagentModelRoute::BaseProvider(_)) | Err(_) => false,
         },
     );
@@ -94,7 +94,9 @@ pub(crate) fn turn_model_catalog(
             |info| match config.resolve_subagent_model_route(&info.slug) {
                 Ok(SubagentModelRoute::BaseProvider(_)) => true,
                 Ok(SubagentModelRoute::Provider(id)) => Some(id) == base_provider,
-                Ok(SubagentModelRoute::NativeRuntime) => !active_ids.contains(info.slug.as_str()),
+                Ok(SubagentModelRoute::NativeRuntime) => {
+                    !info.slug.starts_with("agy/") && !active_ids.contains(info.slug.as_str())
+                }
                 Err(_) => false,
             },
         );
@@ -178,10 +180,8 @@ fn resolved_context_window_label(
                     || "Context: runtime-managed.".to_string(),
                     |tokens| format!("Claude auto-compaction setting: {tokens}."),
                 ),
-            Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
-                "Context: runtime-managed.".to_string()
-            }
-            None => "Context: unknown.".to_string(),
+            Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
+            Some((NativeRuntime::Agy, _)) | None => "Context: unknown.".to_string(),
         },
         Some(SubagentModelRoute::Provider(provider_id))
             if provider_id != config.model_provider_id

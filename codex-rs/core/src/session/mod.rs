@@ -648,8 +648,10 @@ pub(crate) fn history_native_runtime(
 pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
-    recorded_history_models(history)
-        .find_map(|model| NativeRuntime::for_model(model).map(|(runtime, _)| (model, runtime)))
+    recorded_history_models(history).find_map(|model| {
+        codex_protocol::openai_models::NativeRuntime::for_model(model)
+            .map(|(runtime, _)| (model, runtime))
+    })
 }
 
 pub(crate) fn recorded_history_models(

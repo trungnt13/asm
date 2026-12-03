@@ -35,7 +35,7 @@ pub struct AgyRuntime {
     process: ExternalProcess,
     conversation_id: String,
     request_id: u64,
-    compact_available: Option<bool>,
+    compact_available: bool,
 }
 
 enum Exchange {
@@ -47,11 +47,11 @@ enum Exchange {
 impl AgyRuntime {
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
-        let models = ["gemini-4-hydrogen", "gemini-4-neon"];
-        ensure!(
-            models.contains(&options.model.as_str()),
-            "Unknown AGY model"
+        let supported = matches!(
+            options.model.as_str(),
+            "gemini-4-hydrogen" | "gemini-4-neon"
         );
+        ensure!(supported, "Unknown AGY model");
         let mut command = personal_command()?;
         let cwd = options.cwd.to_str().context("ACP requires UTF-8 cwd")?;
         install_tool_hook(&options.hook_root)?;
@@ -62,19 +62,17 @@ impl AgyRuntime {
                 "--stdio",
                 "--process-per-session",
                 "--include-default-customizations=false",
+                "--add-dir",
             ])
-            .arg("--add-dir")
             .arg(&options.hook_root);
+        let process =
+            ExternalProcess::spawn(command, FramePolicy::AgyAcp, StderrPolicy::CaptureTail)
+                .context("starting Antigravity ACP (requires agy on PATH)")?;
         let mut runtime = Self {
-            process: ExternalProcess::spawn(
-                command,
-                FramePolicy::AgyAcp,
-                StderrPolicy::CaptureTail,
-            )
-            .context("starting Antigravity ACP (requires agy on PATH)")?,
+            process,
             conversation_id: options.conversation_id.clone().unwrap_or_default(),
             request_id: 0,
-            compact_available: None,
+            compact_available: false,
         };
         timeout(TIMEOUT, runtime.initialize(cwd, &options))
             .await
@@ -96,8 +94,8 @@ impl AgyRuntime {
             "mcpServers": [options.mcp_server],
             "_meta": {"antigravity": {"systemPrompt": {"append": options.system_instructions}, "eagerMcpServers": ["asm"]}},
         });
-        let saved = options.conversation_id.as_deref();
-        let method = if let Some(id) = saved {
+        let method = if let Some(id) = options.conversation_id.as_deref() {
+            ensure!(!id.trim().is_empty(), "ACP saved session ID is blank");
             params["sessionId"] = json!(id);
             "session/resume"
         } else {
@@ -105,25 +103,23 @@ impl AgyRuntime {
         };
         let mut result = self.exchange(method, params, Exchange::Setup).await?;
         let id = nonblank(&result["sessionId"]).context("ACP returned no session ID")?;
+        let expected = &self.conversation_id;
         ensure!(
-            saved.is_none_or(|saved| saved == id),
+            expected.is_empty() || expected == id,
             "Wrong ACP session ID"
         );
         self.conversation_id = id.to_owned();
-        let tier = result["_meta"]["antigravity"]["tier"]["id"]
-            .as_str()
-            .and_then(|id| id.strip_suffix("-tier"));
+        let tier = &result["_meta"]["antigravity"]["tier"]["id"];
+        let tier = tier.as_str().and_then(|id| id.strip_suffix("-tier"));
         let personal = ["free", "g1-plus", "g1-pro", "g1-ultra-lite", "g1-ultra"];
         ensure!(
             tier.is_some_and(|id| personal.contains(&id)),
             "ACP did not confirm a personal account"
         );
+        let effort = options.effort.as_deref().unwrap_or("medium");
         let pins = [
             ("model", options.model.as_str()),
-            (
-                "thought_level",
-                options.effort.as_deref().unwrap_or("medium"),
-            ),
+            ("thought_level", effort),
             ("mode", "default"),
         ];
         for (config, pin) in pins {
@@ -160,18 +156,17 @@ impl AgyRuntime {
         &self.conversation_id
     }
 
-    pub fn can_compact(&self) -> bool {
-        self.compact_available != Some(false)
+    pub fn can_compact(&mut self) -> Result<bool> {
+        while let Ok(frame) = self.process.frames.try_recv() {
+            self.read_update(&frame?)?;
+        }
+        ensure!(!self.process.frames.is_closed(), "ACP reader stopped");
+        Ok(self.compact_available)
     }
 
     pub async fn compact(&mut self, cancel: CancellationToken) -> Result<()> {
-        self.run(
-            vec![json!({"type": "text", "text": "/compact"})],
-            Exchange::Compact,
-            cancel,
-        )
-        .await
-        .map(drop)
+        let prompt = vec![json!({"type": "text", "text": "/compact"})];
+        self.run(prompt, Exchange::Compact, cancel).await.map(drop)
     }
 
     pub async fn run_turn(
@@ -220,14 +215,10 @@ impl AgyRuntime {
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         self.process.write_frame(request).await?;
         loop {
-            let mut frame = self
-                .process
-                .frames
-                .recv()
-                .await
-                .context("ACP reader stopped")??;
-            ensure!(frame["jsonrpc"] == "2.0", "Invalid JSON-RPC version");
+            let frame = self.process.frames.recv().await;
+            let mut frame = frame.context("ACP reader stopped")??;
             if frame.get("method").is_none() {
+                ensure!(frame["jsonrpc"] == "2.0", "Invalid JSON-RPC version");
                 ensure!(frame["id"] == id, "Unexpected Antigravity response ID");
                 if frame["error"]["code"] == -32000 {
                     bail!("Run agy on the ASM host to sign in before using Antigravity ACP");
@@ -245,56 +236,66 @@ impl AgyRuntime {
                 let usage = &result["usage"];
                 ensure!(
                     !matches!(exchange, Exchange::Compact)
-                        || (self.compact_available == Some(true)
+                        || (self.compact_available
                             && usage["totalTokens"].as_u64().unwrap_or_default() > 0),
                     "Unconfirmed ACP compaction"
                 );
                 return Ok(result);
             }
-            ensure!(frame.get("id").is_none(), "Unauthorized ACP client request");
-            if frame["method"] != "session/update" {
+            let Some(update) = self.read_update(&frame)? else {
                 continue;
-            }
-            let params = &frame["params"];
-            let session_id =
-                nonblank(&params["sessionId"]).context("ACP update lacks session ID")?;
-            ensure!(
-                self.conversation_id.is_empty() || session_id == self.conversation_id,
-                "Wrong ACP session ID"
-            );
-            let update = &params["update"];
+            };
             let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-            match kind {
-                "available_commands_update" if !self.conversation_id.is_empty() => {
-                    self.compact_available = update["availableCommands"]
-                        .as_array()
-                        .map(|cmds| cmds.iter().any(|cmd| cmd["name"] == "compact"));
-                }
-                "agent_message_chunk"
-                | "agent_thought_chunk"
-                | "tool_call"
-                | "tool_call_update"
-                    if matches!(exchange, Exchange::Compact) =>
-                {
+            match (&exchange, kind) {
+                (
+                    Exchange::Compact,
+                    "agent_message_chunk"
+                    | "agent_thought_chunk"
+                    | "tool_call"
+                    | "tool_call_update",
+                ) => {
                     bail!("ACP ran an ordinary turn instead of compaction")
                 }
-                "agent_message_chunk" => {
+                (Exchange::Prompt(events), "agent_message_chunk") => {
                     let content = &update["content"];
-                    if let Exchange::Prompt(events) = &exchange
-                        && content["type"] == "text"
+                    if content["type"] == "text"
                         && let Some(text) = content["text"].as_str()
                         && !text.is_empty()
                     {
                         let delta = json!({"type": "assistant_delta", "text": text});
-                        events
-                            .send(delta)
-                            .await
-                            .context("ACP event consumer closed")?;
+                        events.send(delta).await.context("ACP consumer closed")?;
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    fn read_update<'a>(&mut self, frame: &'a Value) -> Result<Option<&'a Value>> {
+        ensure!(
+            frame["jsonrpc"] == "2.0" && frame.get("id").is_none(),
+            "Invalid ACP notification"
+        );
+        if frame["method"] != "session/update" {
+            return Ok(None);
+        }
+        let params = &frame["params"];
+        let session_id = nonblank(&params["sessionId"]).context("ACP update lacks session ID")?;
+        let expected = &self.conversation_id;
+        ensure!(
+            expected.is_empty() || expected == session_id,
+            "Wrong ACP session ID"
+        );
+        let update = &params["update"];
+        if update["sessionUpdate"] == "available_commands_update" {
+            if self.conversation_id.is_empty() {
+                self.conversation_id = session_id.to_owned();
+            }
+            self.compact_available = update["availableCommands"]
+                .as_array()
+                .is_some_and(|cmds| cmds.iter().any(|cmd| cmd["name"] == "compact"));
+        }
+        Ok(Some(update))
     }
 
     pub async fn shutdown(&mut self) -> Result<()> {
@@ -385,12 +386,8 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Value> {
     let mut text_block = |text: &str| {
         let escape = first_text && text.trim_start().starts_with('/');
         first_text &= text.trim().is_empty();
-        let text = if escape {
-            json!(format!("User message:\n{text}"))
-        } else {
-            json!(text)
-        };
-        json!({"type": "text", "text": text})
+        let escaped = escape.then(|| format!("User message:\n{text}"));
+        json!({"type": "text", "text": escaped.as_deref().unwrap_or(text)})
     };
     match prompt {
         Prompt::Text(text) => vec![text_block(text)],

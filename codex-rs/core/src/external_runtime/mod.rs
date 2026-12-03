@@ -751,7 +751,13 @@ async fn run_conversation(
             let RuntimeProcess::Agy(process) = &mut runtime.runtime else {
                 bail!("Antigravity compaction requires its native runtime");
             };
-            anyhow::ensure!(process.can_compact(), "ACP does not advertise compaction");
+            let advertised = process
+                .can_compact()
+                .inspect_err(|_| runtime.foreground_idle = false)?;
+            anyhow::ensure!(
+                advertised,
+                "AGY has not advertised /compact; send a normal message first"
+            );
             let item = codex_protocol::items::TurnItem::ContextCompaction(
                 codex_protocol::items::ContextCompactionItem::new(),
             );

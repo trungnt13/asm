@@ -79,11 +79,6 @@ impl Config {
         &self,
         model: &str,
     ) -> io::Result<SubagentModelRoute<'_>> {
-        if model.starts_with("agy/") {
-            return Err(io::Error::other(
-                "Antigravity native models require an ordinary main chat",
-            ));
-        }
         if crate::external_runtime::is_native_model(model) {
             return Ok(SubagentModelRoute::NativeRuntime);
         }
@@ -135,6 +130,12 @@ impl Config {
     }
 
     pub(crate) fn validate_external_subagent_model(&self) -> io::Result<()> {
+        let model = self.model.as_deref().unwrap_or("<default>");
+        if model.starts_with("agy/") {
+            return Err(io::Error::other(
+                "AGY is main-chat only; select a different child model",
+            ));
+        }
         let provider = self.model_provider_id.as_str();
         if self.has_bound_model_catalog(provider)
             && !self.model.as_deref().is_some_and(|model| {
@@ -142,7 +143,6 @@ impl Config {
                     || self.external_models.provider_for_model(model) == Some(provider)
             })
         {
-            let model = self.model.as_deref().unwrap_or("<default>");
             return Err(io::Error::other(format!(
                 "Model `{model}` has no binding to provider `{provider}`; subagents using this catalog-bound provider require a bound model or native runtime. Use a separately configured provider ID for unbound models."
             )));

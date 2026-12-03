@@ -241,11 +241,9 @@ impl ExternalSession {
             let conversation_id = match session {
                 SessionStart::New { .. } => None,
                 SessionStart::Resume { id } => Some(id),
-                SessionStart::Fork { .. } => {
-                    anyhow::bail!("AGY requires a portable history handoff")
-                }
+                SessionStart::Fork { .. } => anyhow::bail!("AGY requires a portable handoff"),
             };
-            return AgyRuntime::spawn(codex_external_runtime::AgyOptions {
+            let options = codex_external_runtime::AgyOptions {
                 cwd: checkpoint.cwd.clone(),
                 hook_root: bridge.directory().join("agy-policy"),
                 model: model.to_owned(),
@@ -253,9 +251,8 @@ impl ExternalSession {
                 conversation_id,
                 system_instructions,
                 mcp_server: bridge.agy_mcp_server(),
-            })
-            .await
-            .map(RuntimeProcess::Agy);
+            };
+            return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
         }
         if runtime == NativeRuntime::CursorAgent {
             let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);
