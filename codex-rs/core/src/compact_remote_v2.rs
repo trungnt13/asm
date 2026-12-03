@@ -1674,6 +1674,8 @@ mod tests {
                 response_id: "compact".into(),
                 token_usage: Some(usage.clone()),
                 usage_metadata: None,
+                request_duration_ms: None,
+                generation_duration_ms: None,
                 reasoning_removals: None,
                 end_turn: Some(true),
             })

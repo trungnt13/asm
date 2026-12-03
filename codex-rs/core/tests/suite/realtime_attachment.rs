@@ -367,9 +367,11 @@ async fn existing_call_exposes_native_realtime_origin_at_mcp_dispatch(
                 else {
                     unreachable!("expected a user message");
                 };
-                content.push(codex_protocol::models::ContentItem::InputText {
-                    text: "<environment_context>calendar context</environment_context>".into(),
-                });
+                std::sync::Arc::make_mut(content).push(
+                    codex_protocol::models::ContentItem::InputText {
+                        text: "<environment_context>calendar context</environment_context>".into(),
+                    },
+                );
             }
             test.codex.inject_response_items(vec![item]).await?;
             NativeRealtimeOrigin::Ambiguous
