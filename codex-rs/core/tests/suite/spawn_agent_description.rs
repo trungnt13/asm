@@ -289,11 +289,22 @@ async fn expanded_spawn_model_catalog_and_error_preserve_the_visible_limit(
     let expected = (1..=16)
         .map(|index| format!("picker-model-{index:02}"))
         .collect::<Vec<_>>();
-    assert_eq!(listed, expected);
     if model_catalog_in_context {
+        assert_eq!(listed, expected);
         assert!(!listing.contains(&"x".repeat(251)));
     } else {
-        assert!(listing.contains(&long_description));
+        // The schema list has a byte budget in addition to the model-count cap.
+        let (catalog, _) = listing
+            .trim_start()
+            .split_once("\n        Spawns an agent")
+            .expect("catalog followed by the tool description");
+        assert!(catalog.trim_end().len() <= 1_000);
+        assert_eq!(listed, expected[..listed.len()]);
+        assert_eq!(
+            catalog.contains("Additional model choices omitted."),
+            listed.len() < expected.len()
+        );
+        assert!(catalog.contains(&long_description));
     }
 
     let (output, _) = requests[1]
