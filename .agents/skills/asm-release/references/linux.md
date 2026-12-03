@@ -86,17 +86,9 @@ apt-get install ca-certificates curl musl-tools pkg-config libcap-dev g++ clang 
 just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
-For a private size/layout A/B, use the same local tag, toolchain, V8 pair, and
-profile in each arm. Give each arm a separate output directory. Set exactly one
-`ASM_V3_EXPERIMENT` value: `size` (Cargo package overrides), `layout` (link
-LLVM's hot and unlikely text into separate regions), `relr` (explicit LLD
-relocation packing), or `combined` (all three). A combined comparison alone
-cannot establish the effect of individual flags. Keep the executable packages
-at the release optimization level: the final Fat LTO pass uses that level
-across crates. Experiments keep smoke-checked archives in private staging and
-do not write publishable archive provenance. The
-default release build is unchanged. Check `elf-audit.log` and compare the bytes
-and resident pages of **all** executable sections, not only `.text`.
+The v3 builder uses explicit LLD RELR packing and checks it on every first-party
+executable before packaging. The v3 PGO release keeps Cargo's normal
+optimization levels and the linker's default text layout.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
