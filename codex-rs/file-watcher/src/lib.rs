@@ -309,7 +309,8 @@ impl FileWatcherSubscriber {
         let watched_paths = dedupe_watched_paths(watched_paths)
             .into_iter()
             .map(|requested| {
-                let (actual, matched, fallback) = actual_watch_path(&requested);
+                let (actual, matched, fallback) = actual_watch_path(&requested, MatchPath::Resolve);
+                let matched = matched.unwrap_or_else(|| requested.clone());
                 let key = SubscriberWatchKey { requested, matched };
                 SubscriberWatchRegistration {
                     key,
@@ -729,8 +730,9 @@ impl FileWatcher {
                             changed_paths.push(path);
                         }
 
-                        let (new_actual, _new_matched, fallback) =
-                            actual_watch_path(&subscriber_watch.requested);
+                        // The match path is fixed at registration; only the OS watch moves.
+                        let (new_actual, _, fallback) =
+                            actual_watch_path(&subscriber_watch.requested, MatchPath::Retain);
                         subscriber_watch_state.fallback |= fallback;
                         if subscriber_watch_state.actual != new_actual {
                             let old_actual = subscriber_watch_state.actual.clone();
@@ -809,50 +811,59 @@ fn dedupe_watched_paths(mut watched_paths: Vec<WatchPath>) -> Vec<WatchPath> {
     watched_paths
 }
 
-/// Returns the actual OS watch path and canonical match path for a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchPath {
+    Resolve,
+    Retain,
+}
+
+/// Returns the actual OS watch path and optionally the canonical match path for a request.
 ///
 /// Missing targets are watched non-recursively through the nearest existing
 /// directory ancestor. As path components appear, the actual watch is moved
 /// closer to the requested path so broad recursive ancestor watches are never
 /// needed.
-fn actual_watch_path(requested: &WatchPath) -> (WatchPath, WatchPath, bool) {
+fn actual_watch_path(
+    requested: &WatchPath,
+    match_path: MatchPath,
+) -> (WatchPath, Option<WatchPath>, bool) {
     if requested.path.exists() {
-        let matched_path = requested
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| requested.path.clone());
-        let actual = requested.clone();
-        let matched = WatchPath {
-            path: matched_path,
+        let matched = (match_path == MatchPath::Resolve).then(|| WatchPath {
+            path: requested
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| requested.path.clone()),
             recursive: requested.recursive,
-        };
-        return (actual, matched, false);
+        });
+        return (requested.clone(), matched, false);
     }
 
     let requested_parent = requested.path.parent();
     let mut ancestor = requested_parent;
     while let Some(path) = ancestor {
         if path.is_dir() {
-            let actual_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            let matched_path = requested
-                .path
-                .strip_prefix(path)
-                .map(|suffix| actual_path.join(suffix))
-                .unwrap_or_else(|_| requested.path.clone());
             let actual = WatchPath {
                 path: path.to_path_buf(),
                 recursive: false,
             };
-            let matched = WatchPath {
-                path: matched_path,
-                recursive: requested.recursive,
-            };
+            let matched = (match_path == MatchPath::Resolve).then(|| {
+                let actual_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                let matched_path = requested
+                    .path
+                    .strip_prefix(path)
+                    .map(|suffix| actual_path.join(suffix))
+                    .unwrap_or_else(|_| requested.path.clone());
+                WatchPath {
+                    path: matched_path,
+                    recursive: requested.recursive,
+                }
+            });
             return (actual, matched, true);
         }
         ancestor = path.parent();
     }
 
-    (requested.clone(), requested.clone(), false)
+    (requested.clone(), None, false)
 }
 
 /// Converts one raw backend event path into the subscriber-visible path.

@@ -23,6 +23,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -169,7 +170,7 @@ pub struct ResponsesStreamEvent {
     response: Option<Value>,
     response_id: Option<Value>,
     error: Option<Value>,
-    item: Option<Value>,
+    item: Option<Box<RawValue>>,
     item_id: Option<String>,
     call_id: Option<String>,
     delta: Option<String>,
@@ -417,7 +418,7 @@ pub fn process_responses_event(
         }
         "response.output_item.done" => {
             if let Some(item_val) = event.item {
-                if let Ok(item) = serde_json::from_value::<ResponseItem>(item_val) {
+                if let Ok(item) = serde_json::from_str::<ResponseItem>(item_val.get()) {
                     return Ok(Some(ResponseEvent::OutputItemDone(item)));
                 }
                 debug!("failed to parse ResponseItem from output_item.done");
@@ -501,9 +502,7 @@ pub fn process_responses_event(
                         .map(str::to_owned);
                     let token_usage = response
                         .and_then(|response| response.get("usage"))
-                        .and_then(|usage| {
-                            serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok()
-                        })
+                        .and_then(|usage| ResponseCompletedUsage::deserialize(usage).ok())
                         .map(Into::into);
                     return Err(ResponsesEventError::Api(ApiError::ResponseIncomplete(
                         Box::new(ResponseIncompleteError {
@@ -558,7 +557,7 @@ pub fn process_responses_event(
         }
         "response.output_item.added" => {
             if let Some(item_val) = event.item {
-                if let Ok(item) = serde_json::from_value::<ResponseItem>(item_val) {
+                if let Ok(item) = serde_json::from_str::<ResponseItem>(item_val.get()) {
                     return Ok(Some(ResponseEvent::OutputItemAdded(item)));
                 }
                 debug!("failed to parse ResponseItem from output_item.added");

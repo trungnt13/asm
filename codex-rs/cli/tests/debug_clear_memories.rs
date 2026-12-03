@@ -16,6 +16,7 @@ fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
 async fn debug_clear_memories_resets_state_and_removes_memory_dir() -> Result<()> {
     let codex_home = TempDir::new()?;
     let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
+    std::fs::File::create(sqlite.memories_db_path())?;
     let runtime = StateRuntime::init(sqlite.clone(), "test-provider".to_string()).await?;
     runtime.close().await;
 
@@ -138,6 +139,7 @@ INSERT INTO jobs (
 async fn debug_clear_memories_resets_memories_db_without_state_db() -> Result<()> {
     let codex_home = TempDir::new()?;
     let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
+    std::fs::File::create(sqlite.memories_db_path())?;
     let runtime = StateRuntime::init(sqlite.clone(), "test-provider".to_string()).await?;
     runtime.close().await;
 

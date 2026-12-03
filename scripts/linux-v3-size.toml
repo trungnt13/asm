@@ -1,0 +1,10 @@
+[profile.release.package]
+clap.opt-level = "s"
+clap_builder.opt-level = "s"
+codex-app-server-protocol.opt-level = "s"
+codex-config.opt-level = "s"
+codex-protocol.opt-level = "s"
+codex-tui.opt-level = "s"
+rmcp.opt-level = "s"
+starlark.opt-level = "s"
+toml.opt-level = "s"

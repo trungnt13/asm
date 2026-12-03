@@ -565,6 +565,10 @@ pub async fn run_main_with_transport_options(
         )
     })?;
     let codex_home = find_codex_home()?;
+    // Linux OS discovery can run lsb_release. Overlap it with config and state
+    // setup without changing the user agent returned by initialize.
+    #[cfg(target_os = "linux")]
+    tokio::task::spawn_blocking(codex_login::default_client::preload_user_agent_os_info);
     let startup_cwd = std::env::current_dir().ok();
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
         arg0_paths.codex_self_exe.clone(),

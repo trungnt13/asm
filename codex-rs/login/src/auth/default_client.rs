@@ -54,6 +54,7 @@ pub struct Originator {
 static ORIGINATOR: LazyLock<RwLock<Option<Originator>>> = LazyLock::new(|| RwLock::new(None));
 static ROUTE_AWARE_CLIENT_BUILD_PERMIT: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(1);
+static OS_INFO: LazyLock<os_info::Info> = LazyLock::new(os_info::get);
 
 #[derive(Debug)]
 pub enum SetOriginatorError {
@@ -149,10 +150,11 @@ pub fn is_first_party_chat_originator(originator_value: &str) -> bool {
     originator_value == "codex_atlas" || originator_value == "codex_chatgpt_desktop"
 }
 
+pub fn preload_user_agent_os_info() {
+    LazyLock::force(&OS_INFO);
+}
+
 pub fn get_codex_user_agent() -> String {
-    // OS discovery can spawn subprocesses on Linux. Reuse it across requests,
-    // while continuing to read the mutable originator and suffix below.
-    static OS_INFO: LazyLock<os_info::Info> = LazyLock::new(os_info::get);
     let build_version = env!("CARGO_PKG_VERSION");
     let os_info = &*OS_INFO;
     let originator = originator();

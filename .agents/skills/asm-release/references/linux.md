@@ -86,6 +86,15 @@ apt-get install ca-certificates curl musl-tools pkg-config libcap-dev g++ clang 
 just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
+For a private size/layout A/B, use the same local tag, toolchain, V8 pair, and
+profile in each arm. Give each arm a separate output directory. Set exactly one
+`ASM_V3_EXPERIMENT` value: `size` (Cargo package overrides), `layout` (link
+LLVM's hot and unlikely text into separate regions), or `relr` (explicit LLD
+relocation packing). Experiments keep smoke-checked archives under the
+private staging attempt and do not write publishable archive provenance. The
+default release build is unchanged. Check `elf-audit.log` and compare the bytes
+and resident pages of **all** executable sections, not only `.text`.
+
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
 live check before uploading. Verify `tngo-workflow` derives the target-specific

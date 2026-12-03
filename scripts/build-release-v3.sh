@@ -9,6 +9,17 @@ target=x86_64-unknown-linux-musl
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
+experiment=${ASM_V3_EXPERIMENT:-}
+cargo_config=()
+musl_link_flags=1
+case "$experiment" in
+  '') ;;
+  size) cargo_config=(--config "$root/scripts/linux-v3-size.toml") ;;
+  layout) ;;
+  relr) musl_link_flags=relr ;;
+  *) echo 'ASM_V3_EXPERIMENT must be empty, size, layout, or relr.' >&2; exit 1 ;;
+esac
+
 if [[ "$(uname -s):$(uname -m)" != Linux:x86_64 || "$(getconf GNU_LIBC_VERSION)" != "glibc 2.35" ]]; then
   echo 'Build on x86-64 Ubuntu 22.04 (glibc 2.35), natively or in a local container.' >&2
   exit 1
@@ -90,33 +101,64 @@ if ! grep -Fxq "$target" <<< "$installed_targets"; then
   echo "Install the musl Rust standard library: rustup target add --toolchain $toolchain $target" >&2
   exit 1
 fi
-
 v8_version=$("${build_env[@]}" "$python" .github/scripts/rusty_v8_bazel.py resolved-v8-crate-version)
 "${build_env[@]}" "$python" .github/scripts/verify-fork-v8.py "$v8_dir/release.json" "$v8_dir" "$target" "$v8_version"
 
 musl_settings="$output/musl.env"
 : > "$musl_settings"
 "${build_env[@]}" TARGET="$target" GITHUB_ENV="$musl_settings" RUNNER_TEMP="$output/tools" \
-  CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS=1 bash .github/scripts/install-musl-build-tools.sh
+  CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS="$musl_link_flags" bash .github/scripts/install-musl-build-tools.sh
+pgo_setup_env=()
 while IFS= read -r setting; do
   case "$setting" in
     # Zig spells the x86-64-v3 CPU name with underscores.
     CFLAGS=*|CXXFLAGS=*) setting+=" -march=x86_64_v3" ;;
+    RUSTFLAGS=*)
+      if [[ "$experiment" == layout ]]; then
+        # Leave Bubblewrap's non-PGO link untouched. Encode the script path as one argument.
+        read -ra flags <<< "${setting#RUSTFLAGS=}"
+        flags+=(-Clink-arg=-Xlinker "-Clink-arg=--script=$root/scripts/linux-v3-text-layout.ld")
+        printf -v encoded_flags '%s\x1f' "${flags[@]}"
+        pgo_setup_env=("CARGO_ENCODED_RUSTFLAGS=${encoded_flags%$'\x1f'}")
+      fi
+      ;;
   esac
   build_env+=("$setting")
 done < "$musl_settings"
 
 cd codex-rs
-echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO"
+echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO (${experiment:-release})"
 : > "$output/pgo.env"
-"${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --output "$output/pgo" --env-file "$output/pgo.env"
+"${build_env[@]}" "${pgo_setup_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --output "$output/pgo" --env-file "$output/pgo.env"
 "${build_env[@]}" "$python" ../scripts/local-cargo.py build --locked --release --target "$target" --bin bwrap 2>&1 | tee "$output/bwrap.log"
 release_dir="$output/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
-  "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
+  "$python" ../scripts/local-cargo.py build --locked --release --target "$target" "${cargo_config[@]}" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
+
+if [[ -n "$experiment" ]]; then
+  for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap; do
+    printf '\n== %s ==\n' "$executable"
+    elf=$(LC_ALL=C readelf -hlSWd "$release_dir/$executable") || exit 1
+    printf '%s\n' "$elf"
+    if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||
+          "$elf" == *' INTERP '* || "$elf" == *'(NEEDED)'* ]]; then
+      echo "$executable is not a static PIE with GNU RELRO." >&2
+      exit 1
+    fi
+    if [[ "$experiment" == relr && ( "$elf" != *'(RELR)'* || "$elf" != *'(RELRSZ)'* ) ]]; then
+      echo "$executable does not use packed relative relocations." >&2
+      exit 1
+    fi
+    if [[ "$experiment" == layout && ( "$executable" == codex || "$executable" == codex-app-server ) &&
+          ( "$elf" != *' .text.hot '* || "$elf" != *' .text.unlikely '* ) ]]; then
+      echo "$executable is missing hot/cold text sections." >&2
+      exit 1
+    fi
+  done | tee "$output/elf-audit.log"
+fi
 
 mkdir -p "$output/staging"
 attempt=$(mktemp -d "$output/staging/attempt.XXXXXX")
@@ -124,6 +166,11 @@ cd "$root"
 TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/package-asm-release.py "$release_target" "$release_dir" "$attempt"
 TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/smoke-codex-archive.py "$attempt" "$release_target" | tee "$attempt/smoke.log"
 printf 'Source: %s (%s)\n' "$tag" "$sha"
+if [[ -n "$experiment" ]]; then
+  printf 'Private experiment (%s); not for publication: %s\n' "$experiment" "$attempt"
+  sha256sum "$attempt"/*.tar.gz
+  exit 0
+fi
 for archive in "$attempt"/*.tar.gz; do
   name=${archive##*/}
   digest=$(sha256sum "$archive")
