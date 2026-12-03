@@ -112,8 +112,7 @@ fails verification, stop. Install the variants in separate directories.
 
 ## Train the PGO profile
 
-Use Linux with working Bubblewrap mount and PID namespaces. Use Python 3.11+,
-authorized Codex sign-in, and a musl-instrumented CLI with its matching helper.
+Use Linux with working Bubblewrap mount and PID namespaces. Use Python 3.11+ and a musl-instrumented CLI with its matching helper.
 Profiles generated from a small local smoke can verify the instrumentation and
 consumption pipeline but are not a substitute for a release workload.
 Add `-Cprofile-generate=<private profile directory>` and
@@ -125,19 +124,24 @@ otherwise emit corrupt counters for select instructions. Set
 `setup.py` keeps the Rust counter setting and disables C/C++ profile use for
 musl consumers. Merge with the training toolchain’s `llvm-profdata` and reject
 any unreadable raw profile.
-Set `CODEX_HOME` to the source home and `PGO_INSTRUMENTED_BIN` to the CLI.
+Set `PGO_INSTRUMENTED_BIN` to the CLI.
 Set `PGO_TRAINING_DIR` to an empty, private directory outside tracked sources.
-Run `python3 scripts/pgo/train.py`. Do not run it in release CI.
+Run `python3 scripts/pgo/train.py` for one scripted multi-turn workflow against a
+loopback Responses server. Tool calls and JavaScript execution are real. No
+sign-in or source home is needed. Keep this profile separate from release data.
 
-The harness copies feature settings and disables System1. Bubblewrap makes
+For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
+the authorized source home. Do not run it in release CI.
+
+Live mode copies feature settings and disables System1. Bubblewrap makes
 host files read-only and permits writes to private session and profile paths.
 It does not restrict host reads or network access. The harness checks the
 effective SQLite and log paths before starting a turn. If managed settings
-change either path, stop. The monitor checks these limits: 890 completions, 100M input
+change either path, stop. The live monitor checks these limits: 890 completions, 100M input
 tokens, 245K output tokens, 60 minutes, or $4.90 API-equivalent. Actual charges
 are unknown. Never publish training homes, histories, or credentials.
 
-Verify 10/15/20 root turns and parallel child peaks of 4/3/2. Check the cheap
+For a full live run, verify 10/15/20 root turns and parallel child peaks of 4/3/2. Check the cheap
 model, fixture results, and streaming. Merge only that run's
 `profiles/*.profraw` with matching `llvm-profdata`. Publish the indexed result
 and update both hashes and provenance. Keep failed runs separate.
