@@ -11125,12 +11125,14 @@ async fn build_initial_context_omits_multi_agent_v2_usage_hints_when_feature_dis
 }
 
 #[tokio::test]
-async fn build_initial_context_omits_multi_agent_v2_usage_hints_when_hint_is_empty() {
+async fn build_initial_context_keeps_concurrency_guidance_when_role_hints_are_empty() {
     let (session, turn_context, _rx_event) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
             let _ = config.features.enable(Feature::MultiAgentV2);
+            config.include_model_catalog_in_spawn_agent_list = false;
+            config.multi_agent_v2.max_concurrent_threads_per_session = 4;
             config.multi_agent_v2.root_agent_usage_hint_text = Some(String::new());
             config.multi_agent_v2.subagent_usage_hint_text = Some(String::new());
         },
@@ -11140,6 +11142,14 @@ async fn build_initial_context_omits_multi_agent_v2_usage_hints_when_hint_is_emp
     let initial_context = build_initial_context(&session, &turn_context).await;
 
     assert!(multi_agent_role_messages(&initial_context).is_empty());
+    assert!(initial_context.iter().any(|item| matches!(
+        item,
+        ResponseItem::Message { role, content, .. }
+            if role == "developer" && content.iter().any(|part| matches!(
+                part,
+                ContentItem::InputText { text } if text == "<multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>"
+            ))
+    )));
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@ use crate::context::MultiAgentModeInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
 use crate::context::world_state::IncrementalToolsUpdate;
+use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::PersistentModeState;
 use crate::context_manager::ContextManager;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -323,6 +324,7 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
             content_item.kind().as_str(),
             GuardianApprovedAction::KIND
                 | MultiAgentRoleInstructions::KIND
+                | MultiAgentGuidanceState::KIND
                 | MultiAgentUsageHint::KIND
         ) {
             return false;

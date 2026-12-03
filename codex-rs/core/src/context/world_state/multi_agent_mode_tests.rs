@@ -104,7 +104,6 @@ fn catalog_role_updates_remain_separate_from_active_mode() {
         version: codex_protocol::protocol::MultiAgentVersion::V2,
         base: base.to_string(),
         omit_update_plan_instructions: false,
-        max_concurrency: 2,
         wait_agent_enabled: false,
         expose_model_overrides: false,
     };

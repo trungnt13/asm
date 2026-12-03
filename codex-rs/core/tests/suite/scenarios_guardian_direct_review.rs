@@ -131,9 +131,9 @@ async fn direct_exec_review_matches_live_action_without_execution() -> Result<()
         .items
         .into_iter()
         .filter_map(|entry| match entry {
-            RolloutItem::ResponseItem(item) => match &item.item {
+            RolloutItem::ResponseItem(item) => match item.item.as_ref() {
                 ResponseItem::Message { role, content, .. }
-                    if role == "user" && content == &[input_text(prompt)] =>
+                    if role == "user" && content.as_slice() == [input_text(prompt)] =>
                 {
                     Some(item.into_item())
                 }
@@ -418,9 +418,9 @@ async fn direct_patch_review_matches_live_action_without_writes(
         .items
         .into_iter()
         .filter_map(|entry| match entry {
-            RolloutItem::ResponseItem(item) => match &item.item {
+            RolloutItem::ResponseItem(item) => match item.item.as_ref() {
                 ResponseItem::Message { role, content, .. }
-                    if role == "user" && content == &[input_text(prompt)] =>
+                    if role == "user" && content.as_slice() == [input_text(prompt)] =>
                 {
                     Some(item.into_item())
                 }
@@ -1495,9 +1495,9 @@ async fn direct_permissions_review_matches_live_action() -> Result<()> {
         .items
         .into_iter()
         .filter_map(|entry| match entry {
-            RolloutItem::ResponseItem(item) => match &item.item {
+            RolloutItem::ResponseItem(item) => match item.item.as_ref() {
                 ResponseItem::Message { role, content, .. }
-                    if role == "user" && content == &[input_text(prompt)] =>
+                    if role == "user" && content.as_slice() == [input_text(prompt)] =>
                 {
                     Some(item.into_item())
                 }

@@ -928,7 +928,7 @@ async fn guardian_review_recovers_after_compaction(
             .context("expected a persisted reviewer compaction")?;
         assert_eq!(checkpoint.guardian_history, None);
         assert!(checkpoint.replacement_history.iter().flatten().any(|entry| {
-            matches!(&entry.item, ResponseItem::Compaction { encrypted_content, .. } if encrypted_content == summary)
+            matches!(entry.item.as_ref(), ResponseItem::Compaction { encrypted_content, .. } if encrypted_content == summary)
         }));
         assert!(
             compact_request
