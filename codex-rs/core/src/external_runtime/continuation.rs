@@ -165,7 +165,9 @@ pub(super) async fn run(
     let mut submitted = 0;
     let mut capabilities = match &runtime.runtime {
         RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
-        RuntimeProcess::Cursor(_) => anyhow::bail!("Claude continuation attached to Cursor"),
+        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
+            anyhow::bail!("Claude continuation attached to a different runtime")
+        }
     };
     let turn_state = session
         .input_queue
@@ -256,7 +258,14 @@ pub(super) async fn run(
         .await;
     if !pending.is_empty() {
         let mut pending = super::materialize_native_inputs(session, turn, pending);
-        return super::run_conversation(session, turn, &mut pending, cancellation).await;
+        return super::run_conversation(
+            session,
+            turn,
+            &mut pending,
+            cancellation,
+            /*compact*/ false,
+        )
+        .await;
     }
     Ok(last_message)
 }

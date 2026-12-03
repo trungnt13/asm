@@ -408,7 +408,10 @@ impl StepSettings {
             current_claude && self.collaboration_mode.model() != next.collaboration_mode.model();
         if claude_model_changed
             || (!current_claude
-                && crate::external_runtime::is_native_model(next.collaboration_mode.model()))
+                && (crate::external_runtime::is_native_model(next.collaboration_mode.model())
+                    || codex_protocol::openai_models::NativeRuntime::is_agy_model_namespace(
+                        next.collaboration_mode.model(),
+                    )))
         {
             return Err(ConstraintError::InvalidValue {
                 field_name: "Native runtime model (start a fresh thread to change)",

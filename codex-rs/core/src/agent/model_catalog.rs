@@ -178,7 +178,9 @@ fn resolved_context_window_label(
                     || "Context: runtime-managed.".to_string(),
                     |tokens| format!("Claude auto-compaction setting: {tokens}."),
                 ),
-            Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
+            Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
+                "Context: runtime-managed.".to_string()
+            }
             None => "Context: unknown.".to_string(),
         },
         Some(SubagentModelRoute::Provider(provider_id))

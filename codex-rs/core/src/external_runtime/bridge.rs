@@ -41,6 +41,9 @@ use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::turn_diff_tracker::TurnDiffTracker;
 
+#[path = "bridge_mcp.rs"]
+mod mcp;
+
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 // Claude can echo text in both message content and structured tool output.
 // Leave room for both copies and their envelope below the 1 MiB frame limit.
@@ -111,11 +114,15 @@ impl ExternalMessageBridge {
             stop: stop.clone(),
             message_tools: Mutex::new(/*t*/ None),
         });
-        let app = Router::new()
-            .route("/attest", post(serve_json))
-            .route("/tools", post(serve_json))
-            .route("/call", post(serve_json))
-            .with_state(Arc::clone(&state));
+        let app = if runtime == NativeRuntime::Agy {
+            Router::new().route("/mcp", post(serve_json))
+        } else {
+            Router::new()
+                .route("/attest", post(serve_json))
+                .route("/tools", post(serve_json))
+                .route("/call", post(serve_json))
+        }
+        .with_state(Arc::clone(&state));
         let descriptor = json!({"url":format!("http://{}",state.authority), "token":state.token,
             "unboundedCalls":true,
             "timeoutMs":u64::try_from(max_wait.saturating_mul(ADMITTED_REQUESTS).saturating_add(TOOL_TIMEOUT_MARGIN).as_millis()).unwrap_or(u64::MAX)});
@@ -178,29 +185,35 @@ impl ExternalMessageBridge {
         self.directory.path()
     }
 
+    pub(super) fn agy_mcp_server(&self) -> Value {
+        json!({
+            "name": "asm", "type": "http", "url": format!("http://{}/mcp", self.state.authority),
+            "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.state.token)}]
+        })
+    }
+
     #[tracing::instrument(level = "trace", skip_all, err)]
-    pub(super) async fn set_turn(
-        &self,
-        session: Arc<Session>,
-        step: Arc<StepContext>,
-        cancel: CancellationToken,
-    ) -> anyhow::Result<()> {
+    pub(super) async fn publish_tools(&self, step: &StepContext) -> anyhow::Result<()> {
         if self.stop.is_cancelled() {
             bail!("Native messaging bridge is stopped");
         }
         let mut message_tools = bridge_tools(step.tool_router.model_visible_specs().as_ref())?;
-        message_tools.retain(|tool| {
-            matches!(
-                tool.name.name.as_str(),
-                codex_code_mode::PUBLIC_TOOL_NAME | codex_code_mode::WAIT_TOOL_NAME
-            )
-        });
+        message_tools.retain(|tool| mcp::CODE_MODE_TOOLS.contains(&tool.name.name.as_str()));
         let direct_tool_description = match self.state.runtime {
             NativeRuntime::ClaudeCode => {
                 "Call with {} (omit name) to discover CURRENT direct-tool schemas and Code Mode exec definitions. ALL_TOOLS and tool_search cover only tools nested inside Code Mode; direct-only tools, including configured agent tools, are absent there. Discover here before declaring a tool unavailable. Call a listed direct tool using its exact name and arguments; other tools use exec/wait."
             }
             NativeRuntime::CursorAgent => {
                 "Compatibility for ASM direct-only tools not exposed by Code Mode. Use exec for workspace tasks. Only when a task needs a direct-only tool, call with {} to list its schemas, or pass name and arguments to invoke it."
+            }
+            NativeRuntime::Agy => {
+                message_tools.retain(|tool| tool.name.namespace.is_none());
+                anyhow::ensure!(
+                    message_tools.len() == mcp::CODE_MODE_TOOLS.len(),
+                    "AGY requires ASM Code Mode exec and wait"
+                );
+                *self.state.message_tools.lock().await = Some(message_tools);
+                return Ok(());
             }
         };
         message_tools.push(MessageTool {
@@ -219,6 +232,17 @@ impl ExternalMessageBridge {
             }
             *original = Some(message_tools);
         }
+        Ok(())
+    }
+
+    #[tracing::instrument(level = "trace", skip_all, err)]
+    pub(super) async fn set_turn(
+        &self,
+        session: Arc<Session>,
+        step: Arc<StepContext>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<()> {
+        self.publish_tools(&step).await?;
         let mut turn = self.state.turn.lock().await;
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
@@ -363,17 +387,11 @@ async fn serve_json(State(state): State<Arc<BridgeState>>, request: Request) -> 
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     let path = request_path;
+    if path == "/mcp" {
+        return mcp::serve_request(&state, &bytes).await;
+    }
     if path == "/tools" {
-        let tools = state
-            .message_tools
-            .lock()
-            .await
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(|tool| tool.spec.clone())
-            .collect::<Vec<_>>();
-        return Json(json!({"tools":tools})).into_response();
+        return Json(tool_inventory(&state).await).into_response();
     }
     let Ok(params) = serde_json::from_slice::<Value>(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -400,6 +418,17 @@ async fn serve_json(State(state): State<Arc<BridgeState>>, request: Request) -> 
         state.ready.send_replace(Some(valid));
         return Json(json!({"isError":!valid,"ready":valid})).into_response();
     }
+    dispatch_tool(&state, params).await
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+async fn tool_inventory(state: &BridgeState) -> Value {
+    let tools = state.message_tools.lock().await;
+    json!({"tools": tools.as_deref().unwrap_or_default().iter().map(|tool| &tool.spec).collect::<Vec<_>>()})
+}
+
+#[tracing::instrument(level = "trace", skip_all)]
+async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
     let Some(turn) = state.turn.lock().await.clone() else {
         return (StatusCode::CONFLICT, "No active ASM turn").into_response();
     };
@@ -549,6 +578,7 @@ async fn invoke_message_tool(
                     "tools": match native_runtime {
                         NativeRuntime::ClaudeCode => tools.iter().map(|tool| &tool.spec).collect::<Vec<_>>(),
                         NativeRuntime::CursorAgent => direct.map(|tool| &tool.spec).collect::<Vec<_>>(),
+                        NativeRuntime::Agy => bail!("AGY does not expose direct ASM tools"),
                     }
                 });
                 Some((serde_json::to_string(&catalog)?, true))
@@ -631,6 +661,8 @@ async fn invoke_message_tool(
         "{}-{}",
         if native_runtime == NativeRuntime::ClaudeCode {
             "claude"
+        } else if native_runtime == NativeRuntime::Agy {
+            "agy"
         } else {
             "cursor"
         },

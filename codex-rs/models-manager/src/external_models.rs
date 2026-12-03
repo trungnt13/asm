@@ -1,5 +1,6 @@
 use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::is_native_runtime_model;
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -28,6 +29,21 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
                 ..Default::default()
             });
         }
+    }
+    if let Some(neon) = catalog
+        .models
+        .iter()
+        .find(|entry| entry.model.slug == "agy/gemini-4-neon")
+    {
+        catalog.models.push(Entry {
+            model_provider: None,
+            model: ModelInfo {
+                slug: "agy/gemini-4-hydrogen".into(),
+                display_name: "Gemini 4 Hydrogen · Agy".into(),
+                priority: 114,
+                ..neon.model.clone()
+            },
+        });
     }
     catalog
 });
@@ -119,7 +135,10 @@ fn validate_routes(routes: &BTreeMap<String, ExternalModelRoute>) -> Result<(), 
     for (slug, route) in routes {
         let slug = slug.as_str();
         let invalid = |message: &str| format!("external_models.{slug}: {message}");
-        if slug.is_empty() || slug != slug.trim() {
+        if slug.is_empty()
+            || slug != slug.trim()
+            || (NativeRuntime::is_agy_model_namespace(slug) && !is_native_runtime_model(slug))
+        {
             return Err(invalid("invalid model ID"));
         }
         match route.model_provider.as_deref() {

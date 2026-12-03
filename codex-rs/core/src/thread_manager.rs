@@ -2974,6 +2974,11 @@ impl ThreadManagerState {
             .as_deref()
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
+        if native_runtime == Some(NativeRuntime::Agy) && (side || attached_thread) {
+            return Err(CodexErr::InvalidRequest(
+                "Antigravity cannot enforce Side restrictions; fork into a separate main chat instead".into(),
+            ));
+        }
         if native_runtime == Some(NativeRuntime::CursorAgent)
             && (side || config.ephemeral && matches!(initial_history, InitialHistory::Forked(_)))
         {

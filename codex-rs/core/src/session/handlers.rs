@@ -409,7 +409,9 @@ async fn reject_native_operation(sess: &Session, sub_id: &str, operation: &str) 
 }
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
-    if crate::external_runtime::is_native_model(&sess.thread_settings_snapshot().await.model) {
+    let model = sess.thread_settings_snapshot().await.model;
+    let agy = codex_protocol::openai_models::NativeRuntime::is_agy_model_namespace(&model);
+    if !agy && crate::external_runtime::is_native_model(&model) {
         sess.send_event_raw(Event {
             id: sub_id,
             msg: EventMsg::Warning(WarningEvent {
@@ -457,7 +459,9 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         return;
     }
     // Stop the old turn before the compact task picks up the next turn's environments.
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    if !agy {
+        sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    }
     let turn_context = if local_reset {
         sess.new_turn_with_default_settings(sub_id, Default::default())
             .await
@@ -471,7 +475,11 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
-    sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
+    if agy {
+        sess.start_task(turn_context, Vec::new(), CompactTask).await;
+    } else {
+        sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
+    }
 }
 
 pub(super) async fn persist_thread_memory_mode_update(

@@ -151,6 +151,7 @@ use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -647,8 +648,12 @@ pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
     recorded_history_models(history).find_map(|model| {
-        codex_protocol::openai_models::NativeRuntime::for_model(model)
-            .map(|(runtime, _)| (model, runtime))
+        let runtime = NativeRuntime::for_model(model)
+            .map(|(runtime, _)| runtime)
+            .or_else(|| {
+                NativeRuntime::is_agy_model_namespace(model).then_some(NativeRuntime::Agy)
+            })?;
+        Some((model, runtime))
     })
 }
 
@@ -717,6 +722,55 @@ pub(crate) fn prepare_external_model_route(
     Ok(())
 }
 
+fn validate_agy_execution(
+    config: &Config,
+    approval_policy: AskForApproval,
+    permission_profile: &PermissionProfile,
+    exec_policy: &codex_execpolicy::Policy,
+) -> CodexResult<()> {
+    if config.features.enabled(Feature::CodeModeOnly)
+        || config
+            .features
+            .enabled(Feature::CodeModeOnlyStrictThirdPartyTools)
+    {
+        return Err(CodexErr::InvalidRequest(
+            "Antigravity ACP does not enforce Code Mode Only: native tools can remain available. Use an ASM-managed model".into(),
+        ));
+    }
+    if approval_policy != AskForApproval::Never
+        || permission_profile != &PermissionProfile::Disabled
+    {
+        return Err(CodexErr::InvalidRequest(
+            "Antigravity runs native tools without ASM sandboxing or approvals. Explicitly select Full Access (unrestricted filesystem and network, approval policy never) to use it".into(),
+        ));
+    }
+    if config.active_project.is_untrusted()
+        || !config.config_layer_stack.requirements_toml().is_empty()
+        || !config.permissions.allow_login_shell
+        || config
+            .permissions
+            .network
+            .as_ref()
+            .is_some_and(|network| network.enabled())
+        || exec_policy
+            .rules()
+            .iter_all()
+            .flat_map(|(_, rules)| rules)
+            .any(|rule| {
+                rule.as_any()
+                    .downcast_ref::<codex_execpolicy::PrefixRule>()
+                    .is_none_or(|rule| rule.decision != codex_execpolicy::Decision::Allow)
+            })
+        || !exec_policy.network_rules().is_empty()
+    {
+        return Err(CodexErr::InvalidRequest(
+            "Antigravity cannot run in an untrusted project or enforce configured ASM tool policy"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn assign_missing_item_id(
     item: &mut ResponseItem,
     context_ids: &codex_thread_context_ids::ThreadContextIds,
@@ -744,6 +798,29 @@ fn missing_item_id_prefix(item: &ResponseItem) -> Option<&'static str> {
 }
 
 impl Session {
+    pub(crate) fn validate_agy_turn(&self, turn: &TurnContext) -> CodexResult<()> {
+        let environments = turn.initial_environments.refresh_readiness();
+        let environment = environments.primary().filter(|environment| {
+            !turn.root_capabilities_restricted
+                && environments.environments.len() == 1
+                && !environment.environment().is_remote()
+                && environment.config_origin
+                    == crate::environment_selection::EnvironmentConfigOrigin::Thread
+        });
+        let environment = environment.ok_or_else(|| {
+            CodexErr::InvalidRequest(
+                "Antigravity requires one ready local environment in an unrestricted main chat"
+                    .into(),
+            )
+        })?;
+        validate_agy_execution(
+            &turn.config,
+            turn.initial_settings.approval_policy(),
+            environment.permission_profile(),
+            self.services.exec_policy.current().as_ref(),
+        )
+    }
+
     fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
         CompactionResumeMetadata {
             next_item_ordinal: None,
@@ -1076,9 +1153,25 @@ impl Session {
         let native_runtime = config
             .model
             .as_deref()
-            .and_then(codex_protocol::openai_models::NativeRuntime::for_model)
+            .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         let uses_native_runtime = native_runtime.is_some();
+        if native_runtime == Some(NativeRuntime::Agy) {
+            if isolation == codex_extension_api::SessionIsolation::Isolated
+                || thread_extension_init
+                    .get::<crate::McpServersDisabled>()
+                    .is_some()
+                || config.multi_agent_v2.disable_native_tools
+                || config
+                    .requested_approvals_reviewer
+                    .unwrap_or(config.approvals_reviewer)
+                    != ApprovalsReviewer::User
+            {
+                return Err(CodexErr::InvalidRequest(
+                    "Antigravity requires an unrestricted main chat without Guardian review".into(),
+                ));
+            }
+        }
         if uses_native_runtime
             && service_tier
                 .as_deref()

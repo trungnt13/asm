@@ -40,6 +40,12 @@ impl SessionTask for CompactTask {
         // Preparation errors must reach the task runner, which reports them to the client.
         session.emit_turn_started(&ctx, TaskKind::Compact).await;
         session.check_rollout_budget()?;
+        if matches!(
+            codex_protocol::openai_models::NativeRuntime::for_model(&ctx.model_info().slug),
+            Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
+        ) {
+            return crate::external_runtime::compact_agy(&session, &ctx, &cancellation_token).await;
+        }
         let step_context = session
             .capture_step_context(Arc::clone(&ctx), &cancellation_token)
             .await?;
