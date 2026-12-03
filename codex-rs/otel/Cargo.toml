@@ -17,6 +17,7 @@ otlp = [
     "dep:bytes",
     "dep:codex-http-headers-helper",
     "dep:codex-utils-process",
+    "dep:codex-utils-rustls-provider",
     "dep:gethostname",
     "dep:opentelemetry-appender-tracing",
     "dep:opentelemetry-http",
@@ -36,6 +37,7 @@ codex-utils-absolute-path = { workspace = true }
 codex-utils-stream-parser = { workspace = true }
 codex-utils-string = { workspace = true }
 codex-utils-process = { workspace = true, optional = true }
+codex-utils-rustls-provider = { workspace = true, optional = true }
 codex-http-headers-helper = { workspace = true, optional = true }
 codex-api = { workspace = true }
 codex-protocol = { workspace = true }
@@ -51,7 +53,6 @@ opentelemetry-otlp = { workspace = true, optional = true, features = [
     "metrics",
     "trace",
     "reqwest-blocking-client",
-    "reqwest-rustls",
     "tls",
     "tls-roots",
     "zstd-http",
@@ -65,7 +66,7 @@ opentelemetry_sdk = { workspace = true, features = [
 ] }
 http = { workspace = true }
 os_info = { workspace = true }
-reqwest = { workspace = true, features = ["rustls-tls"] }
+reqwest = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 strum_macros = { workspace = true }

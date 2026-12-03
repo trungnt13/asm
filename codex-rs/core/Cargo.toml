@@ -145,14 +145,6 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
 
-# Build OpenSSL from source for musl builds.
-[target.x86_64-unknown-linux-musl.dependencies]
-openssl-sys = { workspace = true, features = ["vendored"] }
-
-# Build OpenSSL from source for musl builds.
-[target.aarch64-unknown-linux-musl.dependencies]
-openssl-sys = { workspace = true, features = ["vendored"] }
-
 [dev-dependencies]
 codex-analytics = { workspace = true, features = ["analytics-export"] }
 codex-app-server = { workspace = true }
@@ -206,7 +198,6 @@ zstd = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [package.metadata.cargo-shear]
-ignored = ["openssl-sys"]
 ignored-paths = [
     "tests/remote_env_windows/*.rs",
 ]

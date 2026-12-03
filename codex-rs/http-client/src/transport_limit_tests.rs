@@ -401,6 +401,7 @@ async fn shared_transport_keeps_each_requests_response_limit_independent() {
 }
 
 fn transport() -> ReqwestTransport {
+    codex_utils_rustls_provider::ensure_rustls_crypto_provider();
     ReqwestTransport::new(
         reqwest::Client::builder()
             .no_proxy()

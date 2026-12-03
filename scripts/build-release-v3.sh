@@ -77,7 +77,7 @@ build_env=(
   "CARGO_HOME=$cargo_home" "CARGO_TARGET_DIR=$output/target" CARGO_NET_GIT_FETCH_WITH_CLI=true
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_BUILD_JOBS=1
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
-  "RUSTFLAGS=-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--no-dynamic-linker"
+  "RUSTFLAGS=-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no"
   "STABLE_GIT_COMMIT=$sha"
   "CODEX_BWRAP_SOURCE_DIR=$root/codex-rs/vendor/bubblewrap"
   "RUSTY_V8_ARCHIVE=$v8_dir/librusty_v8_ptrcomp_sandbox_release_${target}.a.gz"

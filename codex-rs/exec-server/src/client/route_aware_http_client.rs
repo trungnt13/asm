@@ -106,10 +106,9 @@ impl RouteAwareHttpClient {
         }
     }
 
-    /// Enables narrowly scoped TLS-backend fallback for both redirect policies.
-    pub fn with_tls_backend_fallback(mut self) -> Self {
-        self.follow_redirects = self.follow_redirects.with_tls_backend_fallback();
-        self.stop_redirects = self.stop_redirects.with_tls_backend_fallback();
+    /// Resolves an outbound route for each redirect hop, even under the transport-default policy.
+    pub fn with_route_aware_redirects(mut self) -> Self {
+        self.follow_redirects = self.follow_redirects.with_route_aware_redirects();
         self
     }
 

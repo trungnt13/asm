@@ -38,18 +38,14 @@ pub(super) async fn connect_once(
     // SQLx retries after_connect errors, eventually replacing them with PoolTimedOut.
     // Return the first initialization error directly while opening this pool.
     let (init_error_tx, mut init_error_rx) = tokio::sync::mpsc::channel(/*buffer*/ 1);
+    let pool_options = SqlitePoolOptions::new().max_connections(max_connections.min(/*other*/ 2));
     let (busy_timeout, pool_options) = if journal_mode_policy.prefers_rollback() {
         (
             ROLLBACK_JOURNAL_BUSY_TIMEOUT,
-            SqlitePoolOptions::new()
-                .max_connections(max_connections.min(/*other*/ 2))
-                .acquire_timeout(ROLLBACK_JOURNAL_ACQUIRE_TIMEOUT),
+            pool_options.acquire_timeout(ROLLBACK_JOURNAL_ACQUIRE_TIMEOUT),
         )
     } else {
-        (
-            super::DEFAULT_BUSY_TIMEOUT,
-            SqlitePoolOptions::new().max_connections(max_connections),
-        )
+        (super::DEFAULT_BUSY_TIMEOUT, pool_options)
     };
     let options = options.clone().busy_timeout(busy_timeout);
     let pool_options = pool_options.after_connect(move |connection, _metadata| {

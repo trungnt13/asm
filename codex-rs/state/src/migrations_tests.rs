@@ -1095,7 +1095,7 @@ async fn writable_pool_reads_do_not_wait_for_an_existing_writer() {
             let mut held_connections = Vec::new();
             let mut values = Vec::new();
             // Keep every connection checked out to exercise lazy pool expansion too.
-            for _ in 0..5 {
+            for _ in 0..readers.options().get_max_connections() {
                 let mut reader = readers.acquire().await.unwrap();
                 values.push(
                     sqlx::query_scalar::<_, i64>("SELECT value FROM sample")
@@ -1115,7 +1115,7 @@ async fn writable_pool_reads_do_not_wait_for_an_existing_writer() {
         pool.close().await;
         assert_eq!(
             read_result.expect("opening and expanding a read pool must not wait for a writer"),
-            (expected_mode, vec![7; 5])
+            (expected_mode, vec![7; 2])
         );
     }
 }

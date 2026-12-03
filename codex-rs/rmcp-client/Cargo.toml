@@ -33,7 +33,7 @@ futures = { workspace = true, default-features = false, features = ["std"] }
 http = { workspace = true }
 keyring = { workspace = true, features = ["crypto-rust"] }
 memchr = { workspace = true }
-oauth2 = "5"
+oauth2 = { version = "5", default-features = false }
 rmcp = { workspace = true, default-features = false, features = [
     "auth-enterprise-managed",
     "base64",

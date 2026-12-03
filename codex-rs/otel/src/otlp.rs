@@ -3,6 +3,7 @@ use crate::headers_helper::HeadersHelper;
 use codex_http_client::NetworkPolicy;
 use codex_http_client::NetworkPolicyDenied;
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
 use http::Uri;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT;
@@ -107,6 +108,7 @@ fn build_http_client_inner(
     tls: &OtelTlsConfig,
     timeout_var: &str,
 ) -> Result<reqwest::blocking::Client, Box<dyn Error>> {
+    ensure_rustls_crypto_provider();
     let mut builder =
         reqwest::blocking::Client::builder().timeout(resolve_otlp_timeout(timeout_var));
 
@@ -135,7 +137,7 @@ fn build_http_client_inner(
                     key_location.display()
                 ))
             })?;
-            builder = builder.use_rustls_tls().identity(identity).https_only(true);
+            builder = builder.identity(identity).https_only(true);
         }
         (Some(_), None) | (None, Some(_)) => {
             return Err(config_error(
@@ -164,6 +166,7 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
     headers_helper: Option<Arc<HeadersHelper>>,
     transport: HttpExporterTransport,
 ) -> Result<(B, Option<NetworkPolicy>), Box<dyn Error>> {
+    ensure_rustls_crypto_provider();
     let policy = factory.network_policy();
     let account_factory = if policy.is_managed() {
         // Even an unbound app-server factory can outlive an account switch while

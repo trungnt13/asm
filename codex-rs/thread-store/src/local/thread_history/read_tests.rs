@@ -1804,8 +1804,9 @@ async fn lineage_reads_nested_forks() {
         .expect("first nested ascending page");
     assert_eq!(turn_ids(&ascending_page), vec!["root", "shared"]);
 
+    // Leave one connection so any nested acquisition while streaming rows would block.
     let mut held_connections = Vec::new();
-    for _ in 0..4 {
+    for _ in 1..db.options().get_max_connections() {
         held_connections.push(db.acquire().await.expect("hold history connection"));
     }
     let occurrences = tokio::time::timeout(

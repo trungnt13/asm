@@ -58,7 +58,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           CODEX_MUSL_RELEASE_LINK_FLAGS: '1'
           # musl-gcc otherwise adds a dynamic interpreter to the static PIE.
-          RUSTFLAGS: -Clink-arg=-Wl,--no-dynamic-linker
+          # Omit optional Rust unwind tables only for these panic-abort builds.
+          RUSTFLAGS: -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no
         run: bash "${GITHUB_WORKSPACE}/.github/scripts/install-musl-build-tools.sh"
 
       - if: ${{ contains(matrix.target, 'linux-musl') }}

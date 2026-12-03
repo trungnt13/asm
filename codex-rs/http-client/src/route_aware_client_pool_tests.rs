@@ -295,15 +295,6 @@ async fn direct_and_routed_clients_build_equivalent_requests() {
 
 #[tokio::test]
 async fn request_failures_classify_real_untrusted_certificate_handshakes() {
-    assert_untrusted_certificate_classified(HttpClientBuilder::new()).await;
-}
-
-#[tokio::test]
-async fn request_failures_classify_real_untrusted_rustls_certificate_handshakes() {
-    assert_untrusted_certificate_classified(HttpClientBuilder::new().with_rustls_tls()).await;
-}
-
-async fn assert_untrusted_certificate_classified(client_builder: HttpClientBuilder) {
     codex_utils_rustls_provider::ensure_rustls_crypto_provider();
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("self-signed certificate should generate");
@@ -332,7 +323,7 @@ async fn assert_untrusted_certificate_classified(client_builder: HttpClientBuild
     let pool = RouteAwareClientPool::with_builder(
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         ClientRouteClass::Api,
-        client_builder.without_request_logging(),
+        HttpClientBuilder::new().without_request_logging(),
     );
 
     let mut request = reqwest::Request::new(
@@ -532,6 +523,7 @@ async fn without_url_redacts_transport_error_urls() {
     let address = listener.local_addr().expect("listener should have address");
     drop(listener);
     let secret = "signed-secret";
+    codex_utils_rustls_provider::ensure_rustls_crypto_provider();
     let error = reqwest::Client::new()
         .get(format!("http://{address}/upload?sig={secret}"))
         .send()
@@ -587,58 +579,49 @@ async fn forwards_exact_urls_and_caches_clients_by_resolved_route() {
 }
 
 #[tokio::test]
-async fn cached_tls_backend_only_changes_its_destination_and_route() {
-    let pool = RouteAwareClientPool::with_builder(
+async fn private_body_is_sent_without_following_the_redirect() {
+    let (address, server) = spawn_response_server(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /redirected\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
+    ]);
+    let pool = RouteAwareClientPool::new(
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         ClientRouteClass::Other,
-        HttpClientBuilder::new(),
     )
-    .with_tls_backend_fallback();
-    let rustls_url = "https://mcp.example.com/first";
-    let native_url = "https://another.example.com/first";
-    let proxied_url = "https://mcp.example.com/proxied";
-    let proxy = OutboundProxyRoute::Proxy {
-        url: "http://proxy.example.com".to_string(),
-        no_proxy: None,
-    };
-    let resolver = FakeRouteResolver::new(HashMap::from([
-        (rustls_url.to_string(), OutboundProxyRoute::Direct),
-        (native_url.to_string(), OutboundProxyRoute::Direct),
-        (proxied_url.to_string(), proxy),
-    ]));
-    let fallback_client = HttpClientBuilder::new()
-        .with_rustls_tls()
-        .build_for_resolved_route(
-            &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-            ClientRouteClass::Api,
-            &OutboundProxyRoute::Direct,
-        )
-        .expect("rustls client should build without proxy autodiscovery");
-    pool.rustls_clients
-        .as_ref()
-        .expect("TLS fallback cache")
-        .remember(
-            &reqwest::Url::parse(rustls_url).expect("valid rustls URL"),
-            &OutboundProxyRoute::Direct,
-            fallback_client,
-        );
+    .with_route_aware_redirects();
+    let url = reqwest::Url::parse(&format!("http://{address}/mcp")).expect("valid URL");
+    let mut initialize = crate::request_draft::RequestDraft::new(Method::POST, url.clone())
+        .expect("valid request URL");
+    *initialize.request.body_mut() = Some("private-initialize".into());
+    initialize.private_body = true;
+    let response = pool
+        .send_with_resolver(initialize, |_| async { Ok(OutboundProxyRoute::Direct) })
+        .await
+        .expect("private request should receive the redirect response");
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(response.text().await.unwrap(), "ok");
 
-    resolve_with(&pool, &resolver, rustls_url)
+    let mut tool_request = reqwest::Request::new(Method::POST, url);
+    *tool_request.body_mut() = Some("mcp-tool-call".into());
+    let response = pool
+        .send_with_resolver(tool_request, |_| async { Ok(OutboundProxyRoute::Direct) })
         .await
-        .expect("remembered destination should build the rustls client");
-    assert_eq!(pool.clients.lock().expect("client cache lock").len(), 0);
-
-    resolve_with(&pool, &resolver, native_url)
-        .await
-        .expect("another destination should retain its native TLS client");
-    resolve_with(&pool, &resolver, proxied_url)
-        .await
-        .expect("another proxy route should retain its native TLS client");
-    assert_eq!(pool.clients.lock().expect("client cache lock").len(), 2);
+        .expect("later requests should succeed");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "ok");
+    let requests = server.join().expect("response server should finish");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("POST /mcp HTTP/1.1\r\n"))
+    );
+    assert!(requests[0].ends_with("\r\n\r\nprivate-initialize"));
+    assert!(requests[1].ends_with("\r\n\r\nmcp-tool-call"));
 }
 
 #[tokio::test]
-async fn tls_fallback_pool_reselects_routes_for_each_redirect_hop() {
+async fn route_aware_redirects_reselect_routes_for_each_hop_under_transport_default() {
     let (address, server) = spawn_response_server(vec![
         "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             .to_string(),
@@ -654,7 +637,7 @@ async fn tls_fallback_pool_reselects_routes_for_each_redirect_hop() {
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         ClientRouteClass::Other,
     )
-    .with_tls_backend_fallback();
+    .with_route_aware_redirects();
     let request = reqwest::Request::new(
         Method::GET,
         reqwest::Url::parse(&initial_url).expect("valid initial URL"),
@@ -663,7 +646,7 @@ async fn tls_fallback_pool_reselects_routes_for_each_redirect_hop() {
     let response = pool
         .send_with_resolver(request, |url| resolver.resolve(url))
         .await
-        .expect("fallback-enabled client should follow redirects");
+        .expect("route-aware client should follow redirects");
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(resolver.observed_urls(), vec![initial_url, final_url]);
@@ -910,14 +893,14 @@ fn managed_request_timeout_covers_queued_transport_construction() {
                 .unwrap()
                 .contains_key(&OutboundProxyRoute::TransportDefault)
         );
-        let (_, _, backend) = pool
+        let (route, _) = pool
             .client_for_url_with_resolver(&url, |_| async {
                 Ok(OutboundProxyRoute::TransportDefault)
             })
             .now_or_never()
             .unwrap()
             .unwrap();
-        assert_eq!(backend, SelectedTlsBackend::TransportDefault);
+        assert_eq!(route, OutboundProxyRoute::TransportDefault);
         drop(build_finished);
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -1144,7 +1127,7 @@ async fn resolve_with(
     request_url: &str,
 ) -> Result<TransportClient, RouteAwareClientPoolError> {
     let resolver = resolver.clone();
-    let (_, client, _) = pool
+    let (_, client) = pool
         .client_for_url_with_resolver(request_url, move |request_url| async move {
             resolver.resolve(request_url).await
         })

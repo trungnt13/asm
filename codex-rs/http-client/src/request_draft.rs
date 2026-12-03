@@ -2,7 +2,7 @@
 //!
 //! Replay header operations in order so reqwest owns URL authentication and header precedence.
 //! Header operations are the sole header state until build; the draft's request holds no headers.
-//! Redirects and TLS retries use the resulting request without repeating this construction.
+//! Redirects use the resulting request without repeating this construction.
 
 use http::HeaderMap;
 use http::HeaderName;
@@ -16,7 +16,7 @@ use crate::client::TransportClient;
 ///
 /// Route-aware pools select a client for the destination before calling [`Self::build`]; fixed
 /// transports use their existing client. Building applies URL authentication and the queued header
-/// operations once, then redirects and TLS retries reuse the resulting request.
+/// operations once. Redirects reuse the resulting request.
 pub(crate) struct RequestDraft {
     pub(crate) request: reqwest::Request,
     pub(crate) headers: Vec<HeaderUpdate>,
