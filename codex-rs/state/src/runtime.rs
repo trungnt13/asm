@@ -317,7 +317,14 @@ impl StateRuntime {
 
     pub async fn clear_memory_data_in_sqlite_home(sqlite: &SqliteConfig) -> anyhow::Result<bool> {
         let mut cleared = false;
-        for kind in [AuxiliaryDbKind::Memories, AuxiliaryDbKind::MemoriesV2] {
+        for (kind, path) in [
+            (AuxiliaryDbKind::Memories, sqlite.memories_db_path()),
+            (AuxiliaryDbKind::MemoriesV2, sqlite.memories_v2_db_path()),
+        ] {
+            // Cleanup must not create a database at a dangling symlink's target.
+            if !tokio::fs::try_exists(path).await? {
+                continue;
+            }
             let db = AuxiliaryDb::new(sqlite, kind);
             let Some(pool) = db.open_existing().await? else {
                 continue;

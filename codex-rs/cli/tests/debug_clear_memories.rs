@@ -185,3 +185,28 @@ INSERT INTO stage1_outputs (
 
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn debug_clear_memories_skips_dangling_db_symlinks() -> Result<()> {
+    for relative_target in ["absent.sqlite", "missing/absent.sqlite"] {
+        let codex_home = TempDir::new()?;
+        let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
+        let target = codex_home.path().join(relative_target);
+        std::os::unix::fs::symlink(&target, sqlite.memories_db_path())?;
+
+        let memory_root = codex_home.path().join("memories");
+        std::fs::create_dir(&memory_root)?;
+        let summary = memory_root.join("memory_summary.md");
+        std::fs::write(&summary, "stale memory")?;
+
+        codex_command(codex_home.path())?
+            .args(["debug", "clear-memories"])
+            .assert()
+            .success();
+
+        assert!(!summary.try_exists()?);
+        assert!(!target.try_exists()?);
+    }
+    Ok(())
+}
