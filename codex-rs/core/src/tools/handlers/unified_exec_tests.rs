@@ -339,9 +339,9 @@ async fn exec_command_rejects_login_when_selected_environment_disallows_it() {
         .initial_environments
         .environments
         .first_mut()
-        .expect("primary environment")
+        .expect("default environment")
     else {
-        panic!("primary environment should be ready");
+        panic!("default environment should be ready");
     };
     environment.config_mut().allow_login_shell = false;
 
@@ -419,9 +419,9 @@ async fn exec_command_reuses_foreign_windows_grant() {
             .initial_environments
             .environments
             .first_mut()
-            .expect("primary environment")
+            .expect("default environment")
         else {
-            panic!("primary environment should be ready");
+            panic!("default environment should be ready");
         };
         environment.selection.environment_id = codex_exec_server::REMOTE_ENVIRONMENT_ID.to_string();
         environment.selection.cwd = cwd.clone();

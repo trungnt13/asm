@@ -176,6 +176,7 @@ pub(super) fn pair_layout(
     }
     let active = app.current_displayed_thread_id()?;
     let owner = app
+        .threads
         .side_threads
         .get(&child)
         .map(|side| side.parent_thread_id)
@@ -190,7 +191,7 @@ pub(super) fn pair_layout(
     } else {
         (parent, sidebar, child)
     };
-    if !app.side_companions.contains_key(&passive_thread) {
+    if !app.threads.side_companions.contains_key(&passive_thread) {
         return None;
     }
     Some(SidePaneLayout {

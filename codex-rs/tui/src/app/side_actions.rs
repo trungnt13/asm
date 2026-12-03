@@ -24,7 +24,7 @@ impl App {
         let Some(thread_id) = self.current_displayed_thread_id() else {
             return Ok(());
         };
-        let Some(state) = self.side_threads.get(&thread_id).cloned() else {
+        let Some(state) = self.threads.side_threads.get(&thread_id).cloned() else {
             self.chat_widget
                 .add_error_message("This command requires an active Side conversation.".into());
             return Ok(());
@@ -39,8 +39,12 @@ impl App {
             );
             return Ok(());
         }
-        if self.pending_server_profiles.contains_key(&thread_id)
+        if self
+            .threads
+            .pending_server_profiles
+            .contains_key(&thread_id)
             || self
+                .threads
                 .pending_server_profiles
                 .contains_key(&state.parent_thread_id)
         {
@@ -141,7 +145,8 @@ impl App {
                 if fork.inherited_profile
                     && let Some(profile) = &forked.session.active_permission_profile
                 {
-                    self.agents_overview
+                    self.threads
+                        .overview
                         .selected_permission_profiles
                         .insert(replacement_id, profile.id.clone());
                 }
@@ -155,7 +160,7 @@ impl App {
                 let mut state = state;
                 state.storage = storage;
                 let parent_thread_id = state.parent_thread_id;
-                self.side_threads.insert(replacement_id, state);
+                self.threads.side_threads.insert(replacement_id, state);
                 self.upsert_agent_picker_thread(
                     replacement_id,
                     /*agent_nickname*/ None,
@@ -163,7 +168,8 @@ impl App {
                     /*is_closed*/ false,
                 );
                 self.sync_agent_picker_thread(replacement_id);
-                self.sidebars
+                self.threads
+                    .sidebars
                     .entry(Some(parent_thread_id))
                     .or_default()
                     .chat_ready(replacement_id);

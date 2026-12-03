@@ -229,7 +229,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/asm`](https://github.com/trungnt13/asm). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `0f5e7be1a72a27341597f4ddf71ed90983e11093`, 2026-12-02. Subject: Show workload identity account details in login status (#65317).
+Last incorporated commit: `595ea7464c17d0f08e9768da325604d1ddcbc8bb`, 2026-12-03. Subject: Scope `--approve-for-me` to the initial conversation (#65563).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

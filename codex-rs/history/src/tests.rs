@@ -523,6 +523,7 @@ fn delivered_assistant_rollout_survives_an_earlier_read_and_rewrite() -> Result<
 /// Keeps harness metadata beside, rather than inside, response-item payloads.
 fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()> {
     let response_item = response_message("developer");
+    let handoff = GuardianMcpHandoff { recipient: None };
     let line = RolloutLine {
         timestamp: "2025-01-03T12:00:00.000Z".to_string(),
         ordinal: Some(7),
@@ -531,6 +532,7 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
             metadata: Some(CodexHarnessMetadata {
                 history_sequence: Some(9),
                 sampled_through_sequence: Some(7),
+                guardian_mcp_handoff: Some(handoff.clone()),
                 client_authored: true,
                 history_truncation_token_limit: Some(20_000),
                 inherited_user_message: true,
@@ -550,6 +552,7 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
             "metadata": {
                 "history_sequence": 9,
                 "sampled_through_sequence": 7,
+                "guardian_mcp_handoff": {},
                 "client_authored": true,
                 "fallback_token_limit_override": 20_000,
                 "inherited_user_message": true,
@@ -567,6 +570,7 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
         Some(CodexHarnessMetadata {
             history_sequence: Some(9),
             sampled_through_sequence: Some(7),
+            guardian_mcp_handoff: Some(handoff),
             client_authored: true,
             history_truncation_token_limit: Some(20_000),
             inherited_user_message: true,

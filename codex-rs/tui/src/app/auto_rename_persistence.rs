@@ -65,7 +65,10 @@ impl App {
         thread_id: ThreadId,
         name: Option<&str>,
     ) {
-        if self.automatic_thread_titles.contains_key(&thread_id)
+        if self
+            .threads
+            .automatic_thread_titles
+            .contains_key(&thread_id)
             || !self.local_settings.auto_rename.enabled
             || !self.local_settings.auto_rename.auto_update
         {
@@ -81,9 +84,9 @@ impl App {
 
     #[tracing::instrument(skip_all)]
     async fn seed_completed_automatic_title_turns(&mut self, thread_id: ThreadId) {
-        if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+        if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let store = channel.store.lock().await;
-            if let Some(state) = self.automatic_thread_titles.get_mut(&thread_id) {
+            if let Some(state) = self.threads.automatic_thread_titles.get_mut(&thread_id) {
                 state.completed_turns.extend(
                     store
                         .turns
@@ -123,6 +126,7 @@ impl App {
         }
         if self.local_settings.auto_rename.enabled && self.local_settings.auto_rename.auto_update {
             let new_ownership = self
+                .threads
                 .automatic_thread_titles
                 .get(&thread_id)
                 .is_none_or(|state| state.owned_title.is_none());

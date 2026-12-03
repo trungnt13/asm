@@ -872,7 +872,7 @@ impl TurnRequestProcessor {
         }
         if turn_has_input && started {
             let config_snapshot = thread.config_snapshot().await;
-            if config_snapshot.is_primary_environment_configured()
+            if config_snapshot.are_environments_configured()
                 && !codex_protocol::openai_models::is_native_runtime_model(&config_snapshot.model)
             {
                 codex_memories_write::start_memories_startup_task(

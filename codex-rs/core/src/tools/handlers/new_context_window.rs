@@ -1,4 +1,3 @@
-use crate::compact::AutoCompactionDisabled;
 use crate::function_tool::FunctionCallError;
 use crate::session::token_budget::ContextWindowAction;
 use crate::tools::context::FunctionToolOutput;
@@ -41,13 +40,7 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
-            if invocation
-                .session
-                .services
-                .thread_extension_data
-                .get::<AutoCompactionDisabled>()
-                .is_some()
-            {
+            if !invocation.session.allows_auto_compaction() {
                 return Err(FunctionCallError::RespondToModel(
                     "Context changes are disabled for this thread.".to_string(),
                 ));

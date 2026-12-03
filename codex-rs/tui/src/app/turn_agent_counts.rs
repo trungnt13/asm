@@ -141,7 +141,7 @@ impl App {
             .agents_overview
             .active_refresh
             .map(|(request_id, _)| request_id);
-        let state = &mut self.turn_agent_counts;
+        let state = &mut self.threads.turn_agent_counts;
         if let ServerNotification::ItemStarted(item) = notification {
             state.record_native_item(thread_id, &item.turn_id, &item.item, /*live*/ true);
         }
@@ -230,7 +230,7 @@ impl App {
 
         self.sample_turn_agents();
 
-        let state = &mut self.turn_agent_counts;
+        let state = &mut self.threads.turn_agent_counts;
         if let ServerNotification::TurnCompleted(completed) = notification
             && let Some(turn) = state.active.remove(&thread_id)
         {
@@ -241,8 +241,8 @@ impl App {
     }
 
     pub(super) fn sample_turn_agents(&mut self) {
-        let state = &mut self.turn_agent_counts;
-        let threads = &self.agents_overview.threads;
+        let state = &mut self.threads.turn_agent_counts;
+        let threads = &self.threads.overview.threads;
         for (agent_id, thread) in threads {
             if let Some(thread) = thread
                 && let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {

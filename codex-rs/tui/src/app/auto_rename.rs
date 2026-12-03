@@ -87,7 +87,8 @@ impl App {
         let settings = &self.local_settings.auto_rename;
         if !settings.enabled
             || self.active_thread_id.is_some_and(|thread_id| {
-                self.pending_thread_titles
+                self.threads
+                    .pending_thread_titles
                     .contains_key(&(thread_id, ThreadTitleDestination::ExplicitAutoRename))
             })
         {
@@ -101,17 +102,19 @@ impl App {
             && let ServerNotification::ItemCompleted(item) = notification.as_ref()
             && (self.chat_widget.thread_name().is_none()
                 || self
+                    .threads
                     .automatic_thread_titles
                     .get(&thread_id)
                     .is_some_and(|state| state.owned_title.is_some()))
             && let Some(mut user) = retained_title_user_message(&item.turn_id, &item.item)
             && self
+                .threads
                 .automatic_thread_titles
                 .get(&thread_id)
                 .and_then(|state| state.latest_user_message.as_ref())
                 .is_none_or(|previous| previous.item_id != user.item_id)
         {
-            if let Some(channel) = self.thread_event_channels.get(&thread_id) {
+            if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
                 let store = channel.store.lock().await;
                 user.ordering_anchor = store
                     .turns
@@ -131,20 +134,22 @@ impl App {
                     .filter(|item| item.id().len() <= 512)
                     .map(|item| item.id().to_string());
             }
-            self.automatic_thread_titles
+            self.threads
+                .automatic_thread_titles
                 .entry(thread_id)
                 .or_default()
                 .latest_user_message = Some(user);
         }
         if let ServerNotification::TurnCompleted(turn) = notification.as_ref()
             && turn.turn.status == TurnStatus::Completed
-            && let Some(state) = self.automatic_thread_titles.get_mut(&thread_id)
+            && let Some(state) = self.threads.automatic_thread_titles.get_mut(&thread_id)
             && state.owned_title.is_none()
         {
             state.completed_turns.insert(turn.turn.id.clone());
         }
         let recurring = settings.auto_update
             && self
+                .threads
                 .automatic_thread_titles
                 .get(&thread_id)
                 .is_some_and(|state| state.owned_title.is_some());
@@ -172,12 +177,14 @@ impl App {
         };
         let request = AutoRenameRequest {
             expected_name: self
+                .threads
                 .automatic_thread_titles
                 .get(&thread_id)
                 .and_then(|state| state.owned_title.clone()),
         };
         if !recurring
             && self
+                .threads
                 .pending_thread_titles
                 .contains_key(&(thread_id, ThreadTitleDestination::Automatic))
         {
@@ -193,14 +200,15 @@ impl App {
                 fallback_title: super::thread_title::fallback_thread_title(&source),
             });
         }
-        let channel = self.thread_event_channels.get(&thread_id)?;
+        let channel = self.threads.thread_event_channels.get(&thread_id)?;
         let store = channel.store.lock().await;
         let user_message = items
             .iter()
             .rev()
             .find_map(|item| retained_title_user_message(turn_id, item))
             .or_else(|| {
-                self.automatic_thread_titles
+                self.threads
+                    .automatic_thread_titles
                     .get(&thread_id)
                     .and_then(|state| state.latest_user_message.as_ref())
                     .filter(|user| user.turn_id == turn_id)
@@ -226,12 +234,13 @@ impl App {
             });
         if recurring {
             user_message.as_ref()?;
-            let state = self.automatic_thread_titles.get_mut(&thread_id)?;
+            let state = self.threads.automatic_thread_titles.get_mut(&thread_id)?;
             if !state.completed_turns.insert(turn_id.to_string()) {
                 return None;
             }
             state.turns_since_attempt = state.turns_since_attempt.saturating_add(1);
             if self
+                .threads
                 .pending_thread_titles
                 .contains_key(&(thread_id, ThreadTitleDestination::Automatic))
                 || state.turns_since_attempt < settings.auto_update_interval_turns.get()
@@ -315,7 +324,8 @@ impl App {
                 self.stop_automatic_thread_titles(thread_id);
                 return None;
             }
-            self.automatic_thread_titles
+            self.threads
+                .automatic_thread_titles
                 .get_mut(&thread_id)?
                 .turns_since_attempt = 0;
         }
@@ -330,7 +340,11 @@ impl App {
     }
 
     pub(super) fn track_automatic_thread_title(&mut self, thread_id: ThreadId, title: String) {
-        let state = self.automatic_thread_titles.entry(thread_id).or_default();
+        let state = self
+            .threads
+            .automatic_thread_titles
+            .entry(thread_id)
+            .or_default();
         if state.owned_title.is_none() {
             state.turns_since_attempt = 0;
         }
@@ -338,12 +352,15 @@ impl App {
     }
 
     pub(super) fn stop_automatic_thread_titles(&mut self, thread_id: ThreadId) {
-        self.automatic_thread_titles.remove(&thread_id);
+        self.threads.automatic_thread_titles.remove(&thread_id);
         for destination in [
             ThreadTitleDestination::Automatic,
             ThreadTitleDestination::ExplicitAutoRename,
         ] {
-            if let Some(cancellation) = self.pending_thread_titles.remove(&(thread_id, destination))
+            if let Some(cancellation) = self
+                .threads
+                .pending_thread_titles
+                .remove(&(thread_id, destination))
             {
                 cancellation.cancel();
             }
@@ -356,6 +373,7 @@ impl App {
         name: Option<&str>,
     ) {
         if self
+            .threads
             .pending_thread_titles
             .contains_key(&(thread_id, ThreadTitleDestination::ExplicitAutoRename))
             && self.chat_widget.thread_id() == Some(thread_id)
@@ -364,14 +382,19 @@ impl App {
             self.cancel_thread_title_generation(thread_id);
         }
         let expected = self
+            .threads
             .automatic_thread_titles
             .get(&thread_id)
             .and_then(|state| state.owned_title.as_deref());
         if (expected.is_some() && expected != name)
             || (expected.is_none()
                 && name.is_some()
-                && (self.automatic_thread_titles.contains_key(&thread_id)
+                && (self
+                    .threads
+                    .automatic_thread_titles
+                    .contains_key(&thread_id)
                     || self
+                        .threads
                         .pending_thread_titles
                         .contains_key(&(thread_id, ThreadTitleDestination::Automatic))))
         {
@@ -393,6 +416,7 @@ impl App {
             && !replaces_inherited_name
             && (!self.automatic_title_record_matches(thread_id, request.expected_name.as_deref())
                 || self
+                    .threads
                     .automatic_thread_titles
                     .get(&thread_id)
                     .and_then(|state| state.owned_title.as_ref())

@@ -56,6 +56,7 @@ pub(crate) struct SubagentMcpDisabled;
 #[derive(Clone)]
 pub(crate) struct McpRuntimeProjection {
     pub(crate) config: McpConfig,
+    pub(crate) ready_selected_capability_roots: Vec<SelectedCapabilityRoot>,
     pub(crate) plugins_available: bool,
     pub(crate) selected_plugins: SelectedPluginSnapshot,
 }
@@ -232,7 +233,7 @@ impl McpManager {
         thread_init: &ExtensionDataInit,
         thread_store: &ExtensionData,
         identity: McpThreadIdentity<'_>,
-        ready_selected_capability_roots: &[SelectedCapabilityRoot],
+        ready_selected_capability_roots: Vec<SelectedCapabilityRoot>,
         executor_capability_discovery: Option<&ExecutorCapabilityDiscoverySnapshot>,
         executor_capability_discovery_v2: Option<&[ExecutorCapabilityDiscoveryV2Snapshot]>,
     ) -> McpRuntimeProjection {
@@ -241,7 +242,7 @@ impl McpManager {
             thread_init,
             thread_store,
             identity.originator,
-            ready_selected_capability_roots,
+            &ready_selected_capability_roots,
             executor_capability_discovery,
             executor_capability_discovery_v2,
         )
@@ -258,6 +259,7 @@ impl McpManager {
                 identity.disabled_plugin_ids,
             )
             .await;
+        projection.ready_selected_capability_roots = ready_selected_capability_roots;
         projection.config.executor_discovery_v2 = executor_capability_discovery_v2.map(Arc::from);
         projection
     }
@@ -371,6 +373,7 @@ impl McpManager {
             };
             return McpRuntimeProjection {
                 config: mcp_config,
+                ready_selected_capability_roots: Vec::new(),
                 plugins_available,
                 selected_plugins,
             };
@@ -625,6 +628,7 @@ impl McpManager {
         mcp_config.connector_snapshot = connector_snapshot;
         McpRuntimeProjection {
             config: mcp_config,
+            ready_selected_capability_roots: Vec::new(),
             plugins_available,
             selected_plugins: SelectedPluginSnapshot {
                 plugins: selected_plugins,
