@@ -12,7 +12,6 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 use std::io::ErrorKind;
-use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
@@ -47,9 +46,16 @@ enum Exchange {
 impl AgyRuntime {
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
+        let models = ["gemini-4-hydrogen", "gemini-4-neon"];
+        ensure!(
+            models.contains(&options.model.as_str()),
+            "Unknown AGY model"
+        );
         let mut command = personal_command()?;
-        let cwd = options.cwd.canonicalize()?;
-        let cwd = cwd.to_str().context("Antigravity requires a UTF-8 cwd")?;
+        let cwd = options
+            .cwd
+            .to_str()
+            .context("Antigravity requires a UTF-8 cwd")?;
         command.current_dir(cwd).args([
             "acp",
             "--stdio",
@@ -67,14 +73,14 @@ impl AgyRuntime {
             request_id: 0,
             compact_available: None,
         };
-        timeout(TIMEOUT, runtime.initialize(cwd, options))
+        timeout(TIMEOUT, runtime.initialize(cwd, &options))
             .await
             .context("ACP setup timed out")??;
         Ok(runtime)
     }
 
     #[tracing::instrument(skip_all)]
-    async fn initialize(&mut self, cwd: &str, options: AgyOptions) -> Result<()> {
+    async fn initialize(&mut self, cwd: &str, options: &AgyOptions) -> Result<()> {
         let init = json!({"protocolVersion": 1, "clientCapabilities": {}});
         let result = self.exchange("initialize", init, Exchange::Setup).await?;
         ensure!(result["protocolVersion"] == 1, "Expected ACP version 1");
@@ -101,18 +107,18 @@ impl AgyRuntime {
             "Wrong ACP session ID"
         );
         self.conversation_id = id.to_owned();
-        let tier = result["_meta"]["antigravity"]["tier"]["id"]
-            .as_str()
-            .unwrap_or_default();
-        let personal_tiers = [
-            "free-tier",
-            "g1-plus-tier",
-            "g1-pro-tier",
-            "g1-ultra-lite-tier",
-            "g1-ultra-tier",
-        ];
+        let tier = result["_meta"]["antigravity"]["tier"]["id"].as_str();
         ensure!(
-            personal_tiers.contains(&tier),
+            matches!(
+                tier,
+                Some(
+                    "free-tier"
+                        | "g1-plus-tier"
+                        | "g1-pro-tier"
+                        | "g1-ultra-lite-tier"
+                        | "g1-ultra-tier"
+                )
+            ),
             "ACP did not confirm a personal account"
         );
         let effort = options.effort.as_deref().unwrap_or("medium");
@@ -142,9 +148,9 @@ impl AgyRuntime {
         Ok(self.process.try_exit_status()?.is_some())
     }
 
-    pub fn validate_prompt(prompt: &Prompt) -> Result<()> {
-        let frame = json!({"jsonrpc":"2.0","id":u64::MAX,"method":"session/prompt","params":{
-            "sessionId":"00000000-0000-0000-0000-000000000000","prompt":prompt_blocks(prompt),
+    pub fn validate_prompt(&self, prompt: &Prompt) -> Result<()> {
+        let frame = json!({"jsonrpc":"2.0","id":self.request_id + 1,"method":"session/prompt","params":{
+            "sessionId":self.conversation_id,"prompt":prompt_blocks(prompt),
         }});
         ensure!(
             serde_json::to_vec(&frame)?.len() < FramePolicy::AgyAcp.input_limit(&frame),
@@ -161,17 +167,16 @@ impl AgyRuntime {
         self.compact_available != Some(false)
     }
 
-    #[tracing::instrument(skip_all)]
-    pub async fn compact(&mut self, cancel: CancellationToken) -> Result<ExternalTurnOutcome> {
+    pub async fn compact(&mut self, cancel: CancellationToken) -> Result<()> {
         self.run(
             vec![json!({"type": "text", "text": "/compact"})],
             Exchange::Compact,
             cancel,
         )
-        .await
+        .await?;
+        Ok(())
     }
 
-    #[tracing::instrument(skip_all)]
     pub async fn run_turn(
         &mut self,
         prompt: &Prompt,
@@ -234,8 +239,8 @@ impl AgyRuntime {
                     frame.get("error").is_none(),
                     "Antigravity ACP rejected {method}"
                 );
+                ensure!(frame["result"].is_object(), "ACP omitted the result");
                 let result = frame["result"].take();
-                ensure!(result.is_object(), "Antigravity ACP omitted the result");
                 if matches!(exchange, Exchange::Setup) {
                     return Ok(result);
                 }
@@ -295,7 +300,6 @@ impl AgyRuntime {
         }
     }
 
-    #[tracing::instrument(skip_all)]
     pub async fn shutdown(&mut self) -> Result<()> {
         self.process.shutdown().await
     }
@@ -318,26 +322,23 @@ fn personal_command() -> Result<Command> {
     } else {
         bail!("Antigravity supports Linux and macOS only");
     };
-    let gateway =
-        std::env::vars_os().any(|(key, _)| key.as_encoded_bytes().starts_with(b"AGY_LLM_GATEWAY_"));
+    let custom_settings = std::env::vars_os().any(|(key, _)| {
+        let key = key.as_encoded_bytes();
+        key.starts_with(b"AGY_LLM_GATEWAY_")
+            || matches!(
+                key,
+                b"ANTIGRAVITY_GEMINI_DIR"
+                    | b"ANTIGRAVITY_APP_DATA_DIR"
+                    | b"ANTIGRAVITY_CONFIG_REL_DIR"
+            )
+    });
     ensure!(
-        !gateway && !Path::new(admin).try_exists()?,
-        "Antigravity enterprise or gateway settings are present"
+        !custom_settings && !std::path::Path::new(admin).try_exists()?,
+        "Antigravity enterprise or custom settings are present"
     );
-    ensure!(
-        [
-            "ANTIGRAVITY_GEMINI_DIR",
-            "ANTIGRAVITY_APP_DATA_DIR",
-            "ANTIGRAVITY_CONFIG_REL_DIR"
-        ]
-        .iter()
-        .all(|key| std::env::var_os(key).is_none()),
-        "Antigravity settings directory override is unsupported"
-    );
-    let home = std::env::var_os("HOME")
+    let settings = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    let settings = home
+        .filter(|path| path.is_absolute())
         .context("Antigravity requires absolute HOME")?
         .join(".gemini/antigravity-cli/settings.json");
     match std::fs::read_to_string(settings) {

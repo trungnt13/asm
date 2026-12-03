@@ -1193,18 +1193,8 @@ impl NativeRuntime {
             .into_iter()
             .find_map(|runtime| {
                 let native_model = model.strip_prefix(runtime.id())?.strip_prefix('/')?;
-                if runtime == Self::Agy
-                    && !matches!(native_model, "gemini-4-hydrogen" | "gemini-4-neon")
-                {
-                    return None;
-                }
                 Some((runtime, native_model))
             })
-    }
-
-    /// Detects reserved AGY IDs even when they cannot select a native model.
-    pub fn is_agy_model_namespace(model: &str) -> bool {
-        model == "agy" || model.starts_with("agy/")
     }
 
     /// Model ID prefix without its separator, also used as the native activity server name.

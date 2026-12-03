@@ -401,7 +401,7 @@ pub(crate) struct RuntimeSlot {
 #[derive(Default)]
 pub(super) struct AdditionalContextBaseline {
     pub(super) rendered: Option<std::sync::Arc<WorldStateSnapshot>>,
-    pub(super) cursor_submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
+    pub(super) submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
 }
 
 impl Default for RuntimeSlot {

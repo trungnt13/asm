@@ -410,7 +410,7 @@ async fn reject_native_operation(sess: &Session, sub_id: &str, operation: &str) 
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let model = sess.thread_settings_snapshot().await.model;
-    let agy = codex_protocol::openai_models::NativeRuntime::is_agy_model_namespace(&model);
+    let agy = model.starts_with("agy/");
     if !agy && crate::external_runtime::is_native_model(&model) {
         sess.send_event_raw(Event {
             id: sub_id,
@@ -475,10 +475,20 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
-    if agy {
-        sess.start_task(turn_context, Vec::new(), CompactTask).await;
-    } else {
+    if !agy {
         sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
+    } else if let codex_protocol::turn_input::TurnInputSubmission::NotSubmitted { .. } = sess
+        .start_task(Arc::clone(&turn_context), Vec::new(), CompactTask)
+        .await
+    {
+        sess.send_event_raw(Event {
+            id: turn_context.sub_id.clone(),
+            msg: EventMsg::Warning(WarningEvent {
+                message: "Antigravity /compact was not started; current work was not changed"
+                    .into(),
+            }),
+        })
+        .await;
     }
 }
 

@@ -4,7 +4,6 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::catalog_model_provider_defaults;
-use codex_protocol::openai_models::NativeRuntime;
 use std::io;
 
 /// Resolved execution target for a subagent model selection.
@@ -80,7 +79,7 @@ impl Config {
         &self,
         model: &str,
     ) -> io::Result<SubagentModelRoute<'_>> {
-        if NativeRuntime::is_agy_model_namespace(model) {
+        if model.starts_with("agy/") {
             return Err(io::Error::other(
                 "Antigravity native models require an ordinary main chat",
             ));
@@ -128,8 +127,7 @@ impl Config {
 
     /// An implicit model selection must stay on the provider already selected for the thread.
     pub fn allows_implicit_model(&self, model: &str) -> bool {
-        !NativeRuntime::is_agy_model_namespace(model)
-            && !crate::external_runtime::is_native_model(model)
+        !crate::external_runtime::is_native_model(model)
             && self
                 .external_models
                 .provider_for_model(model)
@@ -153,15 +151,6 @@ impl Config {
     }
 
     pub fn apply_external_model_provider(&mut self) -> io::Result<()> {
-        if let Some(model) = self.model.as_deref()
-            && NativeRuntime::is_agy_model_namespace(model)
-            && NativeRuntime::for_model(model).is_none()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Invalid Antigravity model ID `{model}`; use `agy/gemini-<model>`"),
-            ));
-        }
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
         }
