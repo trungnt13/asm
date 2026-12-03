@@ -28,7 +28,6 @@ pub enum MultiAgentRoleInstructions {
         version: codex_protocol::protocol::MultiAgentVersion,
         base: String,
         omit_update_plan_instructions: bool,
-        max_concurrency: usize,
         wait_agent_enabled: bool,
         expose_model_overrides: bool,
     },
@@ -37,10 +36,6 @@ pub enum MultiAgentRoleInstructions {
 impl MultiAgentRoleInstructions {
     /// Content classification shared by role producers and inherited-history filtering.
     pub const KIND: &str = "multi_agent.role_instructions";
-
-    pub fn concurrency_only(max_concurrency: usize) -> Self {
-        Self::Configured(concurrency_guidance(max_concurrency))
-    }
 }
 
 impl ContextualUserFragment for MultiAgentRoleInstructions {
@@ -70,7 +65,6 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 version,
                 base,
                 omit_update_plan_instructions,
-                max_concurrency,
                 wait_agent_enabled,
                 expose_model_overrides,
             } => {
@@ -89,8 +83,9 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 } else {
                     DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT
                 };
-                let concurrency = concurrency_guidance(*max_concurrency);
-                let mut text = format!("{base}\n{shared}\n{wait_agent_guidance}{concurrency}");
+                let mut text = format!("{base}\n{shared}\n{wait_agent_guidance}")
+                    .trim_end()
+                    .to_owned();
                 if *expose_model_overrides {
                     text.push_str("\n\n");
                     text.push_str(DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT);
@@ -99,12 +94,6 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
             }
         })
     }
-}
-
-fn concurrency_guidance(max_concurrency: usize) -> String {
-    format!(
-        "There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you."
-    )
 }
 
 #[cfg(test)]

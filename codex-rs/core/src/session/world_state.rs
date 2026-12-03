@@ -19,6 +19,7 @@ use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
 use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::ModelInstructionsState;
+use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::MultiAgentModeState;
 use crate::context::world_state::MultiAgentUsageHintState;
 use crate::context::world_state::PermissionDescription;
@@ -540,6 +541,13 @@ impl Session {
             world_state.add_section(usage_hint);
         }
         world_state.add_section(multi_agent_mode);
+        let max_concurrency = turn_context
+            .config
+            .multi_agent_v2
+            .max_concurrent_threads_per_session;
+        if turn_context.multi_agent_version.uses_v2_runtime() && max_concurrency > 1 {
+            world_state.add_section(MultiAgentGuidanceState(max_concurrency));
+        }
         let spawn_tool = match turn_context.multi_agent_version {
             MultiAgentVersion::Disabled | MultiAgentVersion::V1 => None,
             MultiAgentVersion::V2 | MultiAgentVersion::V3 => turn_context

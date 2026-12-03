@@ -62,6 +62,7 @@ pub(crate) use managed_developer_instructions::validate_managed_developer_instru
 pub(crate) use model::ModelInstructionsState;
 pub(crate) use model_catalog::ModelCatalogState;
 pub(crate) use multi_agent_mode::MultiAgentModeState;
+pub(crate) use multi_agent_usage_hint::MultiAgentGuidanceState;
 pub(crate) use multi_agent_usage_hint::MultiAgentUsageHintState;
 pub(crate) use permissions::PermissionDescription;
 pub(crate) use permissions::PermissionsState;

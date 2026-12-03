@@ -62,3 +62,41 @@ impl WorldStateSection for MultiAgentUsageHintState {
         )
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct MultiAgentGuidanceState(pub(crate) usize);
+
+impl MultiAgentGuidanceState {
+    pub(crate) const KIND: &'static str = "multi_agent.guidance";
+}
+
+impl WorldStateSection for MultiAgentGuidanceState {
+    const ID: &'static str = "multi_agent_guidance";
+    type Snapshot = usize;
+
+    fn render_diff(
+        &self,
+        previous: PreviousSectionState<'_, Self::Snapshot>,
+    ) -> SectionTransition<Self::Snapshot> {
+        let max_concurrency = self.0;
+        if matches!(previous, PreviousSectionState::Known(previous) if *previous == max_concurrency)
+        {
+            return (None, Vec::new());
+        }
+        let text = format!(
+            "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.</multi_agent_guidance>"
+        );
+        let fragment = codex_context_fragments::RenderedFragment::new(
+            "developer",
+            codex_context_fragments::AnnotatedContent::text(
+                text,
+                codex_protocol::models::ContentItemKind(Self::KIND.to_owned()),
+                ContentItemMetadata::harness(),
+            ),
+        );
+        (
+            Some(max_concurrency),
+            vec![WorldStateUpdate::item(fragment.into())],
+        )
+    }
+}

@@ -65,7 +65,7 @@ fn resolved_root_usage_hint(config: &Config, request: &ResponsesRequest) -> Stri
         .into_iter()
         .rev()
         .find_map(|group| {
-            (group.len() == 1 && group[0].contains("available concurrency slots"))
+            (group.len() == 1 && group[0].starts_with("<multi_agent_role>"))
                 .then(|| group[0].clone())
         })
         .expect("resolved root usage hint should be a standalone developer message")
