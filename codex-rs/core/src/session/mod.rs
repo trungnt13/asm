@@ -762,11 +762,11 @@ impl Session {
             .context(
                 "Antigravity requires one ready local environment in an unrestricted main chat",
             )?;
-        let features = &config.features;
         anyhow::ensure!(
-            !features.enabled(Feature::CodeModeOnly)
-                && !features.enabled(Feature::CodeModeOnlyStrictThirdPartyTools),
-            "Antigravity cannot enforce Code Mode Only"
+            !config
+                .features
+                .enabled(Feature::CodeModeOnlyStrictThirdPartyTools),
+            "Antigravity uses a best-effort tool hook and cannot enforce strict Code Mode Only"
         );
         anyhow::ensure!(
             turn.initial_settings.approval_policy() == AskForApproval::Never
@@ -1160,7 +1160,8 @@ impl Session {
             .map(|(runtime, _)| runtime);
         let uses_native_runtime = native_runtime.is_some();
         if native_runtime == Some(NativeRuntime::Agy)
-            && (isolation == codex_extension_api::SessionIsolation::Isolated
+            && (config.ephemeral
+                || isolation == codex_extension_api::SessionIsolation::Isolated
                 || thread_extension_init
                     .get::<crate::McpServersDisabled>()
                     .is_some()
@@ -1171,7 +1172,7 @@ impl Session {
                     != ApprovalsReviewer::User)
         {
             return Err(CodexErr::InvalidRequest(
-                "Antigravity requires an unrestricted main chat without Guardian review".into(),
+                "Antigravity needs a saved Full Access main chat without Guardian".into(),
             ));
         }
         if uses_native_runtime

@@ -245,17 +245,17 @@ impl ExternalSession {
                     anyhow::bail!("AGY requires a portable history handoff")
                 }
             };
-            return Ok(RuntimeProcess::Agy(
-                AgyRuntime::spawn(codex_external_runtime::AgyOptions {
-                    cwd: checkpoint.cwd.clone(),
-                    model: model.to_owned(),
-                    effort: checkpoint.effort.clone(),
-                    conversation_id,
-                    system_instructions,
-                    mcp_server: bridge.agy_mcp_server(),
-                })
-                .await?,
-            ));
+            return AgyRuntime::spawn(codex_external_runtime::AgyOptions {
+                cwd: checkpoint.cwd.clone(),
+                hook_root: bridge.directory().join("agy-policy"),
+                model: model.to_owned(),
+                effort: checkpoint.effort.clone(),
+                conversation_id,
+                system_instructions,
+                mcp_server: bridge.agy_mcp_server(),
+            })
+            .await
+            .map(RuntimeProcess::Agy);
         }
         if runtime == NativeRuntime::CursorAgent {
             let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);

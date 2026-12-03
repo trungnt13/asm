@@ -397,7 +397,7 @@ Claude and Cursor share ASM tool execution, process ownership, framing, checkpoi
 - Require stream-json result then session-idle completion. Verified protocol target: 2.1.296; queued delivery/background continuation: 2.1.309. Revalidate upgrades.
 - Require bounded real Claude-main and ASM-parent/Claude-child checks with the intended installed CLI. For Desktop tools, validate in Desktop. Use the cheapest suitable live model. Do not replace installed binaries or global profiles for tests. Distinguish verified ASM capabilities, provider-only behavior, and untested lifecycle behavior.
 
-For Antigravity, use official ACP with native personal sign-in for explicit `agy/gemini-*` models. Reuse ASM's bridge for Code Mode, checkpoints, and portable handoffs. Never replay uncertain turns or use API billing. Native tools remain available: reject strict Code Mode Only, managed execution, and restricted threads. Use native `/compact` for explicit compaction; do not infer automatic events.
+For Antigravity, use official ACP with native personal sign-in for explicit `agy/gemini-*` models. Reuse ASM's bridge for Code Mode, checkpoints, and portable handoffs. Never replay uncertain turns or use API billing. Use a private pre-tool hook to deny all tools except ASM exec and wait. This is best-effort, not a sandbox: reject strict Code Mode Only, managed execution, and restricted threads. Use native `/compact` for explicit compaction; do not infer automatic events.
 
 ### Cursor Agent thread runtime
 

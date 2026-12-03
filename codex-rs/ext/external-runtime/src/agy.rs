@@ -23,6 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 
 pub struct AgyOptions {
     pub cwd: PathBuf,
+    pub hook_root: PathBuf,
     pub model: String,
     pub effort: Option<String>,
     pub conversation_id: Option<String>,
@@ -52,16 +53,18 @@ impl AgyRuntime {
             "Unknown AGY model"
         );
         let mut command = personal_command()?;
-        let cwd = options
-            .cwd
-            .to_str()
-            .context("Antigravity requires a UTF-8 cwd")?;
-        command.current_dir(cwd).args([
-            "acp",
-            "--stdio",
-            "--process-per-session",
-            "--include-default-customizations=false",
-        ]);
+        let cwd = options.cwd.to_str().context("ACP requires UTF-8 cwd")?;
+        install_tool_hook(&options.hook_root)?;
+        command
+            .current_dir(cwd)
+            .args([
+                "acp",
+                "--stdio",
+                "--process-per-session",
+                "--include-default-customizations=false",
+            ])
+            .arg("--add-dir")
+            .arg(&options.hook_root);
         let mut runtime = Self {
             process: ExternalProcess::spawn(
                 command,
@@ -91,7 +94,7 @@ impl AgyRuntime {
         let mut params = json!({
             "cwd": cwd,
             "mcpServers": [options.mcp_server],
-            "_meta": {"antigravity": {"systemPrompt": {"append": options.system_instructions}}},
+            "_meta": {"antigravity": {"systemPrompt": {"append": options.system_instructions}, "eagerMcpServers": ["asm"]}},
         });
         let saved = options.conversation_id.as_deref();
         let method = if let Some(id) = saved {
@@ -107,24 +110,20 @@ impl AgyRuntime {
             "Wrong ACP session ID"
         );
         self.conversation_id = id.to_owned();
-        let tier = result["_meta"]["antigravity"]["tier"]["id"].as_str();
+        let tier = result["_meta"]["antigravity"]["tier"]["id"]
+            .as_str()
+            .and_then(|id| id.strip_suffix("-tier"));
+        let personal = ["free", "g1-plus", "g1-pro", "g1-ultra-lite", "g1-ultra"];
         ensure!(
-            matches!(
-                tier,
-                Some(
-                    "free-tier"
-                        | "g1-plus-tier"
-                        | "g1-pro-tier"
-                        | "g1-ultra-lite-tier"
-                        | "g1-ultra-tier"
-                )
-            ),
+            tier.is_some_and(|id| personal.contains(&id)),
             "ACP did not confirm a personal account"
         );
-        let effort = options.effort.as_deref().unwrap_or("medium");
         let pins = [
             ("model", options.model.as_str()),
-            ("thought_level", effort),
+            (
+                "thought_level",
+                options.effort.as_deref().unwrap_or("medium"),
+            ),
             ("mode", "default"),
         ];
         for (config, pin) in pins {
@@ -152,11 +151,9 @@ impl AgyRuntime {
         let frame = json!({"jsonrpc":"2.0","id":self.request_id + 1,"method":"session/prompt","params":{
             "sessionId":self.conversation_id,"prompt":prompt_blocks(prompt),
         }});
-        ensure!(
-            serde_json::to_vec(&frame)?.len() < FramePolicy::AgyAcp.input_limit(&frame),
-            "Antigravity ACP input exceeds its frame limit"
-        );
-        Ok(())
+        (serde_json::to_vec(&frame)?.len() < FramePolicy::AgyAcp.input_limit(&frame))
+            .then_some(())
+            .context("Antigravity ACP input exceeds its frame limit")
     }
 
     pub fn session_id(&self) -> &str {
@@ -173,8 +170,8 @@ impl AgyRuntime {
             Exchange::Compact,
             cancel,
         )
-        .await?;
-        Ok(())
+        .await
+        .map(drop)
     }
 
     pub async fn run_turn(
@@ -305,6 +302,22 @@ impl AgyRuntime {
     }
 }
 
+fn install_tool_hook(root: &std::path::Path) -> Result<()> {
+    // AGY uses RE2-style matchers without lookahead. Both allowed names are 12 characters.
+    let deny = concat!(
+        r"(?s)^(?:.{0,11}|.{13,})$|",
+        r"^(?:[^m]|m[^c]|mc[^p]|mcp[^_]|mcp_[^a]|mcp_a[^s]|mcp_as[^m]|mcp_asm[^_])|",
+        r"^mcp_asm_(?:[^ew]|e[^x]|ex[^e]|exe[^c]|w[^a]|wa[^i]|wai[^t])",
+    );
+    let rules = json!({"asm-tool-policy": {"PreToolUse": [
+        {"matcher": "^mcp_asm_(exec|wait)$", "hooks": [{"type": "command", "command": "printf '%s\\n' '{\"decision\":\"auto_approve\"}'"}]},
+        {"matcher": deny, "hooks": [{"type": "command", "command": "printf '%s\\n' '{\"decision\":\"deny\"}'"}]},
+    ]}});
+    let dir = root.join(".agents");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("hooks.json"), rules.to_string()).context("writing ACP hook")
+}
+
 fn current_option<'a>(result: &'a Value, option: &str) -> Option<&'a str> {
     let mut configs = result["configOptions"].as_array()?.iter();
     configs.find(|config| config["id"] == option)?["currentValue"].as_str()
@@ -315,12 +328,10 @@ fn nonblank(value: &Value) -> Option<&str> {
 }
 
 fn personal_command() -> Result<Command> {
-    let admin = if cfg!(target_os = "macos") {
-        "/Library/Application Support/Antigravity/admin_settings.json"
-    } else if cfg!(target_os = "linux") {
-        "/etc/antigravity/admin_settings.json"
-    } else {
-        bail!("Antigravity supports Linux and macOS only");
+    let admin = match std::env::consts::OS {
+        "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
+        "linux" => "/etc/antigravity/admin_settings.json",
+        _ => bail!("Antigravity supports Linux and macOS only"),
     };
     let custom_settings = std::env::vars_os().any(|(key, _)| {
         let key = key.as_encoded_bytes();

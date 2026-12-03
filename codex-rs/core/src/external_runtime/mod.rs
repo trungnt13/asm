@@ -315,17 +315,13 @@ async fn run_conversation(
         .context("not a native runtime model")?;
     let runtime_name = native_runtime.display_name();
     let agy = native_runtime == NativeRuntime::Agy;
-    let cwd = if agy {
-        session.validate_agy_turn(turn).await?
-    } else {
-        let environments = &turn.initial_environments;
-        anyhow::ensure!(
-            environments.turn_environments().count() == 1,
-            "native runtime requires exactly one local environment"
-        );
-        environments
+    let cwd = match native_runtime {
+        NativeRuntime::Agy => session.validate_agy_turn(turn).await?,
+        NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => turn
+            .initial_environments
             .local_environment_cwd()
-            .context("native runtime requires a local working directory")?
+            .filter(|_| turn.initial_environments.turn_environments().count() == 1)
+            .context("native runtime requires exactly one local working directory")?,
     }
     .to_path_buf();
     if turn.final_output_json_schema.is_some() {
@@ -629,7 +625,9 @@ async fn run_conversation(
             .await?;
             if agy {
                 bridge.publish_tools(&prepared.step).await?;
-            } else if native_runtime == NativeRuntime::ClaudeCode {
+            }
+            if native_runtime == NativeRuntime::ClaudeCode {
+                // Claude attests its tool inventory during startup, before prompt admission.
                 bridge
                     .set_turn(
                         Arc::clone(session),
@@ -645,7 +643,7 @@ async fn run_conversation(
                 NativeRuntime::CursorAgent => {
                     "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the ASM backend environment. ASM owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable."
                 }
-                NativeRuntime::Agy => "Antigravity native tools can run outside ASM Code Mode.",
+                NativeRuntime::Agy => "Antigravity’s ASM tool hook is best-effort, not a sandbox.",
             };
             session
                 .send_event(
@@ -682,12 +680,10 @@ async fn run_conversation(
                     )
                     .await;
             }
-            match &runtime {
-                RuntimeProcess::Cursor(process) => {
-                    checkpoint.session_id = process.session_id().into()
-                }
-                RuntimeProcess::Agy(process) => checkpoint.session_id = process.session_id().into(),
-                RuntimeProcess::Claude(_) => {}
+            if let RuntimeProcess::Cursor(process) = &runtime {
+                checkpoint.session_id = process.session_id().to_owned();
+            } else if let RuntimeProcess::Agy(process) = &runtime {
+                checkpoint.session_id = process.session_id().to_owned();
             }
             if let RuntimeProcess::Claude(process) = &mut runtime {
                 if matches!(linkage, Linkage::Saved) {
@@ -768,10 +764,10 @@ async fn run_conversation(
             process.compact(cancellation.clone()).await?;
             session.emit_turn_item_completed(turn, item).await;
             session.flush_rollout().await?;
-            save_reconciled_checkpoint(
+            return save_reconciled_checkpoint(
                 runtime, /*generation*/ None, /*successful*/ true,
-            )?;
-            return Ok(None);
+            )
+            .map(|()| None);
         }
         let prepared_step = Arc::clone(&prepared_context.step);
         let refresh_project_instructions = runtime.checkpoint.in_flight

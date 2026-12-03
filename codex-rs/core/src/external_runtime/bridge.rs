@@ -188,6 +188,7 @@ impl ExternalMessageBridge {
     pub(super) fn agy_mcp_server(&self) -> Value {
         json!({
             "name": "asm", "type": "http", "url": format!("http://{}/mcp", self.state.authority),
+            "_meta": {"antigravity": {"forceAllToolsEager": true}},
             "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.state.token)}]
         })
     }
@@ -208,10 +209,9 @@ impl ExternalMessageBridge {
             }
             NativeRuntime::Agy => {
                 message_tools.retain(|tool| tool.name.namespace.is_none());
-                anyhow::ensure!(
-                    message_tools.len() == mcp::CODE_MODE_TOOLS.len(),
-                    "AGY requires ASM Code Mode exec and wait"
-                );
+                if message_tools.len() != mcp::CODE_MODE_TOOLS.len() {
+                    bail!("AGY requires ASM Code Mode exec and wait");
+                }
                 *self.state.message_tools.lock().await = Some(message_tools);
                 return Ok(());
             }
