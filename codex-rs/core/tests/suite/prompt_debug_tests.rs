@@ -161,6 +161,7 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
         )
         .await?;
         let audit_json = serde_json::to_value(audit)?;
+        assert_eq!(audit_json["responses_lite"], use_responses_lite);
         assert_eq!(
             audit_json["base_instructions"]["text"],
             "Audit base instructions"
@@ -194,10 +195,25 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
                     })
                 })
         }));
+        assert!(request.get("instructions").is_none());
+        assert_eq!(
+            request_input
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    item["role"] == "developer"
+                        && item["content"].as_array().is_some_and(|content| {
+                            content
+                                .iter()
+                                .any(|part| part["text"] == "Audit base instructions")
+                        })
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>(),
+            vec![usize::from(use_responses_lite)]
+        );
         let tools = if use_responses_lite {
-            assert!(request.get("instructions").is_none());
             assert!(request.get("tools").is_none());
-            let (tools_index, instructions_index) = if incremental_tools { (1, 0) } else { (0, 1) };
             assert_eq!(
                 request_input
                     .iter()
@@ -205,17 +221,11 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
                     .filter(|(_, item)| item["type"] == "additional_tools")
                     .map(|(index, _)| index)
                     .collect::<Vec<_>>(),
-                vec![tools_index]
+                vec![0]
             );
-            assert_eq!(request_input[tools_index]["role"], "developer");
-            assert_eq!(request_input[instructions_index]["role"], "developer");
-            assert_eq!(
-                request_input[instructions_index]["content"][0]["text"],
-                "Audit base instructions"
-            );
-            &request_input[tools_index]["tools"]
+            assert_eq!(request_input[0]["role"], "developer");
+            &request_input[0]["tools"]
         } else {
-            assert_eq!(request["instructions"], "Audit base instructions");
             assert!(
                 request_input
                     .iter()
