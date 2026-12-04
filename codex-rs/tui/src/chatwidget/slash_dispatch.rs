@@ -692,7 +692,7 @@ impl ChatWidget {
                 self.open_theme_picker();
             }
             SlashCommand::Pets => {
-                self.add_error_message("Work Pets are not supported in ASM.".to_string());
+                self.add_error_message("Work Pets are not supported in SEN.".to_string());
             }
             SlashCommand::Ps => {
                 self.add_ps_output();

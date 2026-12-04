@@ -48,7 +48,7 @@ async fn voice_settings_report_unsupported() {
         .map(|line| line.to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    insta::assert_snapshot!(rendered, @"■ Voice conversations are not supported in ASM.");
+    insta::assert_snapshot!(rendered, @"■ Voice conversations are not supported in SEN.");
     assert_eq!(
         chat.realtime_conversation.phase,
         RealtimeConversationPhase::Inactive

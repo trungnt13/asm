@@ -50,7 +50,8 @@ full commit SHA and tag that it prints. Use that checkout for v3; do not build
 from unpinned `main` or create a separate version for v3.
 
 ```bash
-GITHUB_REPOSITORY=trungnt13/asm python3 .github/scripts/prepare-fork-release.py pin
+fork_repo=$(gh api repositories/1311776648 --jq .full_name)
+GITHUB_REPOSITORY="$fork_repo" python3 .github/scripts/prepare-fork-release.py pin
 git tag "$tag" "$sha"  # Local only; use a task-owned checkout.
 ```
 
@@ -100,12 +101,17 @@ Upload v3 once the release workflow has initialized the pinned tag, release,
 and common installer for this candidate. The release can still be a draft.
 Do not wait for the other targets, native verification jobs, or `main` sync.
 Use Docker and a `GH_TOKEN` with Contents write access. Run from the unchanged
-checkout of the exact release commit:
+checkout of the exact release commit. Set `dispatch_checkout` to the absolute
+checkout of the workflow dispatch SHA, and `v3_archive` to the absolute path of
+the retained full CLI archive. A frozen ASM candidate keeps its `asm-package-`
+archive name; a SEN candidate uses `sen-package-`. Do not rename the archive.
 
 ```bash
-GITHUB_REPOSITORY=trungnt13/asm RELEASE_TAG="$tag" RELEASE_SHA="$(git rev-parse HEAD)" \
-  python3 .github/scripts/publish-fork-release.py publish-v3 \
-    --archive "$output/asm-package-x86_64-unknown-linux-musl-v3.tar.gz"
+fork_repo=$(gh api repositories/1311776648 --jq .full_name)
+GITHUB_WORKSPACE="$PWD" GITHUB_REPOSITORY="$fork_repo" \
+  RELEASE_TAG="$tag" RELEASE_SHA="$(git rev-parse HEAD)" \
+  python3 "$dispatch_checkout/.github/scripts/publish-fork-release.py" publish-v3 \
+    --archive "$v3_archive"
 ```
 
 The publisher reads the five sibling archives and verifies all six provenance

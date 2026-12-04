@@ -2,7 +2,7 @@
 use crate::AppServerClient;
 use crate::legacy_core::config::Config;
 
-pub const UNSUPPORTED: &str = "Cloud conversations are unsupported in ASM";
+pub const UNSUPPORTED: &str = "Cloud conversations are unsupported in SEN";
 
 pub async fn connect(_config: &Config) -> color_eyre::Result<AppServerClient> {
     color_eyre::eyre::bail!(UNSUPPORTED);

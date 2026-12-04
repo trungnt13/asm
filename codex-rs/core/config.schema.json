@@ -4427,7 +4427,7 @@
               "$ref": "#/definitions/OtelExporterKind"
             }
           ],
-          "description": "Metrics exporter. Defaults to none; the built-in Statsig exporter is inactive in ASM. Custom OTLP exporters are independent of `analytics.enabled`; `none` disables metrics export."
+          "description": "Metrics exporter. Defaults to none; the built-in Statsig exporter is inactive in SEN. Custom OTLP exporters are independent of `analytics.enabled`; `none` disables metrics export."
         },
         "span_attributes": {
           "additionalProperties": {
@@ -5558,7 +5558,7 @@
     },
     "SubagentToolsToml": {
       "additionalProperties": false,
-      "description": "Tool settings for spawned ASM agents. Feature switches set to true inherit the parent. Set false to disable them.",
+      "description": "Tool settings for spawned SEN agents. Feature switches set to true inherit the parent. Set false to disable them.",
       "properties": {
         "apps": {
           "default": true,
@@ -5576,7 +5576,7 @@
         },
         "collaboration": {
           "default": true,
-          "description": "Set false to disable ASM collaboration tools without blocking result delivery.",
+          "description": "Set false to disable SEN collaboration tools without blocking result delivery.",
           "type": "boolean"
         },
         "computer_use": {
@@ -5645,7 +5645,7 @@
         },
         "web_search": {
           "default": true,
-          "description": "Set false to disable ASM search, not search tools supplied by third parties.",
+          "description": "Set false to disable SEN search, not search tools supplied by third parties.",
           "type": "boolean"
         }
       },

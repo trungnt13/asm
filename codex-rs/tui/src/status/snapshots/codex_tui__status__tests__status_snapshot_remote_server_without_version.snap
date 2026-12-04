@@ -3,7 +3,7 @@ source: tui/src/status/tests.rs
 assertion_line: 1825
 expression: sanitized
 ---
-  >_ ASM (v<VERSION>)
+  >_ SEN (v<VERSION>)
 
   Visit https://chatgpt.com/settings/usage for up-to-date
   information on rate limits and credits

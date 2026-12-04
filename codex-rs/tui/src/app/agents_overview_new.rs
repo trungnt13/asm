@@ -194,9 +194,9 @@ impl App {
                     );
                     if !matches!(self.app_server_target, AppServerTarget::Embedded) {
                         message
-                            .push_str(" If the server restarts, ASM will reconnect automatically.");
+                            .push_str(" If the server restarts, SEN will reconnect automatically.");
                     }
-                    (Some("ASM's background server is shutting down"), message)
+                    (Some("SEN's background server is shutting down"), message)
                 } else {
                     (None, format!("Failed to start session: {error}"))
                 };

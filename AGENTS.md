@@ -1,4 +1,4 @@
-# ASM repository instructions
+# SEN repository instructions
 
 Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
 

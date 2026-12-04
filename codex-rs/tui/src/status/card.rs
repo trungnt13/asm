@@ -312,7 +312,7 @@ impl StatusReport {
                 NativeRuntime::CursorAgent => "Cursor Agent",
                 NativeRuntime::Agy => "Antigravity",
             };
-            format!("{owner}-managed (ASM sandbox and approvals do not apply)")
+            format!("{owner}-managed (SEN sandbox and approvals do not apply)")
         } else {
             confirmed_permissions
                 .map(|snapshot| {
@@ -787,7 +787,7 @@ impl StatusReport {
                     (None, None) => "ChatGPT".to_string(),
                 },
                 StatusAccountDisplay::ApiKey => {
-                    "API key configured (run asm login to use ChatGPT)".to_string()
+                    "API key configured (run sen login to use ChatGPT)".to_string()
                 }
             });
 

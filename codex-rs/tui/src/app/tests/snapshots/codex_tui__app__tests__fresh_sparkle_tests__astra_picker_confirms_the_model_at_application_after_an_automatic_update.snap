@@ -4,10 +4,10 @@ expression: "snapshots.join(\"\\n\\n\")"
 ---
 default no-op:
                                                                            Main
-› Ask ASM to do anything
+› Ask SEN to do anything
 
 
 default changes model:
                             ⠈     ⢀     ⠁                 ⠂                Main
-›⠁Ask ASM to do anything           ⠈      ⠁
+›⠁Ask SEN to do anything           ⠈      ⠁
        ⢀            ⠠     ⠄         ⠠          ⢀    ⠠     ⡀

@@ -44,7 +44,7 @@ pub(crate) fn with_border_with_inner_width(
 pub(crate) fn codex_title(version: &str) -> Vec<Span<'static>> {
     vec![
         ">_ ".fg(accent_color()),
-        "ASM".bold(),
+        "SEN".bold(),
         format!(" (v{version})").dim(),
     ]
 }
@@ -223,7 +223,7 @@ pub(crate) fn new_session_info(
             Line::from(vec![
                 "  ".into(),
                 "/init".into(),
-                " - create an AGENTS.md file with instructions for ASM".dim(),
+                " - create an AGENTS.md file with instructions for SEN".dim(),
             ]),
             Line::from(vec![
                 "  ".into(),
@@ -233,7 +233,7 @@ pub(crate) fn new_session_info(
             Line::from(vec![
                 "  ".into(),
                 "/permissions".into(),
-                " - choose what ASM is allowed to do".dim(),
+                " - choose what SEN is allowed to do".dim(),
             ]),
             Line::from(vec![
                 "  ".into(),
@@ -406,7 +406,7 @@ impl HistoryCell for SessionHeaderHistoryCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         let mut lines = vec![
-            Line::from(format!("ASM (v{})", self.version)),
+            Line::from(format!("SEN (v{})", self.version)),
             Line::from(format!(
                 "model: {}{}",
                 self.model,

@@ -24,7 +24,7 @@ async fn realtime_list_voices_returns_unsupported() -> Result<()> {
         error.error,
         JSONRPCErrorError {
             code: -32601,
-            message: "Realtime conversations are not supported in ASM".to_string(),
+            message: "Realtime conversations are not supported in SEN".to_string(),
             data: None,
         }
     );

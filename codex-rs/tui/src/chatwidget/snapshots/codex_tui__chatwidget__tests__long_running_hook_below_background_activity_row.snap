@@ -10,7 +10,7 @@ expression: "format!(\"80 columns:\\n{}\\n120 columns:\\n{}\", hook_status_frame
 "  └ checking command policy for deployment commands, production credentials, an…"
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  sol56 def·/tmp/project                                                        "
 120 columns:
@@ -21,6 +21,6 @@ expression: "format!(\"80 columns:\\n{}\\n120 columns:\\n{}\", hook_status_frame
 "  └ checking command policy for deployment commands, production credentials, and paths containing 日本語 before continu…" Hidden by multi-width symbols: [(99, " "), (101, " "), (103, " ")]
 "                                                                                                                        "
 "                                                                                                                   Main "
-"› Ask ASM to do anything                                                                                                "
+"› Ask SEN to do anything                                                                                                "
 "                                                                                                                        "
 "  sol56 def·/tmp/project                                                                                                "

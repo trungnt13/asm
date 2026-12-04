@@ -797,7 +797,7 @@ impl Session {
                     .is_some_and(|network| network.enabled())
                 && policy.network_rules().is_empty()
                 && permits_all_commands,
-            "Antigravity cannot enforce configured ASM tool or shell environment policy"
+            "Antigravity cannot enforce configured SEN tool or shell environment policy"
         );
         let cwd = environment.selection.cwd.to_abs_path()?;
         let resolved = AbsolutePathBuf::try_from(tokio::fs::canonicalize(cwd.as_path()).await?)?;
@@ -1253,7 +1253,7 @@ impl Session {
                     .auto_review_required_for_model(&model)
             {
                 return Err(CodexErr::InvalidRequest(
-                    "Native runtimes cannot perform required Guardian review; use an ASM-managed model"
+                    "Native runtimes cannot perform required Guardian review; use a SEN-managed model"
                         .to_string(),
                 ));
             }

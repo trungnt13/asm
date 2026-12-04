@@ -27,6 +27,8 @@ def write_release(
     wrong_version=False,
     invalid_digest=False,
     include_voice=False,
+    archive_prefix="sen",
+    repo="sen",
 ):
     source = root / f"source-{version}"
     if source.exists():
@@ -82,19 +84,19 @@ def write_release(
             )
         )
     (source / "codex-package.json").write_text(json.dumps(package_metadata))
-    asset = f"asm-package-{TARGET}.tar.gz"
+    asset = f"{archive_prefix}-package-{TARGET}.tar.gz"
     archive = root / f"{version}-{asset}"
     with tarfile.open(archive, "w:gz") as tar:
         for path in sorted(source.rglob("*")):
             tar.add(path, arcname=str(path.relative_to(source)), recursive=False)
     payload_digests = {
-        f"{stem}-{TARGET}.tar.gz": "1" * 64
-        for stem in (
-            "asm",
-            "asm-app-server",
-            "asm-app-server-package",
-            "asm-code-mode-host",
-            "asm-exec-server",
+        f"{archive_prefix}{suffix}-{TARGET}.tar.gz": "1" * 64
+        for suffix in (
+            "",
+            "-app-server",
+            "-app-server-package",
+            "-code-mode-host",
+            "-exec-server",
         )
     }
     payload_digests[asset] = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -123,7 +125,15 @@ def write_release(
     metadata = root / f"{version}-metadata.json"
     for asset_info in assets:
         asset_info["state"] = "uploaded"
-    metadata.write_text(json.dumps({"tag_name": f"v{version}", "assets": assets}))
+    metadata.write_text(
+        json.dumps(
+            {
+                "tag_name": f"v{version}",
+                "url": f"https://api.github.com/repos/trungnt13/{repo}/releases/123",
+                "assets": assets,
+            }
+        )
+    )
     return archive, manifest, metadata
 
 
@@ -140,9 +150,9 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$TEST_REQUEST_LOG"
 case "$url" in
-  https://api.github.com/repos/trungnt13/asm/releases/*) source="$TEST_METADATA" ;;
-  https://github.com/trungnt13/asm/releases/download/*/SHA256SUMS-x86_64-unknown-linux-musl) source="$TEST_MANIFEST" ;;
-  https://github.com/trungnt13/asm/releases/download/*/asm-package-x86_64-unknown-linux-musl.tar.gz) source="$TEST_ARCHIVE" ;;
+  https://api.github.com/repositories/1311776648/releases/*) source="$TEST_METADATA" ;;
+  "$TEST_RELEASE_BASE/SHA256SUMS-x86_64-unknown-linux-musl") source="$TEST_MANIFEST" ;;
+  "$TEST_RELEASE_BASE/$TEST_ARCHIVE_NAME") source="$TEST_ARCHIVE" ;;
   *) exit 99 ;;
 esac
 [ -n "$source" ] || exit 22
@@ -156,6 +166,11 @@ if [ -n "$output" ]; then cp "$source" "$output"; else cat "$source"; fi
     request_log = root / "requests.log"
     request_log.unlink(missing_ok=True)
     archive, manifest, metadata = files
+    release_metadata = json.loads(metadata.read_text())
+    tag = release_metadata["tag_name"]
+    repository = (
+        release_metadata["url"].split("/repos/", 1)[1].split("/releases/", 1)[0]
+    )
     home = root / "home"
     home.mkdir(exist_ok=True)
     env = dict(
@@ -167,6 +182,8 @@ if [ -n "$output" ]; then cp "$source" "$output"; else cat "$source"; fi
         CODEX_RELEASE=release,
         CODEX_INSTALL_DAEMON_ONLY="0",
         TEST_REQUEST_LOG=str(request_log),
+        TEST_RELEASE_BASE=f"https://github.com/{repository}/releases/download/{tag}",
+        TEST_ARCHIVE_NAME=archive.name.removeprefix(f"{tag.removeprefix('v')}-"),
         TEST_ARCHIVE=str(archive),
         TEST_MANIFEST=str(manifest),
         TEST_METADATA=str(metadata),
@@ -180,9 +197,11 @@ if [ -n "$output" ]; then cp "$source" "$output"; else cat "$source"; fi
 
 class InstallShTest(unittest.TestCase):
     def test_latest_installs_pair_and_reinstall_reuses_it(self):
-        with tempfile.TemporaryDirectory(prefix="asm ' $value `value` ! ") as directory:
+        with tempfile.TemporaryDirectory(prefix="sen ' $value `value` ! ") as directory:
             root = Path(directory)
-            files = write_release(root, VERSION, include_voice=True)
+            files = write_release(
+                root, VERSION, include_voice=True, archive_prefix="asm", repo="sen"
+            )
             marker = root / "codex-home/packages/standalone/auto-update-version"
             marker.parent.mkdir(parents=True)
             marker.write_text("upstream-release")
@@ -223,7 +242,9 @@ class InstallShTest(unittest.TestCase):
     def test_bad_checksum_and_missing_helper_keep_current_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            first, _ = run_installer(root, VERSION, write_release(root, VERSION))
+            first, _ = run_installer(
+                root, VERSION, write_release(root, VERSION, repo="asm")
+            )
             self.assertEqual(first.returncode, 0, first.stderr)
             current = root / "codex-home/packages/asm-standalone/current"
             selected = current.resolve()
@@ -231,7 +252,7 @@ class InstallShTest(unittest.TestCase):
                 ({"bad_checksum": True}, "metadata and SHA256SUMS disagree"),
                 ({"invalid_digest": True}, "Could not find SHA-256 digest"),
                 ({"missing_helper": True}, "must contain a complete canonical package"),
-                ({"wrong_version": True}, "Invalid ASM package metadata"),
+                ({"wrong_version": True}, "Invalid SEN package metadata"),
             ):
                 with self.subTest(options=options):
                     files = write_release(root, NEXT_VERSION, **options)
@@ -244,7 +265,17 @@ class InstallShTest(unittest.TestCase):
                             (root / "install-bin" / name).resolve(),
                             selected / "bin" / name,
                         )
-                    self.assertTrue(all("trungnt13/asm" in url for url in requests))
+                    self.assertTrue(
+                        all(
+                            url.startswith(
+                                (
+                                    "https://api.github.com/repositories/1311776648/releases/",
+                                    "https://github.com/trungnt13/sen/releases/download/",
+                                )
+                            )
+                            for url in requests
+                        )
+                    )
 
 
 if __name__ == "__main__":

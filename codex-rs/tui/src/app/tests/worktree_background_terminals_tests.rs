@@ -31,7 +31,7 @@ fn old_local_daemon_worktree_error_suggests_update() -> Result<()> {
     let cell = crate::history_cell::new_error_event(message.to_string());
     insta::assert_snapshot!(
         lines_to_single_string(&cell.display_lines(/*width*/ 120)),
-        @"■ The local ASM service cannot check background terminals. Update ASM with your package installer, then restart it."
+        @"■ The local SEN service cannot check background terminals. Update SEN with your package installer, then restart it."
     );
     assert_eq!(
         managed_worktree_creation::background_terminals_blocker(
@@ -81,7 +81,7 @@ fn old_local_daemon_worktree_error_suggests_update() -> Result<()> {
     let cell = crate::history_cell::new_error_event(message.to_string());
     insta::assert_snapshot!(
         lines_to_single_string(&cell.display_lines(/*width*/ 120)),
-        @"■ The local ASM service cannot check background terminals. Update ASM with your package installer, then restart it."
+        @"■ The local SEN service cannot check background terminals. Update SEN with your package installer, then restart it."
     );
     Ok(())
 }

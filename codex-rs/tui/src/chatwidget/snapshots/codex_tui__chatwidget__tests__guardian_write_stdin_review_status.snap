@@ -6,6 +6,6 @@ expression: "normalize_snapshot_paths(render_bottom_popup(&chat, 80))"
   └ send input to terminal 42: "confirm\n"
 
                                                                            Main
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   sol56 def·/tmp/project

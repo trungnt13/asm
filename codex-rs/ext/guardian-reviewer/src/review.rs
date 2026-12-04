@@ -91,7 +91,7 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
             Some(if self.cancellation.is_cancelled() {
                 ReviewDecision::Abort
             } else {
-                ReviewDecision::denied("Guardian review is not supported in ASM")
+                ReviewDecision::denied("Guardian review is not supported in SEN")
             })
         })
     }

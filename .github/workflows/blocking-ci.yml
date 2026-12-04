@@ -87,7 +87,7 @@ jobs:
         uses: ./.github/actions/setup-rusty-v8
         with:
           target: ${{ matrix.target }}
-          repository: trungnt13/asm
+          repository: "1311776648"
       - name: Run Clippy
         env:
           TARGET: ${{ matrix.target }}

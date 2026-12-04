@@ -240,7 +240,7 @@ async fn run_turn_start(
                     "Claude authentication failed. Send `claude login` in this chat to sign in to your Claude subscription; the failed message will not be replayed."
                 }
                 Some(NativeRuntime::CursorAgent) => {
-                    "Cursor SDK authentication failed. Set a valid CURSOR_API_KEY in the ASM backend environment and start a new chat; the failed message will not be replayed."
+                    "Cursor SDK authentication failed. Set a valid CURSOR_API_KEY in the SEN backend environment and start a new chat; the failed message will not be replayed."
                 }
                 Some(NativeRuntime::Agy) | None => "Native authentication failed; the failed message will not be replayed.",
             };
@@ -478,7 +478,7 @@ async fn run_conversation(
                 .write(true)
                 .open(directory.join(format!("{}.lock", session.thread_id())))?;
             lock.try_lock()
-                .context("native session is already owned by another ASM process")?;
+                .context("native session is already owned by another SEN process")?;
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
             let (mut checkpoint, session_start, linkage) = match (
@@ -638,12 +638,12 @@ async fn run_conversation(
             }
             let message = match native_runtime {
                 NativeRuntime::ClaudeCode => {
-                    "Claude Code supplies inference and conversation state. ASM owns tools, instructions, skills, sandbox and approvals."
+                    "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals."
                 }
                 NativeRuntime::CursorAgent => {
-                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the ASM backend environment. ASM owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable."
+                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable."
                 }
-                NativeRuntime::Agy => "Antigravity’s ASM tool hook is best-effort, not a sandbox.",
+                NativeRuntime::Agy => "Antigravity’s SEN tool hook is best-effort, not a sandbox.",
             };
             session
                 .send_event(
@@ -724,7 +724,7 @@ async fn run_conversation(
                 .send_event(
                     turn,
                     EventMsg::Warning(WarningEvent {
-                        message: "Encrypted ASM input was ignored; the user prompt is preserved."
+                        message: "Encrypted SEN input was ignored; the user prompt is preserved."
                             .to_owned(),
                     }),
                 )

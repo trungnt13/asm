@@ -398,7 +398,7 @@ impl AccountRequestProcessor {
             LoginAccountParams::AmazonBedrock { .. }
             | LoginAccountParams::AmazonBedrockAccessKeys { .. } => {
                 return Err(invalid_request(
-                    "Amazon Bedrock login is not supported in ASM.",
+                    "Amazon Bedrock login is not supported in SEN.",
                 ));
             }
         }

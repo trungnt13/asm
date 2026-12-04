@@ -56,7 +56,7 @@ pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
             "updates.status",
             "updates",
             CheckStatus::Ok,
-            "built-in updates are disabled in ASM",
+            "built-in updates are disabled in SEN",
         )
         .detail(codex_install_context::EXTERNAL_UPDATE_MESSAGE);
     }

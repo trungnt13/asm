@@ -71,7 +71,7 @@ impl NativeLogin {
         };
         if text.is_some_and(|text| text.eq_ignore_ascii_case("cursor login")) {
             return Err(invalid_request(
-                "Cursor uses `CURSOR_API_KEY` from the ASM backend environment. Set it there and restart the backend. Do not paste the key into chat.",
+                "Cursor uses `CURSOR_API_KEY` from the SEN backend environment. Set it there and restart the backend. Do not paste the key into chat.",
             ));
         }
         let start = text.is_some_and(|text| text.eq_ignore_ascii_case("claude login"));

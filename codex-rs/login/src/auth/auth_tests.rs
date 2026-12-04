@@ -2413,7 +2413,7 @@ async fn shared_from_config_rejects_workload_identity_without_using_explicit_acc
 
     assert_eq!(
         error.to_string(),
-        "Workload identity authentication is unsupported in ASM",
+        "Workload identity authentication is unsupported in SEN",
     );
 }
 

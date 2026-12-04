@@ -15,7 +15,7 @@ impl ChatWidget {
                 "Scrollback",
                 "Native terminal copy, paste and scrollback",
             ),
-            (true, "Fullscreen", "Scroll within ASM's fullscreen view"),
+            (true, "Fullscreen", "Scroll within SEN's fullscreen view"),
         ]
         .into_iter()
         .map(|(enabled, name, description)| SelectionItem {

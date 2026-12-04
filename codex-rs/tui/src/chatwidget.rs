@@ -2129,7 +2129,7 @@ fn has_websocket_timing_metrics(summary: RuntimeMetricsSummary) -> bool {
         || summary.responses_api_engine_service_tbt_ms > 0.0
 }
 
-pub(crate) const PLACEHOLDER: &str = "Ask ASM to do anything";
+pub(crate) const PLACEHOLDER: &str = "Ask SEN to do anything";
 const SIDE_PLACEHOLDER: &str = "Ask a follow-up question";
 
 // Extract the first bold (Markdown) element in the form **...** from `s`.

@@ -361,7 +361,7 @@ fn cloud_launch_reports_unsupported_with_or_without_a_prompt() -> Result<()> {
             .assert()
             .failure()
             .stdout("")
-            .stderr(contains("Cloud conversations are unsupported in ASM"));
+            .stderr(contains("Cloud conversations are unsupported in SEN"));
     }
     Ok(())
 }
@@ -437,7 +437,7 @@ fn no_daemon_rejects_queue_and_explicit_remote_targets() -> Result<()> {
         let args = args.split_whitespace().collect::<Vec<_>>();
         let home = TempDir::new()?;
         let expected = if args.contains(&"agents") {
-            "--no-daemon cannot be used with asm agents."
+            "--no-daemon cannot be used with sen agents."
         } else if args.contains(&"queue") && !args.contains(&"--remote") {
             "--no-daemon cannot be used with codex queue."
         } else {

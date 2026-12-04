@@ -47,7 +47,7 @@ impl Checkpoint {
         self.validate_version()?;
         anyhow::ensure!(
             !self.in_flight,
-            "ASM could not confirm that the native runtime finished the previous turn. This chat is blocked to prevent duplicate execution; start a new chat."
+            "SEN could not confirm that the native runtime finished the previous turn. This chat is blocked to prevent duplicate execution; start a new chat."
         );
         Ok(())
     }

@@ -263,7 +263,7 @@ fn parse_layer_toml(
         if value.get(key).is_some() {
             return Err(RequirementsCompositionError::Parse {
                 layer_source: source.clone(),
-                message: format!("[{key}] enrollment is not supported by ASM"),
+                message: format!("[{key}] enrollment is not supported by SEN"),
             });
         }
     }

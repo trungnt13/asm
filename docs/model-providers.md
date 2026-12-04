@@ -1,8 +1,8 @@
-# Model Providers and Model Resolution in ASM
+# Model Providers and Model Resolution in SEN
 
-ASM is designed so you can run extra model providers and native runtimes alongside the core OpenAI provider without duplicating endpoint configuration, model metadata, or picker definitions.
+SEN is designed so you can run extra model providers and native runtimes alongside the core OpenAI provider without duplicating endpoint configuration, model metadata, or picker definitions.
 
-To keep those concerns decoupled, ASM separates model setup into **three configuration concerns** and **one derived view**:
+To keep those concerns decoupled, SEN separates model setup into **three configuration concerns** and **one derived view**:
 
 | User question | Ownership |
 | :--- | :--- |
@@ -168,7 +168,7 @@ Catalog selection in [provider.rs](../codex-rs/model-provider/src/provider.rs) f
 3. **`wire_api = "gemini_interactions"`:** `StaticModelsManager::for_bundled_provider("gemini")` (bundled Gemini entries).
 4. **Remote-capable manager (`OpenAiModelsManager`):** uses `model_catalog_url` (`with_provider_catalog()`) when configured, or OpenAI `/models` discovery/cache with bundled `models.json` (plus `external_models.json` when `load_external_models_json = true`) as fallback.
 
-If a selected model is missing from the chosen catalog, ASM synthesizes fallback metadata; fallback metadata only supplies default capabilities and is not evidence that the provider serves that model.
+If a selected model is missing from the chosen catalog, SEN synthesizes fallback metadata; fallback metadata only supplies default capabilities and is not evidence that the provider serves that model.
 
 ### 3. Route (`[external_models."<canonical-slug>"]`, user layers only)
 

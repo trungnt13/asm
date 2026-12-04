@@ -882,7 +882,7 @@ impl ClaudeDriver {
                     && tools.iter().all(|tool| tool
                         .as_str()
                         .is_some_and(|name| name.starts_with("mcp__asm__"))),
-                "Claude exposed tools outside the ASM bridge or failed to register the bridge"
+                "Claude exposed tools outside the SEN bridge or failed to register the bridge"
             );
             for name in ["skills", "slash_commands"] {
                 anyhow::ensure!(
@@ -895,14 +895,14 @@ impl ClaudeDriver {
                     frame[name]
                         .as_array()
                         .is_some_and(|items| items.len() == 1 && items[0]["name"] == "asm"),
-                    "Claude exposed non-ASM {name} or failed to register the bridge"
+                    "Claude exposed non-SEN {name} or failed to register the bridge"
                 );
             }
             anyhow::ensure!(
                 frame["mcp_servers"][0]["source"] == "plugin"
                     && frame["mcp_servers"][0]["status"] == "connected"
                     && frame["plugins"][0]["source"] == "asm@inline",
-                "Claude did not load the explicit ASM bridge plugin"
+                "Claude did not load the explicit SEN bridge plugin"
             );
             self.initialized = true;
             self.process

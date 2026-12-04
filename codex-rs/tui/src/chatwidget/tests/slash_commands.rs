@@ -3121,7 +3121,7 @@ async fn slash_pets_reports_unsupported_feature_without_changing_draft() {
         panic!("expected InsertHistoryCell error, got {event:?}");
     };
     let rendered = lines_to_single_string(&cell.display_lines(/*width*/ 80));
-    insta::assert_snapshot!(rendered.trim_end(), @"■ Work Pets are not supported in ASM.");
+    insta::assert_snapshot!(rendered.trim_end(), @"■ Work Pets are not supported in SEN.");
     assert!(!chat.bottom_pane.has_active_view());
     assert_eq!(chat.bottom_pane.composer_text(), "Keep this draft");
     assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));

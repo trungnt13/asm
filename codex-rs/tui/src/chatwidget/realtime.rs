@@ -236,7 +236,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn show_voice_unavailable(&mut self) {
-        self.add_realtime_error("Voice conversations are not supported in ASM.".into());
+        self.add_realtime_error("Voice conversations are not supported in SEN.".into());
     }
 
     pub(crate) fn stop_realtime_conversation(&mut self) {

@@ -29,9 +29,9 @@ pub(super) fn background_terminals_blocker(
                 if codex_install_context::BUILT_IN_UPDATES_ENABLED
                     && features.enabled(Feature::DaemonUpdates)
                 {
-                    "The local ASM service cannot check background terminals. Run `asm app-server daemon update`, then restart ASM."
+                    "The local SEN service cannot check background terminals. Run `sen app-server daemon update`, then restart SEN."
                 } else {
-                    "The local ASM service cannot check background terminals. Update ASM with your package installer, then restart it."
+                    "The local SEN service cannot check background terminals. Update SEN with your package installer, then restart it."
                 },
             )
         }
@@ -279,7 +279,7 @@ impl App {
             Ok(_) => {
                 return self.retained_worktree_error(
                     &checkout,
-                    "The new worktree is not trusted; run ASM there.",
+                    "The new worktree is not trusted; run SEN there.",
                 );
             }
             Err(error) => {

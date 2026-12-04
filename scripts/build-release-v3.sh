@@ -34,7 +34,7 @@ output=$(cd -- "$output" && pwd -P)
 exec 9>"$output/build.lock"
 flock -n 9
 release_target="$target-v3"
-for path in "$output"/asm*"-$release_target.tar.gz"{,.provenance}; do
+for path in "$output"/sen*"-$release_target.tar.gz"{,.provenance}; do
   if [[ -e "$path" || -L "$path" ]]; then
     echo "Preserving existing release output: $path" >&2
     exit 1
@@ -130,7 +130,7 @@ done
 mkdir -p "$output/staging"
 attempt=$(mktemp -d "$output/staging/attempt.XXXXXX")
 cd "$root"
-TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/package-asm-release.py "$release_target" "$release_dir" "$attempt"
+TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/package-sen-release.py "$release_target" "$release_dir" "$attempt"
 TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/smoke-codex-archive.py "$attempt" "$release_target" | tee "$attempt/smoke.log"
 printf 'Source: %s (%s)\n' "$tag" "$sha"
 for archive in "$attempt"/*.tar.gz; do
