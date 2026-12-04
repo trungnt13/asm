@@ -321,33 +321,27 @@ def publish_draft(repository, tag, sha, release_id):
                 )
             time.sleep(2)
             continue
-        clear_claim = True
         try:
             release = api(repository, endpoint)
-            if release.get("draft"):
-                clear_claim = False
-                try:
-                    release = api(
-                        repository,
-                        endpoint,
-                        payload={
-                            "tag_name": tag,
-                            "draft": False,
-                            "prerelease": False,
-                            "make_latest": "false",
-                        },
-                    )
-                    if release.get("draft") is not False:
-                        raise ValueError("the response did not confirm publication")
-                except ValueError as error:
-                    raise ValueError(
-                        f"Draft publication was not confirmed; kept refs/{name}: {error}"
-                    ) from error
-                clear_claim = True
-            return release
-        finally:
-            if clear_claim:
-                api(repository, f"git/refs/{name}", delete=True)
+            if release["draft"]:
+                release = api(
+                    repository,
+                    endpoint,
+                    payload={
+                        "tag_name": tag,
+                        "draft": False,
+                        "prerelease": False,
+                        "make_latest": "false",
+                    },
+                )
+            if release["draft"] is not False:
+                raise ValueError("the response did not confirm publication")
+        except (KeyError, ValueError) as error:
+            raise ValueError(
+                f"Draft publication was not confirmed; kept refs/{name}: {error}"
+            ) from error
+        api(repository, f"git/refs/{name}", delete=True)
+        return release
     raise ValueError(f"timed out waiting for draft publication claim: refs/{name}")
 
 
