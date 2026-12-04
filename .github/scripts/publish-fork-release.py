@@ -12,6 +12,7 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 from asm_release_archives import LINUX_MUSL, LINUX_MUSL_V3, MACOS_ARM64, archive_names
 
@@ -238,23 +239,50 @@ def download_verified_assets(repository, assets, directory, names):
         verify_asset(directory / name, asset)
 
 
-def upload_missing(repository, tag, release, directory, names):
+def verify_asset_identities(previous, current, names):
+    for name in names:
+        if any(
+            current.get(name, {}).get(field) != previous[name].get(field)
+            for field in ("id", "name", "size", "digest", "state")
+        ):
+            raise ValueError(f"verified asset {name} changed during publication")
+
+
+def upload_missing(repository, release, directory, names):
     assets = asset_metadata(release, complete=False)
     for name in names:
         if name in assets:
             verify_asset(directory / name, assets[name])
+    endpoint = (
+        f"https://uploads.github.com/repos/{repository}/releases/{release['id']}/assets"
+    )
+    if release.get("upload_url") != endpoint + "{?name,label}":
+        raise ValueError("unexpected GitHub release upload URL")
     for name in names:
         if name not in assets:
+            # Upload by release ID so a concurrent draft transition cannot
+            # invalidate the tag lookup. Read the token from stdin, not argv.
             subprocess.run(
                 [
-                    "gh",
-                    "release",
-                    "upload",
-                    tag,
+                    "curl",
+                    "--disable",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--request",
+                    "POST",
+                    "--header",
+                    "@-",
+                    "--header",
+                    "Content-Type: application/octet-stream",
+                    "--upload-file",
                     str(directory / name),
-                    "-R",
-                    repository,
+                    "--output",
+                    os.devnull,
+                    f"{endpoint}?name={quote(name)}",
                 ],
+                input=f"Authorization: Bearer {os.environ['GH_TOKEN']}\n",
+                text=True,
                 check=True,
             )
     return api(repository, f"releases/{release['id']}")
@@ -292,7 +320,7 @@ def initialize(repository, tag, sha, release, installer):
     with tempfile.TemporaryDirectory(prefix="asm-installer-") as temporary_dir:
         directory = Path(temporary_dir)
         (directory / "install.sh").write_bytes(installer)
-        return upload_missing(repository, tag, release, directory, ("install.sh",))
+        return upload_missing(repository, release, directory, ("install.sh",))
 
 
 def publish_draft(repository, tag, sha, release_id):
@@ -353,35 +381,37 @@ def publish_target(repository, tag, sha, release, installer, target, directory):
         raise ValueError("existing release has incompatible metadata")
     manifest = f"SHA256SUMS-{target}"
     assets = asset_metadata(release, complete=False)
+    names = (*archive_names(target), "install.sh")
     if manifest not in assets:
         manifest = write_target_manifest(directory, target, installer)
-        names = archive_names(target)
         verify_files(directory, installer, target)
         if target == V3_TARGET:
             smoke_archives(directory, target, tag)
-        release = upload_missing(repository, tag, release, directory, names)
+        release = upload_missing(repository, release, directory, archive_names(target))
         # Download and smoke the uploaded bytes before appending the readiness marker.
         with tempfile.TemporaryDirectory(prefix="asm-uploaded-") as temporary_dir:
             downloaded = Path(temporary_dir)
             assets = asset_metadata(release, complete=False)
-            download_verified_assets(
-                repository, assets, downloaded, (*names, "install.sh")
-            )
-            for name in (*names, "install.sh"):
+            download_verified_assets(repository, assets, downloaded, names)
+            for name in names:
                 verify_asset(directory / name, assets[name])
             smoke_archives(downloaded, target, tag)
-        release = upload_missing(repository, tag, release, directory, (manifest,))
-    verify_remote(
-        repository,
-        tag,
-        sha,
-        release,
-        installer,
-        published=None,
-        target=target,
-        require_latest=False,
-    )
-    verified_assets = asset_metadata(release, complete=False)
+        release = upload_missing(repository, release, directory, (manifest,))
+        verified_assets = asset_metadata(release, complete=False)
+        verify_asset_identities(assets, verified_assets, names)
+        verify_asset(directory / manifest, verified_assets[manifest])
+    else:
+        verify_remote(
+            repository,
+            tag,
+            sha,
+            release,
+            installer,
+            published=None,
+            target=target,
+            require_latest=False,
+        )
+        verified_assets = assets
     if release.get("draft"):
         release = publish_draft(repository, tag, sha, release["id"])
     else:
@@ -392,12 +422,7 @@ def publish_target(repository, tag, sha, release, installer, target, directory):
     current_assets = asset_metadata(release, complete=False)
     if release.get("draft") is not False or release.get("prerelease") is not False:
         raise ValueError("platform release was not published as a normal release")
-    for name in (*platform_names(target), "install.sh"):
-        if any(
-            current_assets.get(name, {}).get(field) != verified_assets[name].get(field)
-            for field in ("id", "name", "size", "digest", "state")
-        ):
-            raise ValueError(f"verified asset {name} changed during publication")
+    verify_asset_identities(verified_assets, current_assets, (*names, manifest))
     print(f"Published verified {target} for {tag}; existing assets preserved")
 
 
