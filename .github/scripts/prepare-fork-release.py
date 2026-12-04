@@ -210,9 +210,9 @@ def published_assets_complete(release, *, require_v3=False):
         | target_release_assets(LINUX_MUSL)
     )
     v3 = target_release_assets(LINUX_MUSL_V3)
-    if require_v3 or any(asset["name"] in v3 for asset in release.get("assets", [])):
-        required |= v3
-    return matching_uploaded_assets(release, required)
+    if require_v3:
+        return matching_uploaded_assets(release, required | v3)
+    return matching_uploaded_assets(release, required, optional=v3)
 
 
 def target_release_assets(target):
@@ -227,18 +227,19 @@ def historical_musl_assets_complete(release):
     return matching_uploaded_assets(release, required)
 
 
-def matching_uploaded_assets(release, required):
+def matching_uploaded_assets(release, required, *, optional=frozenset()):
     assets = release.get("assets", [])
     names = {asset["name"] for asset in assets}
     return (
         not release["draft"]
         and len(names) == len(assets)
-        and names == required
+        and required <= names <= required | optional
         and all(
             asset.get("state") == "uploaded"
             and asset.get("size", 0) > 0
             and re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or "")
             for asset in assets
+            if asset["name"] in required
         )
     )
 
