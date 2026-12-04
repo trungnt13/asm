@@ -164,7 +164,7 @@ pub enum AuthCredentialsStoreMode {
     Ephemeral,
 }
 
-/// Determine where Codex should store and read MCP credentials.
+/// Local MCP OAuth credential storage policy.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OAuthCredentialsStoreMode {
@@ -179,6 +179,8 @@ pub enum OAuthCredentialsStoreMode {
     File,
     /// Keyring when available, otherwise fail.
     Keyring,
+    /// Skip local MCP OAuth credential storage and login. Use credentials supplied by the host.
+    Disabled,
 }
 
 /// Determine how auth credentials should use keyring-backed storage.

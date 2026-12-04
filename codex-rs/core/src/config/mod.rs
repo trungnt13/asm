@@ -1044,6 +1044,7 @@ pub struct Config {
     /// file: CODEX_HOME/.credentials.json
     ///       This file will be readable to Codex and other applications running as the same user.
     /// auto (default): keyring if available, otherwise file.
+    /// disabled: Skip local credential reads, writes, deletes, and OAuth login.
     pub mcp_oauth_credentials_store_mode: OAuthCredentialsStoreMode,
 
     /// Optional fixed port to use for the local HTTP callback server used during MCP OAuth login.
@@ -2496,12 +2497,17 @@ pub async fn load_config_toml_with_layer_stack(
     .await
 }
 
-/// Validate user-visible feature settings against managed feature requirements.
+/// Validate explicit feature writes and the normalized features of the complete candidate.
 pub fn validate_feature_requirements_for_config_toml(
     cfg: &ConfigToml,
+    written_settings: &ConfigToml,
     feature_requirements: Option<&Sourced<FeatureRequirementsToml>>,
 ) -> std::io::Result<()> {
-    managed_features::validate_explicit_feature_settings_in_config_toml(cfg, feature_requirements)?;
+    managed_features::resolve_runtime_auth_mode(cfg, feature_requirements)?;
+    managed_features::validate_explicit_feature_settings_in_config_toml(
+        written_settings,
+        feature_requirements,
+    )?;
     managed_features::resolve_managed_features_for_config_toml(cfg, feature_requirements)?;
     Ok(())
 }

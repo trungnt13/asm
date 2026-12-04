@@ -232,7 +232,12 @@ async fn refreshes_immediately_periodically_and_stops_when_dropped() {
     );
     // A picker refresh of the same default catalog is driven by the caller.
     catalog
-        .list_models_from_snapshot(config, models_manager, RefreshStrategy::Online)
+        .list_models_from_snapshot(
+            config,
+            models_manager,
+            RefreshStrategy::Online,
+            /*provider_scope*/ None,
+        )
         .await
         .unwrap();
     assert_eq!(

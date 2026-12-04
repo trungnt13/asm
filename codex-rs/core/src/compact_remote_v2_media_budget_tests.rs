@@ -211,21 +211,35 @@ fn file_audio_cutoff_does_not_backfill_older_uncharged_media() {
         &FileAudioDurations::default(),
     ) - 1;
 
+    let boundary = ResponseItemEnvelope {
+        item: boundary.into(),
+        metadata: Some(CodexHarnessMetadata {
+            file_audio_transcripts: [("file_audio".to_string(), "Uploaded audio".into())].into(),
+            ..Default::default()
+        }),
+    };
     for image_budget in [RetainedImageBudget::Disabled, RetainedImageBudget::Enabled] {
         let actual = truncate_retained_messages(
             &Default::default(),
-            vec![ResponseItemEnvelope::new(boundary.clone())],
+            vec![boundary.clone()],
             max_tokens,
             image_budget,
             &FileAudioDurations::default(),
-        )
-        .into_iter()
-        .map(ResponseItemEnvelope::into_item)
-        .collect::<Vec<_>>();
-        let [ResponseItem::Message { content, .. }] = actual.as_slice() else {
+        );
+        let [
+            ResponseItemEnvelope {
+                item,
+                metadata: Some(metadata),
+            },
+        ] = actual.as_slice()
+        else {
+            panic!("expected one truncated user message");
+        };
+        let ResponseItem::Message { content, .. } = item.as_ref() else {
             panic!("expected one truncated user message");
         };
         assert_eq!(content.as_slice(), std::slice::from_ref(&trailing_text));
+        assert!(metadata.file_audio_transcripts.is_empty());
     }
 }
 

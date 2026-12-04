@@ -1358,6 +1358,8 @@ impl App {
                         "failed to unsubscribe stale startup thread: {err}"
                     );
                 }
+                self.threads.overview.unused_startup_thread =
+                    Some((app_server.backend_id(), thread_id));
                 self.discard_thread_local_state(thread_id).await;
             }
             return Ok(());
@@ -1432,6 +1434,8 @@ impl App {
                                     | ServerNotification::ThreadDeleted(_)))
                     })
                 {
+                    self.threads.overview.unused_startup_thread =
+                        Some((app_server.backend_id(), thread_id));
                     self.threads
                         .overview
                         .blank_sessions

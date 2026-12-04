@@ -22,6 +22,7 @@ use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::MultiAgentModeState;
 use crate::context::world_state::MultiAgentUsageHintState;
+use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
 use crate::context::world_state::PermissionsState;
 use crate::context::world_state::PersistentModeState;
@@ -232,11 +233,22 @@ impl Session {
             String::new()
         };
         let mut world_state = WorldState::default();
-        let mut sessions =
-            crate::unified_exec::command_sessions_state(&self.services.unified_exec_manager).await;
-        sessions.polling_unavailable = !step_context
-            .tool_router
-            .exposes_tool(&ToolName::plain("write_stdin"));
+        let sessions = if turn_context
+            .config
+            .features
+            .enabled(Feature::CommandSessionsWorldState)
+        {
+            let mut sessions =
+                crate::unified_exec::command_sessions_state(&self.services.unified_exec_manager)
+                    .await;
+            sessions.polling_unavailable = !step_context
+                .tool_router
+                .exposes_tool(&ToolName::plain("write_stdin"));
+            sessions
+        } else {
+            // Clear any handles already shown before the feature was disabled.
+            Default::default()
+        };
         world_state.add_section(sessions);
         let extension_metrics = super::extension_metrics::from_session_telemetry(
             step_context.session_telemetry.clone(),
@@ -493,8 +505,18 @@ impl Session {
             .enabled(Feature::DeferredToolWorldState)
             && !preserve_parent_tool_declarations
         {
+            let format = if turn_context
+                .config
+                .features
+                .enabled(Feature::OmitToolNamespaceDescriptions)
+            {
+                NamespaceFormat::NamesOnly
+            } else {
+                NamespaceFormat::WithDescriptions
+            };
             world_state.add_section(ToolsState::new(
                 step_context.tool_router.deferred_tool_namespaces(),
+                format,
                 Arc::clone(&extension_metrics),
             ));
         }

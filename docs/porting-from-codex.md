@@ -227,9 +227,9 @@ Keep upstream `per_environment_context` disabled by default. When enabled, it gr
 
 For every upstream rebase or sync, fetch the live authenticated backend catalog. Source, cached, and bundled catalogs do not prove current availability. Backend models can change without source changes.
 
-Fork (`origin`): [`trungnt13/asm`](https://github.com/trungnt13/asm) until the GitHub rename to `trungnt13/sen`. Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
+Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `592e0c28f25ad311d957f64cfcbec4a6ee73d44f`, 2026-12-04. Subject: Keep live replies streaming when switching threads in the TUI (#65646).
+Last incorporated commit: `12cd0d87566d4218bd7d6d6d77c7e900ef35af12`, 2026-12-04. Subject: Skip thread store reads for loaded ephemeral threads (#65767).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
