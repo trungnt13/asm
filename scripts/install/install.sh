@@ -356,21 +356,19 @@ select_release_assets() {
     echo "GitHub release $resolved_version mixes ASM and SEN archives." >&2
     return 1
   fi
-  if [ "$os" = linux ]; then
-    if ! release_asset_exists "$archive_prefix-package-$vendor_target.tar.gz" uploaded ||
-      ! release_asset_exists "SHA256SUMS-$vendor_target" uploaded; then
-      echo "SEN release $resolved_version does not provide a ready Linux x86_64 musl package (archive and target checksum manifest required). This installer only supports musl on Linux." >&2
-      return 1
-    fi
-    if release_asset_exists "SHA256SUMS-$vendor_target-v3" uploaded && linux_x86_64_v3_supported; then
-      asset_target="$vendor_target-v3"
-    fi
+  if [ "$os" = linux ] && release_asset_exists "SHA256SUMS-$vendor_target-v3" uploaded &&
+    linux_x86_64_v3_supported; then
+    asset_target="$vendor_target-v3"
   fi
 
   package_asset="$archive_prefix-package-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
-    echo "Missing SEN release archive ($package_asset) or $checksum_asset for $resolved_version." >&2
+    if [ "$os" = linux ] && [ "$asset_target" = "$vendor_target" ]; then
+      echo "SEN release $resolved_version does not provide a ready Linux x86_64 musl package (archive and target checksum manifest required). This installer only supports musl on Linux." >&2
+    else
+      echo "Missing SEN release archive ($package_asset) or $checksum_asset for $resolved_version." >&2
+    fi
     return 1
   fi
   download_url="$(release_url_for_asset "$package_asset" "$resolved_version")"

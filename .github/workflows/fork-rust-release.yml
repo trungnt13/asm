@@ -391,6 +391,12 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Save dispatch-pinned candidate verification
+        run: cp .github/scripts/{prepare-fork-release.py,sen_release_archives.py} "$RUNNER_TEMP/"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.sha }}
       - name: Preserve concurrent main changes and merge the released candidate
@@ -399,4 +405,4 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
           CANDIDATE_REF: ${{ needs.prepare.outputs.candidate_ref }}
-        run: python3 .github/scripts/prepare-fork-release.py sync-main
+        run: python3 "$RUNNER_TEMP/prepare-fork-release.py" sync-main

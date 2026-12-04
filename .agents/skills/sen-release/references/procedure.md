@@ -19,9 +19,16 @@ Only with explicit approval, supersede a source-defective failed unpublished can
 
 The owner separately approved superseding cancelled run `42465703649` on 2026-11-09 to release current main. Preserve draft `v0.169.1-alpha.3.1`, its tag, candidate and installer unchanged; verify its recorded cancelled state before creating the new candidate.
 
+If draft publication times out on `refs/heads/agent/publish-release-<release-id>`,
+leave the ref in place while any publisher could still use it or the outcome
+of a draft update is unknown. If the holder is stopped and the release is
+already public or the update is confirmed not to have run, verify the ref
+matches the pinned commit. Remove only that ref with an explicit lease and
+resume the same candidate.
+
 ## Completion
 
-A target is ready after all six checked archives and the pinned installer are published and `SHA256SUMS-<target>` has been uploaded last. The base workflow requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks and current asset metadata. Do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
+A target is ready after all six checked archives and the pinned installer are published and `SHA256SUMS-<target>` has been uploaded last. Publish each target as soon as its own checks pass. The first ready target makes the release public by tag, not Latest. Latest requires both standard targets. The base workflow requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks and current asset metadata. Do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
 
 A release request includes the full Linux v3 target set. Follow the [v3 upload steps](linux.md#linux-v3-package). Report the release complete only after v3 passes or the owner approves a skip. An approved skip must be recorded for the exact tag and commit before selecting another version. Report the skip explicitly.
 
