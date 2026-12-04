@@ -11,6 +11,7 @@ use codex_config::ConfigLayerStack;
 use codex_config::RequirementSource;
 use codex_config::Sourced;
 use codex_config::config_toml::ConfigToml;
+use codex_config::startup::resolve_cli_auth_credentials_store_mode;
 use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_login::CodexAuth;
