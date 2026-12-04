@@ -433,8 +433,6 @@ pub(crate) fn list_available_themes(codex_home: Option<&Path>) -> Vec<ThemeEntry
     entries
 }
 
-/// All 32 bundled theme names in kebab-case, ordered alphabetically.
-
 // -- Style conversion (syntect -> ratatui) ------------------------------------
 
 /// Map a low ANSI palette index (0–7) to ratatui's named color variants,

@@ -305,11 +305,10 @@ pub(super) async fn load_exec_server_config(
             .as_ref()
             .and_then(|providers| providers.value.get(id))
             .or_else(|| loaded.config_toml.model_providers.get(id))
-    }) && provider
-        .gateway_oauth
-        .as_ref()
-        .is_some_and(|gateway| gateway.uses_credential_export())
-    {
+    }) && matches!(
+        provider.gateway_oauth.as_ref(),
+        Some(gateway) if gateway.uses_credential_export()
+    ) {
         factory = factory.with_sensitive_header_protection();
     }
     if features.enabled(Feature::Psp) {

@@ -68,9 +68,10 @@ On the Ubuntu build host, check full v3 support with the glibc loader. Do not in
 from AVX2 alone. Build in a clean checkout of the pinned candidate. Use a
 matching local tag. Do not push a tag to start the v3 build. Use Ubuntu 22.04,
 natively or in a local container. Install the candidate toolchain with the
-`x86_64-unknown-linux-musl` target and `llvm-tools-preview`, Zig 0.14.0, Bazel
-for the GNU voice runtime, and Python 3.11+ (set `PYTHON` if needed). Use
-absolute paths. For `v8_dir`, supply the archive, bindings, checksum file, and
+`x86_64-unknown-linux-musl` target and `llvm-tools-preview`, Zig 0.14.0, and
+Python 3.11+ (set `PYTHON` if needed). Only pinned legacy voice candidates
+need Bazel for the GNU voice runtime. Use absolute paths. For `v8_dir`,
+supply the archive, bindings, checksum file, and
 `release.json` from the release used by
 [`setup-rusty-v8`](../../../../.github/actions/setup-rusty-v8/action.yml). The build uses
 only tracked Cargo configuration and a private Cargo cache in `output`.

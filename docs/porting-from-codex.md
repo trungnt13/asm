@@ -235,7 +235,7 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 ## Platforms and CI
 
-- Support Apple Silicon macOS (`aarch64-apple-darwin`) and Linux x86-64 (static musl; verify on Ubuntu 22.04 and Alpine). Keep the separate Linux voice helper on glibc 2.35+. Exclude Intel macOS (`x86_64-apple-darwin`) from support, validation, and releases. Do not add or require its CI jobs or release artifacts. Preserve inherited Intel-compatible source without promising support.
+- Support Apple Silicon macOS (`aarch64-apple-darwin`) and Linux x86-64 (static musl; verify on Ubuntu 22.04 and Alpine). Default Linux releases omit the GNU voice sidecar. The installer still accepts older packages that include it. Exclude Intel macOS (`x86_64-apple-darwin`) from support, validation, and releases. Do not add or require its CI jobs or release artifacts. Preserve inherited Intel-compatible source without promising support.
 - Use `panic = "abort"` in the release profile on both release targets. Accept process exit instead of recovering from a Rust panic to reduce binary size.
 - Do not add other platforms to fork CI or releases. Preserve other inherited code and workflows unless removal is requested. Get approval for other inherited workflow changes.
 - Inspect triggers: [V8 canary](../.github/workflows/v8-canary.yml) runs on PRs; expensive builds depend on relevant changes. [CLA](../.github/workflows/cla.yml) restricts its job to `openai`.
@@ -272,7 +272,16 @@ ASM does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud V
 
 ### Retired direct executor transport
 
-ASM does not support AWS signing for exec-server or the Direct remote transport that required it. Preserve local execution, remote Noise transport, and the Desktop SSH proxy. Keep the managed network proxy's independent signing support.
+ASM does not support AWS signing for exec-server or the Direct remote transport that required it. Preserve local execution, remote Noise transport, and the Desktop SSH proxy. The separate managed network proxy is also disabled; see below.
+
+### Slim local runtime
+
+- Keep Desktop RPC and config shapes, cloud-config startup policy, canonical rollouts, and ASM's separate SQLite caches. Build the same four executables. The standalone exec-server no longer links app-server or Core.
+- Managed network proxy startup returns unsupported; its policy still round-trips through config. This does not disable sandboxing or authorize network access. Remove Guardian v2/v3 review runtime (including shadow review), not Guardian config, protocol, or context decoding. Keep Desktop user verification, the live legacy notify and cleanup hooks, and configured hook enforcement. Drop the unused hook-schema loader.
+- Execpolicy accepts declarative `prefix_rule(...)`, `network_rule(...)`, and `host_executable(...)` entries, not arbitrary Starlark programs. Keep PowerShell rule extraction on every platform for cross-platform approvals. Local OSS selection (`--oss`), workload identity, and the standalone TCP tunnel are unsupported.
+- TUI voice, Work Pets, and inline Mermaid rendering are removed; Mermaid remains readable as source. Realtime RPC requests still decode and return an unsupported error. Audio inputs that remain supported use estimated durations. Theme switching retains the existing themes; syntax highlighting uses a smaller grammar set, with plain text for unsupported languages. Keep workspace delegation, `codex exec`, and `codex review`.
+- On Linux, TUI text copy uses OSC 52 with terminal clipboard support and available `wl-copy`, `xclip`, or `xsel` helpers. macOS retains native clipboard access. Linux uses file-backed login (`auth.json`), not the OS keyring. For privileged grants, select explicit file storage rather than relying on automatic fallback from a previous keyring identity.
+- Use rustls with AWS-LC and native trust roots, and omit the native-TLS fallback. Bound ordinary SQLite pools to two connections and their page caches to 2,000 KiB per connection, retaining the tighter 512 KiB cache for goals and queues. Tune musl jemalloc for lower idle retention and omit optional Rust unwind tables from Linux panic-abort release builds.
 
 ### Catalog-bound model providers
 
@@ -421,12 +430,12 @@ When removing a collector, preserve required Codex app config and protocol behav
 
 If app behavior could change, verify the affected flow in the Codex app with the candidate backend. Apply the [shared compatibility gate](#shared-compatibility-gate) where applicable.
 
-- Default `diagnostic_log_capture = false`. This startup policy controls Rust stderr/file logs, persistent diagnostics, feedback ring/continuous tags, optional TUI replay, and rollout-trace recorders. `RUST_LOG`, `log_dir`, and recorder environment variables cannot override it.
+- Default `diagnostic_log_capture = false`. This startup policy controls Rust stderr/file logs, persistent diagnostics, feedback ring/continuous tags, optional TUI replay, and other opt-in local capture. `RUST_LOG`, `log_dir`, and recorder environment variables cannot override it.
 - To opt in, set `diagnostic_log_capture = true` and restart affected processes. Keep existing filters. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. Pass the policy to the code-mode helper. Inherited helper settings cannot override it. Standalone helpers without user config require explicit opt-in.
 - With capture off, omit feedback capture and its tracing layers. Do not open or migrate diagnostic databases or run insertion, pruning, or reclamation workers. Leave historical files unchanged at ordinary startup.
 - Explicit history inspection and feedback export can read old logs without capture. Thread deletion removes historical diagnostics through existing-only, on-demand access. Never create missing files. Preserve local feedback ZIPs and consent boundaries. Builds without Sentry upload reject `feedback/upload` before collecting report data. Do not invent evidence.
 - Preserve direct errors/warnings, exit status, protocol events, saved conversation/tool history, subagent relationships, memory, and operational state. Keep detached-daemon startup/fatal stderr and Windows sandbox security-audit logs separate and active. Do not weaken security or change account usage.
-- Disable the built-in Statsig metrics exporter, including in optimized releases and on account reload. Keep its config spelling. Default `otel.metrics_exporter` to `none`. Preserve OTLP config spelling, but error on explicitly selected collectors in builds without OTLP. Without a configured exporter, opt-in `runtime_metrics` uses a manual reader with no timer or network exporter. Keep trace-context propagation. Do not scan session-storage sizes for unsolicited telemetry.
+- Disable rollout-trace recording and replay; `debug trace-reduce` returns unsupported. Disable the built-in Statsig metrics exporter, including in optimized releases and on account reload. Keep its config spelling. Default `otel.metrics_exporter` to `none`. Preserve OTLP config spelling, but error on explicitly selected collectors in builds without OTLP. Without a configured exporter, opt-in `runtime_metrics` uses a manual reader with no timer or network exporter. Keep trace-context propagation. Do not scan session-storage sizes for unsolicited telemetry.
 - Standard releases omit Sentry upload, OTLP, and product analytics delivery and reduction. Debug builds retain opt-in local analytics capture without enabling delivery. Source builds can opt into the leaf Cargo features `codex-feedback/sentry-upload`, `codex-otel/otlp`, and `codex-analytics/analytics-export`; existing runtime permissions and config still apply. Verify disabled paths with focused real-binary scenarios, not broad upstream retesting.
 
 To build the CLI and code-mode helper with all three exporters:
@@ -882,7 +891,7 @@ Reuse one model HTTP transport per session through the route-aware pool. Rebuild
 
 ### Tokio worker cap
 
-On Linux, cap Tokio workers at `min(CPUs, 8)` unless `TOKIO_WORKER_THREADS` is set. Reduce CPU-scaled overhead. Keep macOS and Windows defaults. With the arena cap, mock-model runs saved memory and CPU without losing wall time. Real-session and peak async CPU effects are unmeasured. Remove drift if upstream caps workers.
+On Linux, cap Tokio workers at `min(CPUs, 8)`, or `min(CPUs, 2)` for the x86-64-v3 musl PGO build, unless `TOKIO_WORKER_THREADS` is set. Reduce CPU-scaled overhead. Keep macOS and Windows defaults. With the arena cap, mock-model runs saved memory and CPU without losing wall time. Real-session and peak async CPU effects are unmeasured. Remove drift if upstream caps workers.
 
 ### Desktop agent-created worktrees
 

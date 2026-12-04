@@ -58,7 +58,6 @@ impl App {
                         .start_image_paste(context, fallback, |frames| {
                             tui.clipboard.images.start(frames)
                         });
-                    return;
                 }
                 #[cfg(not(target_os = "linux"))]
                 {

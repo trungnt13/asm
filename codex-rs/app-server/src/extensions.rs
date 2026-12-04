@@ -93,7 +93,7 @@ pub(crate) fn thread_extensions(
             state_db,
             analytics_events_client,
             codex_otel::global(),
-            thread_manager.clone(),
+            thread_manager,
             goal_service,
             |config: &Config| GoalExtensionConfig {
                 enabled: config.features.enabled(codex_features::Feature::Goals),

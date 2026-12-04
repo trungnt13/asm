@@ -584,7 +584,7 @@ impl MessageProcessor {
             Arc::clone(&thread_store),
             Arc::clone(&pending_thread_unloads),
             thread_state_manager.clone(),
-            thread_watch_manager.clone(),
+            thread_watch_manager,
             Arc::clone(&thread_list_state_permit),
             thread_goal_processor.clone(),
             state_db.clone(),

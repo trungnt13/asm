@@ -15,7 +15,6 @@ pub fn auth_keyring_backend_kind(features: &Features) -> AuthKeyringBackendKind 
 }
 
 /// Validates authentication settings before fetching cloud configuration.
-
 pub fn bootstrap_auth_config(
     codex_home: &Path,
     bootstrap_config: &ConfigTomlLoadResult,
