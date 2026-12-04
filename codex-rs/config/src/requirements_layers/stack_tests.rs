@@ -1195,7 +1195,7 @@ client_id = "native-client"
             )]),
             Err(RequirementsCompositionError::Parse {
                 layer_source,
-                message: format!("[{key}] enrollment is not supported by ASM"),
+                message: format!("[{key}] enrollment is not supported by SEN"),
             }),
         );
     }
@@ -1211,7 +1211,7 @@ fn fetched_policy_cannot_enroll_a_gateway() {
     .unwrap_err();
     assert!(
         err.to_string()
-            .contains("[gateway] enrollment is not supported by ASM")
+            .contains("[gateway] enrollment is not supported by SEN")
     );
 }
 
@@ -1225,7 +1225,7 @@ fn fetched_policy_cannot_change_config_server() {
     .unwrap_err();
     assert!(
         err.to_string()
-            .contains("[config_server] enrollment is not supported by ASM")
+            .contains("[config_server] enrollment is not supported by SEN")
     );
 }
 

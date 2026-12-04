@@ -300,7 +300,7 @@ async fn switching_agent_threads_preserves_backend_voice_and_routes_pending_spee
     Box::pin(app.select_agent_thread(&mut tui, &mut app_server, source)).await?;
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
         matches!(event, AppEvent::InsertHistoryCell(cell) if cell.display_lines(/*width*/ 80)
-            .iter().any(|line| line.to_string().contains("Voice conversations are not supported in ASM.")))
+            .iter().any(|line| line.to_string().contains("Voice conversations are not supported in SEN.")))
     }));
     app_server.shutdown().await?;
     proxy.await??;

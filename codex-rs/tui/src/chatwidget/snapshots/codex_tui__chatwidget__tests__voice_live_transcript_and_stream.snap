@@ -12,6 +12,6 @@ expression: normalized_backend_snapshot(terminal.backend())
 "                                                       Main "
 " voice ● listening                  f9 mute     /voice stop "
 "                                                            "
-"› Ask ASM to do anything                                    "
+"› Ask SEN to do anything                                    "
 "                                                            "
 "  sol56 def·/tmp/project                                    "

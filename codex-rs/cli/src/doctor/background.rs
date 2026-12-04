@@ -67,7 +67,7 @@ pub(super) async fn background_server_check(config: &Config) -> DoctorCheck {
     );
     push_configured_updater(&mut details, &state_dir.join(SETTINGS_FILE_NAME));
     if !codex_install_context::BUILT_IN_UPDATES_ENABLED {
-        details.push("automatic updates: disabled in ASM (effective)".to_string());
+        details.push("automatic updates: disabled in SEN (effective)".to_string());
     }
 
     let socket_path = match codex_app_server::app_server_control_socket_path(&config.codex_home) {
@@ -100,7 +100,7 @@ pub(super) async fn background_server_check(config: &Config) -> DoctorCheck {
     )
     .details(details);
     if status.check_status() == CheckStatus::Warning {
-        check = check.remediation("Run asm app-server daemon version for more details.");
+        check = check.remediation("Run sen app-server daemon version for more details.");
     }
     check
 }
@@ -271,7 +271,7 @@ mod tests {
         assert!(
             check
                 .details
-                .contains(&"automatic updates: disabled in ASM (effective)".to_string())
+                .contains(&"automatic updates: disabled in SEN (effective)".to_string())
         );
         assert!(
             !check

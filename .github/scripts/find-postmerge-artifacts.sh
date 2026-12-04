@@ -7,13 +7,17 @@ case "${TARGET:?artifact target is required}" in
   aarch64-apple-darwin|x86_64-unknown-linux-musl) ;;
   *) echo 'Unsupported artifact target' >&2; exit 1 ;;
 esac
-repo="$GITHUB_REPOSITORY"
+case "${ARCHIVE_PREFIX:?candidate archive prefix is required}" in
+  asm|sen) ;;
+  *) echo 'Unsupported candidate archive prefix' >&2; exit 1 ;;
+esac
+repo_id=1311776648
 sha="$(git rev-parse HEAD)"
-artifact_name="asm-dist-${TARGET}"
+artifact_name="${ARCHIVE_PREFIX}-dist-${TARGET}"
 
 reuse_target_if_available() {
   local id=$1 artifacts available
-  artifacts=$(gh api "repos/$repo/actions/runs/$id/artifacts?per_page=100")
+  artifacts=$(gh api "repositories/$repo_id/actions/runs/$id/artifacts?per_page=100")
   available=$(jq -r --arg name "$artifact_name" '
     if (.artifacts | type) != "array" then error("Invalid artifacts response") else .artifacts end
     | map(select(.name == $name and .expired != true))
@@ -37,8 +41,8 @@ if [[ -n "${CANDIDATE_REF:-}" ]]; then
   for id in "$GITHUB_RUN_ID" "$candidate_run"; do
     expected_base="$base"
     if [[ "$id" == "$GITHUB_RUN_ID" ]]; then expected_base="$GITHUB_SHA"; fi
-    run=$(gh api "repos/$repo/actions/runs/$id")
-    jq -e --arg base "$expected_base" --arg repo "$repo" '.head_sha == $base and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/fork-rust-release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo' <<<"$run" >/dev/null
+    run=$(gh api "repositories/$repo_id/actions/runs/$id")
+    jq -e --arg base "$expected_base" --argjson repo_id "$repo_id" '.head_sha == $base and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/fork-rust-release.yml" and .repository.id == $repo_id and .head_repository.id == $repo_id' <<<"$run" >/dev/null
     reuse_target_if_available "$id"
     if [[ "$GITHUB_RUN_ID" == "$candidate_run" ]]; then break; fi
   done
@@ -47,8 +51,8 @@ if [[ -n "${CANDIDATE_REF:-}" ]]; then
   exit 0
 fi
 if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
-  run=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID")
-  jq -e --arg sha "$sha" --arg tag "${GITHUB_REF#refs/tags/}" --arg repo "$repo" '.head_sha == $sha and .head_branch == $tag and (.event == "push" or .event == "workflow_dispatch") and .path == ".github/workflows/fork-rust-release.yml" and .repository.full_name == $repo and .head_repository.full_name == $repo' <<<"$run" >/dev/null
+  run=$(gh api "repositories/$repo_id/actions/runs/$GITHUB_RUN_ID")
+  jq -e --arg sha "$sha" --arg tag "${GITHUB_REF#refs/tags/}" --argjson repo_id "$repo_id" '.head_sha == $sha and .head_branch == $tag and (.event == "push" or .event == "workflow_dispatch") and .path == ".github/workflows/fork-rust-release.yml" and .repository.id == $repo_id and .head_repository.id == $repo_id' <<<"$run" >/dev/null
   reuse_target_if_available "$GITHUB_RUN_ID"
 fi
 absent_deadline=$((SECONDS + 300))
@@ -56,13 +60,13 @@ wait_seconds=11100
 if [[ "$TARGET" == aarch64-apple-darwin ]]; then wait_seconds=9000; fi
 deadline=$((SECONDS + wait_seconds))
 while :; do
-  runs=$(gh api -X GET "repos/$repo/actions/workflows/postmerge-ci.yml/runs" -f head_sha="$sha" -f event=workflow_dispatch -f per_page=100)
-  runs_for_commit=$(jq -c --arg sha "$sha" --arg repo "$repo" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .head_branch == "main" and .repository.full_name == $repo and .head_repository.full_name == $repo)] | sort_by(.created_at) | reverse' <<<"$runs")
+  runs=$(gh api -X GET "repositories/$repo_id/actions/workflows/postmerge-ci.yml/runs" -f head_sha="$sha" -f event=workflow_dispatch -f per_page=100)
+  runs_for_commit=$(jq -c --arg sha "$sha" --argjson repo_id "$repo_id" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .head_branch == "main" and .repository.id == $repo_id and .head_repository.id == $repo_id)] | sort_by(.created_at) | reverse' <<<"$runs")
   active=""
   while IFS= read -r run; do
     [[ -n "$run" ]] || continue
     id=$(jq -r .id <<<"$run")
-    jobs=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100")
+    jobs=$(gh api "repositories/$repo_id/actions/runs/$id/jobs?per_page=100")
     target_jobs=$(jq -c --arg name "Release build $TARGET" '[.jobs[] | select(.name == $name)]' <<<"$jobs")
     if jq -e 'any(.[]; .status != "completed")' <<<"$target_jobs" >/dev/null ||
       [[ $(jq length <<<"$target_jobs") == 0 && $(jq -r .status <<<"$run") != completed ]]; then

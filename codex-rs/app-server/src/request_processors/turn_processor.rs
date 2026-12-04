@@ -186,7 +186,7 @@ impl TurnRequestProcessor {
             .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
-        Err(method_not_found("Guardian review is not supported in ASM"))
+        Err(method_not_found("Guardian review is not supported in SEN"))
     }
 
     pub(crate) async fn thread_inject_items(

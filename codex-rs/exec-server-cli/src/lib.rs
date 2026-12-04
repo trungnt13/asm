@@ -27,7 +27,7 @@ struct ExecServerCli {
 pub fn run_standalone() -> anyhow::Result<()> {
     codex_arg0::arg0_dispatch_or_else(|paths| async move {
         #[cfg(target_os = "linux")]
-        if let Err(error) = std::fs::write("/proc/self/comm", "asm-exec-server") {
+        if let Err(error) = std::fs::write("/proc/self/comm", "sen-exec-server") {
             eprintln!("WARNING: could not set Linux process label: {error}");
         }
         let args: Vec<_> = std::env::args_os().collect();

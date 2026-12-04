@@ -232,7 +232,7 @@ pub(super) async fn start_app_server_for_session_command(
         explicit_remote_endpoint,
     } = options;
     if cli.oss {
-        return Err(eyre!("--oss is unsupported in ASM"));
+        return Err(eyre!("--oss is unsupported in SEN"));
     }
     if cli.no_daemon && explicit_remote_endpoint.is_some() {
         return Err(eyre!("--no-daemon cannot be used with --remote."));

@@ -272,7 +272,7 @@ async fn require_escalated_cannot_bypass_unavailable_guardian() -> Result<()> {
         responses
             .function_call_output_text(call_id)
             .context("expected exec_command output")?
-            .contains("Guardian review is not supported in ASM")
+            .contains("Guardian review is not supported in SEN")
     );
 
     Ok(())

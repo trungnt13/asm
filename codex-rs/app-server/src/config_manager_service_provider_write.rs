@@ -34,7 +34,7 @@ impl ConfigManager {
     ) -> Result<ModelProviderConfigWriteResponse, ConfigManagerError> {
         let ProviderSettingsPatch::CustomGateway(patch) = &params.settings else {
             return Err(invalid(
-                "Native cloud provider settings are not supported in ASM.",
+                "Native cloud provider settings are not supported in SEN.",
             ));
         };
         let layers = self
@@ -88,7 +88,7 @@ fn provider_edits(
     let target = patch.provider_id.as_deref();
     if target.is_some_and(is_removed_cloud_provider_id) {
         return Err(invalid(
-            "Retired cloud provider IDs cannot be edited in ASM.",
+            "Retired cloud provider IDs cannot be edited in SEN.",
         ));
     }
     if target.is_some_and(|id| builtins.contains_key(id) || id == LEGACY_OLLAMA_CHAT_PROVIDER_ID) {

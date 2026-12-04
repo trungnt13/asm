@@ -29,6 +29,7 @@ permissions: {}
 
 jobs:
   metadata:
+    if: github.repository_id == '1311776648'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -80,7 +81,7 @@ jobs:
             status="$(curl -sS -o /dev/null -w '%{http_code}' \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Accept: application/vnd.github+json' \
-              "https://api.github.com/repos/trungnt13/asm/releases/tags/${tag}")"
+              "https://api.github.com/repositories/${GITHUB_REPOSITORY_ID}/releases/tags/${tag}")"
             case "$status" in
               404) ;;
               200) echo "Release $tag already exists; refusing to replace assets" >&2; exit 1 ;;
@@ -90,7 +91,7 @@ jobs:
               status="$(curl -sS -o /dev/null -w '%{http_code}' \
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H 'Accept: application/vnd.github+json' \
-                "https://api.github.com/repos/trungnt13/asm/git/ref/tags/${tag}")"
+                "https://api.github.com/repositories/${GITHUB_REPOSITORY_ID}/git/ref/tags/${tag}")"
               case "$status" in
                 404) ;;
                 200) echo "V8 tag $tag already exists; refusing to move it" >&2; exit 1 ;;
@@ -110,15 +111,15 @@ jobs:
           TARGET: ${{ steps.version.outputs.target }}
         run: |
           set -euo pipefail
-          [[ "$PUBLISH" == true && "$RECOVER_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_REPOSITORY" == trungnt13/asm ]] || {
-            echo 'V8 recovery requires publish=true and a numeric run ID in trungnt13/asm' >&2; exit 1;
+          [[ "$PUBLISH" == true && "$RECOVER_RUN_ID" =~ ^[1-9][0-9]*$ ]] || {
+            echo 'V8 recovery requires publish=true and a numeric run ID in the SEN fork' >&2; exit 1;
           }
           workflow=.github/workflows/fork-v8-release.yml
-          api="repos/trungnt13/asm/actions/runs/$RECOVER_RUN_ID"
-          run="$(gh api "$api" | jq -ce --arg workflow "$workflow" --arg run_id "$RECOVER_RUN_ID" '
+          api="repositories/${GITHUB_REPOSITORY_ID}/actions/runs/$RECOVER_RUN_ID"
+          run="$(gh api "$api" | jq -ce --argjson repository_id "$GITHUB_REPOSITORY_ID" --arg workflow "$workflow" --arg run_id "$RECOVER_RUN_ID" '
             select((.id | tostring) == $run_id and .path == $workflow and .status == "completed"
               and .event == "workflow_dispatch" and (.conclusion == "success" or .conclusion == "failure")
-              and .repository.full_name == "trungnt13/asm" and .head_repository.full_name == "trungnt13/asm"
+              and .repository.id == $repository_id and .head_repository.id == $repository_id
               and (.head_sha | test("^[0-9a-f]{40}$")) and (.run_attempt | type == "number" and . > 0))
           ')" || { echo 'Recovery run is not a completed dispatch of this V8 workflow' >&2; exit 1; }
           source_sha="$(jq -r '.head_sha' <<< "$run")"
@@ -257,7 +258,7 @@ jobs:
           artifact-ids: ${{ needs.metadata.outputs.artifact_id }}
           path: dist
           digest-mismatch: error
-          repository: trungnt13/asm
+          repository: ${{ github.repository }}
           run-id: ${{ needs.metadata.outputs.run_id }}
           github-token: ${{ github.token }}
       - name: Publish only the selected target pair and manifest
@@ -284,9 +285,9 @@ jobs:
             echo 'V8 manifest does not match the archive and binding' >&2; exit 1;
           }
           if [[ "$REF" != refs/tags/* ]]; then
-            gh api --method POST repos/trungnt13/asm/git/refs \
+            gh api --method POST "repositories/${GITHUB_REPOSITORY_ID}/git/refs" \
               -f ref="refs/tags/$TAG" -f sha="$SOURCE_SHA" >/dev/null
           fi
-          gh release create "$TAG" "dist/$archive" "dist/$binding" "dist/$manifest" -R trungnt13/asm \
-            --verify-tag --title "$TAG" --notes 'Fork-built V8 dependencies for ASM.' \
+          gh release create "$TAG" "dist/$archive" "dist/$binding" "dist/$manifest" -R "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$TAG" --notes 'Fork-built V8 dependencies for SEN.' \
             --latest=false

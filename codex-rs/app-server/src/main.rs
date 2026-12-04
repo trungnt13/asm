@@ -100,12 +100,12 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(target_os = "linux")]
     if AppServerArgs::try_parse().is_ok() {
-        codex_arg0::reexec_with_process_name("asm");
+        codex_arg0::reexec_with_process_name("sen");
     }
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         #[cfg(target_os = "linux")]
-        if let Err(error) = std::fs::write("/proc/self/comm", "asm-app-server") {
+        if let Err(error) = std::fs::write("/proc/self/comm", "sen-app-server") {
             eprintln!("WARNING: could not set Linux process label: {error}");
         }
         let AppServerArgs {

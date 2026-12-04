@@ -13,8 +13,8 @@ import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from asm_release_archives import LINUX_MUSL, PACKAGE_PREFIXES, RELEASE_TARGETS
-from asm_release_archives import SINGLE_BINARIES
+from sen_release_archives import LINUX_MUSL, PACKAGE_PREFIXES, RELEASE_TARGETS
+from sen_release_archives import SINGLE_BINARIES
 
 repo_root = Path(__file__).resolve().parents[2]
 os.environ.setdefault("CODEX_REPO_ROOT", str(repo_root))
@@ -26,7 +26,7 @@ from codex_package.targets import TARGET_SPECS
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify the six ASM release archives.")
+    parser = argparse.ArgumentParser(description="Verify the six SEN release archives.")
     parser.add_argument("dist", type=Path)
     parser.add_argument("target", choices=RELEASE_TARGETS)
     parser.add_argument("--inspect-only", action="store_true")
@@ -192,9 +192,9 @@ def smoke_executable(executable, binary, target, version):
     expected_name = binary
     if binary == "codex":
         expected_name = {
-            LINUX_MUSL: "asm (PGO)",
-            f"{LINUX_MUSL}-v3": "asm (x86-64-v3, PGO)",
-        }.get(target, "asm")
+            LINUX_MUSL: "sen (PGO)",
+            f"{LINUX_MUSL}-v3": "sen (x86-64-v3, PGO)",
+        }.get(target, "sen")
     if binary != "codex-code-mode-host":
         reported_version = subprocess.check_output(
             [executable, "--version"], text=True, timeout=30
@@ -261,7 +261,7 @@ def smoke_headless_stdio(package):
                         "id": 1,
                         "method": "initialize",
                         "params": {
-                            "clientInfo": {"name": "asm-package-smoke", "version": "1"},
+                            "clientInfo": {"name": "sen-package-smoke", "version": "1"},
                         },
                     }
                 )

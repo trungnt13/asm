@@ -257,7 +257,7 @@ async fn server_initiated_mcp_elicitation_respects_required_review(
             "action": "decline",
             "_meta": {
                 "approvals_reviewer": "auto_review",
-                "message": "Guardian review is not supported in ASM",
+                "message": "Guardian review is not supported in SEN",
             },
         })
     } else {
@@ -641,7 +641,7 @@ async fn yielded_code_mode_elicitation_still_enforces_strict_review() -> Result<
     assert!(
         output
             .to_string()
-            .contains("Guardian review is not supported in ASM"),
+            .contains("Guardian review is not supported in SEN"),
         "the yielded cell must not downgrade its elicitation to a user prompt or grant: {output}"
     );
     test.codex.shutdown_and_wait().await?;

@@ -65,7 +65,7 @@ umask 077
 
 Verify both a login shell and an SSH command. Desktop must find the candidate when it starts the remote backend.
 
-**Prepare authentication and config.** Follow the [live-test OAuth rules](../../asm-live-check/SKILL.md). For approved reuse, stage only a valid OAuth access token and required account metadata under the isolated account's `CODEX_HOME`, owned by that account with mode `600`. Do not copy the whole `auth.json`, any refresh token, or personal state. If the access token is unavailable or the test backend cannot use it without refresh, sign in separately as the test account.
+**Prepare authentication and config.** Follow the [live-test OAuth rules](../../sen-live-check/SKILL.md). For approved reuse, stage only a valid OAuth access token and required account metadata under the isolated account's `CODEX_HOME`, owned by that account with mode `600`. Do not copy the whole `auth.json`, any refresh token, or personal state. If the access token is unavailable or the test backend cannot use it without refresh, sign in separately as the test account.
 
 Back up any existing test auth privately and arm the 20-minute cleanup timer before staging the token. Notify the user when the verified test backend is ready to reconnect. At the end of the test, remove the token and restore any previous test auth immediately; restart or stop only the isolated daemon so it cannot retain the borrowed token in memory. Do not use logout or token revocation to clean up borrowed credentials.
 

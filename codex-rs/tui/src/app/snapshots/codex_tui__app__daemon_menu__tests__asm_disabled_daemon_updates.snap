@@ -4,7 +4,7 @@ expression: "render_bottom_popup(&app.chat_widget, 80)"
 ---
   Daemon
   Running daemon: v0.153.0
-  ASM updates are managed externally. Use the ASM installer to update.
+  SEN updates are managed externally. Use the SEN installer to update.
 
 
      Install latest public stable

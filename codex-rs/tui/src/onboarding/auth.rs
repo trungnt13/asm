@@ -516,7 +516,7 @@ impl AuthModeWidget {
         let mut lines: Vec<Line> = if self.highlighted_mode.is_alternative() {
             vec!["  Sign in another way".into(), "".into()]
         } else if self.gateway_setup_enabled {
-            vec!["  Choose how you want to use ASM.".into(), "".into()]
+            vec!["  Choose how you want to use SEN.".into(), "".into()]
         } else {
             vec![
                 Line::from(vec![
@@ -748,7 +748,7 @@ impl AuthModeWidget {
             "  You're in control".into(),
             docs_line,
             "".into(),
-            "  ASM can make mistakes".into(),
+            "  SEN can make mistakes".into(),
             HyperlinkLine::new(
                 "  Review the code it writes and commands it runs"
                     .dim()
@@ -787,7 +787,7 @@ impl AuthModeWidget {
         let lines = vec![
             "✓ API key configured".fg(Color::Green).into(),
             "".into(),
-            "  ASM will use usage-based billing with your API key.".into(),
+            "  SEN will use usage-based billing with your API key.".into(),
         ];
 
         Paragraph::new(lines)
@@ -1501,7 +1501,7 @@ mod tests {
             rows.pop();
         }
         insta::assert_snapshot!(rows.join("\n"), @r###"
-          Choose how you want to use ASM.
+          Choose how you want to use SEN.
 
         > 1. Sign in with ChatGPT
              Usage included with Plus, Pro, Business, and Enterprise plans
@@ -1705,7 +1705,7 @@ mod tests {
           You're in control
           Learn about permissions and approvals in the Codex docs
 
-          ASM can make mistakes
+          SEN can make mistakes
           Review the code it writes and commands it runs
 
           Included with your ChatGPT plan

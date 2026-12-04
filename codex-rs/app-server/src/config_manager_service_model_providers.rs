@@ -71,7 +71,7 @@ impl ConfigManager {
         if is_removed_cloud_provider_id(&provider_id) {
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
-                format!("Model provider `{provider_id}` is not supported in ASM."),
+                format!("Model provider `{provider_id}` is not supported in SEN."),
             ));
         }
         let layers = self
@@ -95,7 +95,7 @@ impl ConfigManager {
         {
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
-                format!("Model provider `{provider_id}` is not supported in ASM."),
+                format!("Model provider `{provider_id}` is not supported in SEN."),
             ));
         }
         if configured.is_none()

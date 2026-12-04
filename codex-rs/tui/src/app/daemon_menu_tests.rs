@@ -27,7 +27,7 @@ async fn daemon_version_notice_preserves_manual_update_guidance() {
         assert_eq!(
             app.initialize_server_version_notice(client, Some(server)),
             Some(format!(
-                "A background Codex service is running v{server}, {comparison} your ASM CLI v{client}."
+                "A background Codex service is running v{server}, {comparison} your SEN CLI v{client}."
             ))
         );
         let overview = render_bottom_popup(&app.chat_widget, /*width*/ 100);
@@ -56,9 +56,9 @@ async fn daemon_version_notice_preserves_manual_update_guidance() {
         );
     }
     insta::assert_snapshot!(notices.join("\n"), @"
-    Service v0.155.0-alpha.22 < ASM CLI v0.155.0-alpha.23 · /daemon
-    Service v0.156.0 ≠ ASM CLI v0.155.0-alpha.23 · /daemon
-    Service v0.156.0 ≠ ASM CLI v0.0.0 · /daemon
+    Service v0.155.0-alpha.22 < SEN CLI v0.155.0-alpha.23 · /daemon
+    Service v0.156.0 ≠ SEN CLI v0.155.0-alpha.23 · /daemon
+    Service v0.156.0 ≠ SEN CLI v0.0.0 · /daemon
     ");
 }
 
@@ -85,7 +85,7 @@ async fn daemon_menu_keeps_status_but_offers_no_builtin_update() {
     let view = app.agents_overview_view(Vec::new(), /*selected_thread_id*/ None);
     app.chat_widget.show_bottom_pane_view(Box::new(view));
     let overview = render_bottom_popup(&app.chat_widget, /*width*/ 80);
-    insta::assert_snapshot!(overview.lines().find(|line| line.contains("Service v")).unwrap().trim(), @"Service v0.153.0 < ASM CLI v0.154.0 · /daemon");
+    insta::assert_snapshot!(overview.lines().find(|line| line.contains("Service v")).unwrap().trim(), @"Service v0.153.0 < SEN CLI v0.154.0 · /daemon");
     app.open_daemon_menu(/*policy_error*/ None);
     insta::assert_snapshot!(
         "asm_disabled_daemon_updates",

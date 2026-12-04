@@ -435,8 +435,8 @@ function configureProxy(httpsProxy) {
   delete process.env.no_proxy;
   try {
     const env = { https_proxy: proxyUrl(httpsProxy), http_proxy: proxyUrl(httpProxy) };
-    if (bypass) routeProxyExclusions(env, bypass);
-    else http.setGlobalProxyFromEnv(env);
+    configureProxyDispatcher(env, bypass);
+    if (bypass) routeProxyExclusions(bypass);
   } catch (error) {
     throw error instanceof Rejection ? error : new Rejection("proxy_config");
   }
@@ -456,23 +456,31 @@ function proxyUrl(value) {
   return url.href;
 }
 
-function routeProxyExclusions(env, bypass) {
+function configureProxyDispatcher(env, bypass) {
   // Undici publishes its bundled dispatcher under .2, or .1 on older Node versions.
-  // Keep the built-in agents and pools, but make one routing decision for every origin.
   const modern = Symbol.for("undici.globalDispatcher.2");
-  const previous = globalThis[modern];
-  http.setGlobalProxyFromEnv({ ...env, no_proxy: "*" });
-  const slot = previous === globalThis[modern] ? Symbol.for("undici.globalDispatcher.1") : modern;
-  const direct = globalThis[slot];
+  const legacy = Symbol.for("undici.globalDispatcher.1");
+  if (bypass) http.setGlobalProxyFromEnv({ ...env, no_proxy: "*" });
+  const modernBefore = globalThis[modern];
+  const legacyBefore = globalThis[legacy];
   http.setGlobalProxyFromEnv(env);
+  const slot = modernBefore === globalThis[modern] ? legacy : modern;
+  const direct = slot === modern ? modernBefore : legacyBefore;
   const proxy = globalThis[slot];
-  if (typeof direct?.dispatch !== "function" || typeof proxy?.dispatch !== "function" || direct === proxy) {
+  if (typeof proxy?.dispatch !== "function" || direct === proxy || (bypass && typeof direct?.dispatch !== "function")) {
     throw new Rejection("proxy_node");
   }
-  const proxiedDispatch = proxy.dispatch.bind(proxy);
-  proxy.dispatch = (options, handler) => bypass(URL.parse(options.origin)?.hostname)
-    ? direct.dispatch(options, handler) : proxiedDispatch(options, handler);
+  // Node's proxy setter has no transport options. Reuse its dispatcher type, but
+  // disable ALPN HTTP/2 both to an HTTPS proxy and inside the CONNECT tunnel.
+  const http1Proxy = new proxy.constructor({
+    httpProxy: env.http_proxy, httpsProxy: env.https_proxy, noProxy: "",
+    proxyTls: { allowH2: false }, requestTls: { allowH2: false },
+  });
+  proxy.dispatch = (options, handler) => bypass?.(URL.parse(options.origin)?.hostname)
+    ? direct.dispatch(options, handler) : http1Proxy.dispatch(options, handler);
+}
 
+function routeProxyExclusions(bypass) {
   for (const [client, agent] of [[http, directAgent], [https, new https.Agent({ keepAlive: true })]]) {
     const request = client.request;
     client.request = (input, options, callback) => {

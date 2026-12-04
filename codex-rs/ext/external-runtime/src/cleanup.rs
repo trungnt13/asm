@@ -47,7 +47,7 @@ mod supported {
                 let own_group = table
                     .iter()
                     .find(|row| row.pid == std::process::id())
-                    .context("ASM is missing from the process list")?
+                    .context("SEN is missing from the process list")?
                     .group;
                 let mut tree = HashSet::new();
                 if let Some(pid) = pid

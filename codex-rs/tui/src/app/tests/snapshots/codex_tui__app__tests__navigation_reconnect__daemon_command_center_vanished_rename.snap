@@ -25,4 +25,4 @@ expression: "render_bottom_popup(&app.chat_widget,\n100).replace(CODEX_CLI_VERSI
                                                           │
                                                           │
                                                           │
-  Service v2.0.0 ≠ ASM CLI v<VERSION> · /daemon
+  Service v2.0.0 ≠ SEN CLI v<VERSION> · /daemon

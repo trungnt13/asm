@@ -101,10 +101,10 @@ impl SlashCommand {
     /// User-visible description shown in the popup.
     pub fn description(self) -> &'static str {
         match self {
-            SlashCommand::Config => "configure ASM preferences",
+            SlashCommand::Config => "configure SEN preferences",
             SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
             SlashCommand::New => "start a new chat during a conversation",
-            SlashCommand::Init => "create an AGENTS.md file with instructions for ASM",
+            SlashCommand::Init => "create an AGENTS.md file with instructions for SEN",
             SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
             SlashCommand::Recap => "summarize the current conversation now",
             SlashCommand::Review => "review my current changes and find issues",
@@ -117,7 +117,7 @@ impl SlashCommand {
             SlashCommand::Fork => "fork the current chat",
             SlashCommand::Worktree => "start or continue a conversation in a new worktree",
             SlashCommand::App => "continue this session in the Desktop app",
-            SlashCommand::Quit | SlashCommand::Exit => "exit ASM",
+            SlashCommand::Quit | SlashCommand::Exit => "exit SEN",
             SlashCommand::Copy => "copy the last response or part of it",
             SlashCommand::CopyId => "copy the current session ID to the clipboard",
             SlashCommand::Export => "export the conversation as markdown",
@@ -125,7 +125,7 @@ impl SlashCommand {
             SlashCommand::Tui => "choose the TUI mode for the next launch",
             SlashCommand::Diff => "show git diff (including untracked files)",
             SlashCommand::Mention => "mention a file",
-            SlashCommand::Skills => "use skills to improve how ASM performs specific tasks",
+            SlashCommand::Skills => "use skills to improve how SEN performs specific tasks",
             SlashCommand::Hooks => "view and manage lifecycle hooks",
             SlashCommand::Daemon => "Manage the local background server",
             SlashCommand::Rc => "manage remote control for the local background server",
@@ -138,7 +138,7 @@ impl SlashCommand {
             SlashCommand::Title => "configure which items appear in the terminal title",
             SlashCommand::Statusline => "configure which items appear in the status line",
             SlashCommand::Theme => "choose a syntax highlighting theme",
-            SlashCommand::Pets => "Work Pets are not supported in ASM",
+            SlashCommand::Pets => "Work Pets are not supported in SEN",
             SlashCommand::Ps => "list background terminals",
             SlashCommand::Stop => "stop all background terminals",
             SlashCommand::MemoryDrop => "DO NOT USE",
@@ -158,7 +158,7 @@ impl SlashCommand {
             SlashCommand::Side | SlashCommand::Btw => "start a side conversation",
             SlashCommand::SendLast => "send the last side reply to main with optional instructions",
             SlashCommand::Sync => "replace side history with the latest main context",
-            SlashCommand::Permissions => "choose what ASM is allowed to do",
+            SlashCommand::Permissions => "choose what SEN is allowed to do",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
             SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
@@ -170,7 +170,7 @@ impl SlashCommand {
             }
             SlashCommand::Apps => "manage apps",
             SlashCommand::Plugins => "browse plugins",
-            SlashCommand::Logout => "log out of ASM",
+            SlashCommand::Logout => "log out of SEN",
             SlashCommand::Rollout => "print the rollout file path",
             SlashCommand::TestApproval => "test approval request",
         }

@@ -1,9 +1,9 @@
 ---
-name: asm-release
-description: Prepare, publish, verify, or recover ASM CLI releases. Use for release notes, release workflows, Linux v3 and PGO builds, packaging, and the release installer.
+name: sen-release
+description: Prepare, publish, verify, or recover SEN CLI releases. Use for release notes, release workflows, Linux v3 and PGO builds, packaging, and the release installer.
 ---
 
-# ASM Release
+# SEN Release
 
 - Read the [release procedure](references/procedure.md) for publication, recovery, verification, or release notes.
 - Read the [release contract](references/contract.md) for versions, packages, checksums, publication, or installer changes.

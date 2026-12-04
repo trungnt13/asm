@@ -133,7 +133,7 @@ impl WidgetRef for &WelcomeWidget {
         lines.push(Line::from(vec![
             "  ".into(),
             "Welcome to ".into(),
-            "ASM".bold(),
+            "SEN".bold(),
             ", a personal fork of OpenAI Codex".into(),
         ]));
 

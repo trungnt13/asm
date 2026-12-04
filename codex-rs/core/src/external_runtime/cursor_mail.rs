@@ -96,7 +96,7 @@ impl CursorMailbox {
                 .send_event(
                     turn,
                     EventMsg::Warning(WarningEvent {
-                        message: "Encrypted ASM input was ignored; the user prompt is preserved."
+                        message: "Encrypted SEN input was ignored; the user prompt is preserved."
                             .to_owned(),
                     }),
                 )

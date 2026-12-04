@@ -7,8 +7,8 @@ version=${3:?expected Cargo version is required}
 [[ "$dist" == /* && -d "$dist" ]] || { echo "Expected an absolute archive directory: $dist" >&2; exit 1; }
 
 case "$target" in
-  x86_64-unknown-linux-musl) expected_version="asm (PGO) $version" ;;
-  x86_64-unknown-linux-musl-v3) expected_version="asm (x86-64-v3, PGO) $version" ;;
+  x86_64-unknown-linux-musl) expected_version="sen (PGO) $version" ;;
+  x86_64-unknown-linux-musl-v3) expected_version="sen (x86-64-v3, PGO) $version" ;;
   *) echo "Unsupported Linux target: $target" >&2; exit 1 ;;
 esac
 
@@ -30,10 +30,10 @@ smoke='
     }
     for variant in codex codex-app-server; do
       if [ "$variant" = codex ]; then
-        extract asm-package
+        extract sen-package
         check_binary "$directory/bin/codex" "$expected_version"
       else
-        extract asm-app-server-package
+        extract sen-app-server-package
         check_binary "$directory/bin/codex-app-server" "codex-app-server $version"
       fi
       check_binary "$directory/bin/codex-code-mode-host"
@@ -45,13 +45,13 @@ smoke='
       "$directory/codex-path/rg" --version
       rm -rf "$directory"
     done
-    for archive in asm asm-app-server asm-code-mode-host asm-exec-server; do
+    for archive in sen sen-app-server sen-code-mode-host sen-exec-server; do
       extract "$archive"
       case "$archive" in
-        asm) check_binary "$directory/bin/codex" "$expected_version" ;;
-        asm-app-server) check_binary "$directory/codex-app-server" "codex-app-server $version" ;;
-        asm-code-mode-host) check_binary "$directory/codex-code-mode-host" ;;
-        asm-exec-server) check_binary "$directory/codex-exec-server" "codex-exec-server $version" ;;
+        sen) check_binary "$directory/bin/codex" "$expected_version" ;;
+        sen-app-server) check_binary "$directory/codex-app-server" "codex-app-server $version" ;;
+        sen-code-mode-host) check_binary "$directory/codex-code-mode-host" ;;
+        sen-exec-server) check_binary "$directory/codex-exec-server" "codex-exec-server $version" ;;
       esac
       rm -rf "$directory"
     done

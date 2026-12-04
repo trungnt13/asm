@@ -6,8 +6,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from asm_release_archives import LINUX_MUSL, PACKAGE_PREFIXES, RELEASE_TARGETS
-from asm_release_archives import SINGLE_BINARIES
+from sen_release_archives import LINUX_MUSL, PACKAGE_PREFIXES, RELEASE_TARGETS
+from sen_release_archives import SINGLE_BINARIES
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["CODEX_REPO_ROOT"] = str(ROOT)
@@ -19,7 +19,7 @@ from codex_package.cli import assemble_package, create_parser
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Package the six ASM release archives."
+        description="Package the six SEN release archives."
     )
     parser.add_argument("target", choices=RELEASE_TARGETS)
     parser.add_argument(
@@ -52,7 +52,7 @@ def main():
     ]
     if base_target == LINUX_MUSL:
         common.extend(("--bwrap-bin", str(release_dir / "bwrap")))
-    with tempfile.TemporaryDirectory(prefix="asm-release-") as stage:
+    with tempfile.TemporaryDirectory(prefix="sen-release-") as stage:
         packages = {}
         for variant in PACKAGE_PREFIXES:
             packages[variant] = assemble_package(

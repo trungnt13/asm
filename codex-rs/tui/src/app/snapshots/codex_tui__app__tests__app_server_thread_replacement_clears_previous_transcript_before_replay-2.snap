@@ -3,7 +3,7 @@ source: tui/src/app/tests.rs
 expression: "rendered.replace(CODEX_CLI_VERSION, \"<VERSION>\")"
 ---
 
-  >_ ASM (v<VERSION>)
+  >_ SEN (v<VERSION>)
      <thread cwd>
 
 

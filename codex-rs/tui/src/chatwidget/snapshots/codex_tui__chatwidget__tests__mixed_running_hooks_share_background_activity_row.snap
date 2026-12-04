@@ -10,7 +10,7 @@ expression: "format!(\"80 columns:\\n{}\\n120 columns:\\n{}\", hook_status_frame
 "  └ Running hooks                                                               "
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  sol56 def·/tmp/project                                                        "
 120 columns:
@@ -20,6 +20,6 @@ expression: "format!(\"80 columns:\\n{}\\n120 columns:\\n{}\", hook_status_frame
 "• Working (0s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close · Running hooks        "
 "                                                                                                                        "
 "                                                                                                                   Main "
-"› Ask ASM to do anything                                                                                                "
+"› Ask SEN to do anything                                                                                                "
 "                                                                                                                        "
 "  sol56 def·/tmp/project                                                                                                "

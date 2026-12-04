@@ -4,7 +4,7 @@ expression: "format!(\"{error}\\n{}\",\nsuper::disconnect::normalize_reconnect_s
 ---
 Automatic reconnect timed out while connecting to the server.
                                                                            Main
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   sol56 def·/tmp/project
   ⌃r reconnect · ⌃c quit

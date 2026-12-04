@@ -210,7 +210,7 @@ text(await tools.exec_command({{cmd: "{command}"}}));"#,
         assert!(
             output
                 .to_string()
-                .contains("Guardian review is not supported in ASM"),
+                .contains("Guardian review is not supported in SEN"),
             "strict review must block the next command in the same cell: {output}"
         );
     } else {
@@ -677,7 +677,7 @@ await tools.request_permissions({{permissions: {{file_system: {{write: ["."]}}}}
         assert!(
             output
                 .to_string()
-                .contains("Guardian review is not supported in ASM"),
+                .contains("Guardian review is not supported in SEN"),
             "strict review must block A's next command after B starts: {output}"
         );
     } else {

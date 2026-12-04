@@ -328,7 +328,7 @@ pub(super) async fn submit_steering(
                     codex_protocol::protocol::EventMsg::Warning(
                         codex_protocol::protocol::WarningEvent {
                             message:
-                                "Encrypted ASM input was ignored; the user prompt is preserved."
+                                "Encrypted SEN input was ignored; the user prompt is preserved."
                                     .to_owned(),
                         },
                     ),

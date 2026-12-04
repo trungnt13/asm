@@ -191,8 +191,8 @@ fn sanitize_directory(lines: Vec<String>) -> Vec<String> {
         .into_iter()
         .map(|line| {
             let line = line.replace(
-                &format!("ASM (v{})", crate::version::CODEX_CLI_VERSION),
-                "ASM (v<VERSION>)",
+                &format!("SEN (v{})", crate::version::CODEX_CLI_VERSION),
+                "SEN (v<VERSION>)",
             );
             if let Some((prefix, value)) = line.split_once("Directory:") {
                 let padding = &value[..value.len() - value.trim_start().len()];

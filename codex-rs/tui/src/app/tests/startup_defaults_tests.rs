@@ -908,7 +908,7 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
                 .replace(&destination.path().display().to_string(), "<PROJECT>");
             insta::assert_snapshot!(rendered, @r"
                                                                                        Main
-            › Ask ASM to do anything
+            › Ask SEN to do anything
 
               sol62 hig·<PROJECT>
               ? for shortcuts

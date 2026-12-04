@@ -4,7 +4,7 @@ expression: normalized_backend_snapshot(terminal.backend())
 ---
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  52 hig·⚡S                                                                    " Hidden by multi-width symbols: [(10, " ")]
 "  ? for shortcuts                                                               "

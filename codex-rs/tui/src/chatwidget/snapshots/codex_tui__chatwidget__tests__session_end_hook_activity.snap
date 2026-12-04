@@ -5,7 +5,7 @@ expression: "format!(\"before reveal:\\n{hidden}\\nrunning:\\n{running}\\ncomple
 before reveal:
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  sol56 def·/tmp/project                                                        "
 running:
@@ -13,12 +13,12 @@ running:
 "• Saving session summary                                                        "
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  sol56 def·/tmp/project                                                        "
 completed:
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  sol56 def·/tmp/project                                                        "

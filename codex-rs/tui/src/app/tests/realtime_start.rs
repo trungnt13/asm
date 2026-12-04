@@ -187,7 +187,7 @@ async fn voice_toggle_shortcut_reports_unsupported() -> Result<()> {
     .await?;
     assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
         matches!(event, AppEvent::InsertHistoryCell(cell) if cell.display_lines(/*width*/ 80)
-            .iter().any(|line| line.to_string().contains("Voice conversations are not supported in ASM.")))
+            .iter().any(|line| line.to_string().contains("Voice conversations are not supported in SEN.")))
     }));
     server.shutdown().await?;
     Ok(())

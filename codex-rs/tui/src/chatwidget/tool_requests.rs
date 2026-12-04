@@ -167,7 +167,7 @@ impl ChatWidget {
                 match &ev.action {
                     GuardianAssessmentAction::WriteStdin { .. } => {
                         history_cell::new_guardian_timed_out_action_request(format!(
-                            "ASM could {}",
+                            "SEN could {}",
                             auto_review_denials::action_summary(&ev.action)
                         ))
                     }
@@ -181,16 +181,16 @@ impl ChatWidget {
                     GuardianAssessmentAction::McpToolCall {
                         server, tool_name, ..
                     } => history_cell::new_guardian_timed_out_action_request(format!(
-                        "ASM could call MCP tool {server}.{tool_name}"
+                        "SEN could call MCP tool {server}.{tool_name}"
                     )),
                     GuardianAssessmentAction::NetworkAccess { target, .. } => {
                         history_cell::new_guardian_timed_out_action_request(format!(
-                            "ASM could access {target}"
+                            "SEN could access {target}"
                         ))
                     }
                     GuardianAssessmentAction::RequestPermissions { reason, .. } => {
                         history_cell::new_guardian_timed_out_action_request(
-                            permission_request_summary("ASM could request permissions", reason),
+                            permission_request_summary("SEN could request permissions", reason),
                         )
                     }
                     GuardianAssessmentAction::Command { .. } => unreachable!(),

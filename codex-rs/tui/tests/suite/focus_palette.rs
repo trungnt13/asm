@@ -548,7 +548,7 @@ impl PtyCodex {
             self.read_output(Duration::from_millis(/*millis*/ 50))?;
             self.answer_startup_queries()?;
 
-            if self.palette_answered && self.screen_contains("ASM") {
+            if self.palette_answered && self.screen_contains("SEN") {
                 return Ok(());
             }
 

@@ -520,7 +520,7 @@ version-gate published policy bundles.
 
 ## Legacy cloud provider RPCs
 
-ASM does not execute the retired `amazon-bedrock`, `amazon-bedrock-runtime`, or
+SEN does not execute the retired `amazon-bedrock`, `amazon-bedrock-runtime`, or
 `gcp` providers. The legacy provider RPC shapes remain for client compatibility.
 `account/bedrock/discover`, `account/bedrock/setup`, `account/gcp/setup`, and the
 Bedrock variants of `account/login/start` return unsupported errors.
