@@ -201,7 +201,6 @@ pub(crate) struct MultiSelectPicker {
 
     /// Whether left/right arrow reordering is enabled.
     ordering_enabled: bool,
-    require_selection: bool,
     accepts_input_when_disconnected: bool,
 
     /// Shared list keybindings for navigation and completion.
@@ -416,8 +415,7 @@ impl MultiSelectPicker {
             return;
         }
 
-        if self.complete || (self.require_selection && !self.items.iter().any(|item| item.enabled))
-        {
+        if self.complete {
             return;
         }
         self.complete = true;
@@ -706,7 +704,6 @@ pub(crate) struct MultiSelectPickerBuilder {
     instructions: Vec<Span<'static>>,
     items: Vec<MultiSelectItem>,
     ordering_enabled: bool,
-    require_selection: bool,
     accepts_input_when_disconnected: bool,
     app_event_tx: AppEventSender,
     keymap: ListKeymap,
@@ -725,7 +722,6 @@ impl MultiSelectPickerBuilder {
             instructions: Vec::new(),
             items: Vec::new(),
             ordering_enabled: false,
-            require_selection: false,
             accepts_input_when_disconnected: false,
             app_event_tx,
             keymap: RuntimeKeymap::defaults().list,
@@ -789,12 +785,6 @@ impl MultiSelectPickerBuilder {
         F: Fn(&[MultiSelectItem], &AppEventSender) + Send + Sync + 'static,
     {
         self.on_change = Some(Box::new(callback));
-        self
-    }
-
-    /// Requires a nonempty selection to confirm without restricting cancellation.
-    pub fn require_selection(mut self) -> Self {
-        self.require_selection = true;
         self
     }
 
@@ -866,7 +856,6 @@ impl MultiSelectPickerBuilder {
             footer_hint: Line::from(instructions),
             action_footer_hint: super::popup_consts::picker_hint_line_for_keymap(&self.keymap),
             ordering_enabled: self.ordering_enabled,
-            require_selection: self.require_selection,
             accepts_input_when_disconnected: self.accepts_input_when_disconnected,
             keymap: self.keymap,
             search_query: String::new(),

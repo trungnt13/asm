@@ -47,8 +47,7 @@ fn handle_cloud_switch_event(
     };
     // Clipboard text is delivered on Draw after ordinary input invalidation and target checks.
     app.invalidate_right_click_paste(&event);
-    app.chat_widget
-        .finish_image_paste(&event, app.overlay.is_none());
+    app.finish_clipboard_image(tui, &event);
     if matches!(event, tui::TuiEvent::FocusLost | tui::TuiEvent::Resume) {
         for pane in app.threads.sidebars.values_mut() {
             pane.cancel_hidden_document_primary(/*visible*/ false);

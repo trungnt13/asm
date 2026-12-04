@@ -5,6 +5,9 @@
 use super::MouseCapture;
 use super::TuiEvent;
 use crate::pager_overlay::Overlay;
+use crate::terminal_capabilities::images::ImageProtocol;
+use crate::terminal_capabilities::images::ImageSupport;
+use crate::terminal_capabilities::images::UnsupportedImageReason;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -206,12 +209,10 @@ async fn owned_screen_lifecycle_child() {
 
     // A fresh fullscreen launch defers terminal entry until its first frame.
     tui.terminal.virtual_image_base = Some(0x80_0100);
-    let support = crate::pets::PetImageSupport::Unsupported(
-        crate::pets::PetImageUnsupportedReason::RequiresVirtualPlacement,
-    );
+    let support = ImageSupport::Unsupported(UnsupportedImageReason::RequiresVirtualPlacement);
     tui.prepare_owned_screen(/*owned*/ true)
         .expect("prepare fullscreen");
-    assert_eq!(support.protocol(), Some(crate::pets::ImageProtocol::Kitty));
+    assert_eq!(support.protocol(), Some(ImageProtocol::Kitty));
     tui.set_owned_screen(/*owned*/ false)
         .expect("return to scrollback");
     assert_eq!(support.protocol(), None);

@@ -1129,7 +1129,6 @@ See the Codex keymap documentation for supported actions and examples."
             statusline_metrics,
             provider_writes,
             feature_write_lock: Arc::default(),
-            voice_settings_pending: false,
             config_notification_test_generation: 0,
             config_notification_test_pending: None,
             model_catalog,
@@ -1145,7 +1144,6 @@ See the Codex keymap documentation for supported actions and examples."
             backend_preference_context,
             config,
             local_settings,
-            realtime_call_client: Arc::default(),
             launch_cwd,
             runtime_working_directory_override: None,
             state_db,
@@ -2134,7 +2132,6 @@ See the Codex keymap documentation for supported actions and examples."
         if let Err(err) = backends.shutdown().await {
             tracing::warn!(error = %err, "failed to shut down embedded app server");
         }
-        let clear_pet_result = tui.clear_ambient_pet_image();
         let clear_images = tui.terminal.clear_frame_images(&mut tui.retained_images);
         let clear_result = clear_images.and(tui.terminal.clear());
         if let Some(task) = app.daemon_restart.take()
@@ -2147,14 +2144,10 @@ See the Codex keymap documentation for supported actions and examples."
         // Keep the alternate screen active until the outer guard restores both keyboard stacks.
         let exit_reason = match exit_reason_result {
             Ok(exit_reason) => {
-                clear_pet_result?;
                 clear_result?;
                 exit_reason
             }
             Err(err) => {
-                if let Err(clear_pet_err) = clear_pet_result {
-                    tracing::warn!(error = %clear_pet_err, "failed to clear ambient pet image");
-                }
                 if let Err(clear_err) = clear_result {
                     tracing::warn!(error = %clear_err, "failed to clear terminal UI");
                 }

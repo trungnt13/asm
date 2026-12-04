@@ -115,10 +115,7 @@ async fn voice_preserves_the_normal_composer_prompt() {
             .filter_map(|line| line.chars().next())
             .find(|glyph| matches!(glyph, '›' | '!'))
     };
-    for level in 0..=5 {
-        chat.realtime_conversation.microphone_level = level;
-        assert_eq!(prompt(&mut chat), Some('›'));
-    }
+    assert_eq!(prompt(&mut chat), Some('›'));
     for (muted, animations) in [(true, true), (false, false), (false, true)] {
         chat.realtime_conversation.microphone_muted = muted;
         chat.local_settings.tui.animations = animations;
@@ -137,113 +134,6 @@ async fn voice_preserves_the_normal_composer_prompt() {
     assert_eq!(
         render_bottom_popup(&chat, /*width*/ 80).chars().next(),
         Some('›')
-    );
-}
-
-#[tokio::test]
-async fn voice_meters_do_not_sample_again_on_early_redraws() {
-    let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
-    activate_voice(&mut chat);
-    let now = std::time::Instant::now();
-    let peaks = std::cell::Cell::new((0, 0));
-    for elapsed_ms in [0, 100, 200, 300, 400, 500] {
-        let sample_at = now + std::time::Duration::from_millis(elapsed_ms);
-        peaks.set((8192, 4096));
-        chat.refresh_realtime_audio_meters(sample_at, || peaks.replace((0, 0)));
-        // Footer updates and transcript animation can redraw before more audio arrives.
-        let (frame_requester, mut frame_requests) = crate::tui::FrameRequester::test_channel();
-        chat.frame_requester = frame_requester;
-        let before_redraw = std::time::Instant::now();
-        chat.refresh_realtime_audio_meters(sample_at + std::time::Duration::from_millis(8), || {
-            peaks.replace((0, 0))
-        });
-        let after_redraw = std::time::Instant::now();
-        let remaining = std::time::Duration::from_millis(92);
-        let deadline = frame_requests
-            .try_recv()
-            .expect("early redraw re-arms sampling");
-        assert!((before_redraw + remaining..=after_redraw + remaining).contains(&deadline));
-        assert!(frame_requests.try_recv().is_err());
-    }
-    assert_eq!(
-        chat.realtime_conversation.audio_meter_history,
-        std::collections::VecDeque::from([(255, 119); 6])
-    );
-    let render_meter = |chat: &ChatWidget, width| {
-        render_bottom_popup(chat, width)
-            .lines()
-            .find(|line| line.contains("mic "))
-            .unwrap()
-            .trim()
-            .to_string()
-    };
-    let mut meters = [80, 30].map(|width| render_meter(&chat, width)).to_vec();
-
-    // An early redraw must also leave newly accumulated peaks for the next sample.
-    peaks.set((4096, 8192));
-    chat.refresh_realtime_audio_meters(now + std::time::Duration::from_millis(599), || {
-        peaks.replace((0, 0))
-    });
-    chat.refresh_realtime_audio_meters(now + std::time::Duration::from_millis(600), || {
-        peaks.replace((0, 0))
-    });
-    assert_eq!(
-        chat.realtime_conversation.audio_meter_history,
-        std::collections::VecDeque::from([
-            (255, 119),
-            (255, 119),
-            (255, 119),
-            (255, 119),
-            (255, 119),
-            (255, 119),
-            (119, 255)
-        ])
-    );
-    // Quiet samples scroll into each channel without erasing earlier speech.
-    for (elapsed_ms, peaks) in [(700, (0, 8192)), (800, (8192, 0))] {
-        chat.refresh_realtime_audio_meters(
-            now + std::time::Duration::from_millis(elapsed_ms),
-            || peaks,
-        );
-        meters.push(render_meter(&chat, /*width*/ 80));
-    }
-    for frame in 0..super::super::MAX_REALTIME_AUDIO_METER_FRAMES {
-        chat.refresh_realtime_audio_meters(
-            now + std::time::Duration::from_millis(900 + frame as u64 * 100),
-            || (0, 0),
-        );
-        if frame == 0 {
-            meters.push(render_meter(&chat, /*width*/ 80));
-        }
-    }
-    assert_eq!(
-        chat.realtime_conversation.audio_meter_history,
-        std::collections::VecDeque::from([(0, 0); super::super::MAX_REALTIME_AUDIO_METER_FRAMES])
-    );
-    meters.push(render_meter(&chat, /*width*/ 80));
-    insta::assert_snapshot!(meters.join("\n"));
-}
-
-#[tokio::test]
-async fn voice_meters_preserve_silence_and_restart_sampling_after_reset() {
-    let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
-    activate_voice(&mut chat);
-    let now = std::time::Instant::now();
-    chat.refresh_realtime_audio_meters(now, || (8192, 4096));
-    // A delayed draw adds one real sample, not synthetic catch-up bars.
-    chat.refresh_realtime_audio_meters(now + std::time::Duration::from_secs(1), || (0, 0));
-    assert_eq!(
-        chat.realtime_conversation.audio_meter_history,
-        std::collections::VecDeque::from([(255, 119), (0, 0)])
-    );
-    chat.reset_realtime_conversation();
-    activate_voice(&mut chat);
-    chat.refresh_realtime_audio_meters(now + std::time::Duration::from_millis(1001), || {
-        (4096, 8192)
-    });
-    assert_eq!(
-        chat.realtime_conversation.audio_meter_history,
-        std::collections::VecDeque::from([(119, 255)])
     );
 }
 
@@ -306,24 +196,9 @@ async fn voice_footer_renders_the_main_conversation_states() {
         chat.local_settings.tui.animations = label != "connecting";
         chat.realtime_conversation.phase = phase;
         chat.realtime_conversation.microphone_muted = muted;
-        chat.realtime_conversation.microphone_level = level;
         chat.realtime_conversation.speaker_level = speaker_level;
-        chat.realtime_conversation.microphone_intensity = (level * 255 / 5) as u8;
-        chat.realtime_conversation.speaker_intensity = (speaker_level * 255 / 5) as u8;
-        let intensities = (
-            chat.realtime_conversation.microphone_intensity,
-            chat.realtime_conversation.speaker_intensity,
-        );
+        let intensities = ((level * 255 / 5) as u8, (speaker_level * 255 / 5) as u8);
         chat.realtime_conversation.audio_meter_history = [intensities; 4].into();
-        chat.realtime_conversation.microphone_history =
-            super::super::VoiceAmplitudeHistory::default();
-        chat.realtime_conversation.speaker_history = super::super::VoiceAmplitudeHistory::default();
-        for _ in 0..4 {
-            chat.realtime_conversation.microphone_history.push(level);
-            chat.realtime_conversation
-                .speaker_history
-                .push(speaker_level);
-        }
         chat.realtime_conversation.transcript_role = role.map(str::to_string);
         chat.realtime_conversation.transcript = transcript.to_string();
         chat.update_realtime_footer();
@@ -333,8 +208,6 @@ async fn voice_footer_renders_the_main_conversation_states() {
     }
 
     chat.realtime_conversation.speaker_level = 0;
-    chat.realtime_conversation.speaker_intensity = 0;
-    chat.realtime_conversation.speaker_history = super::super::VoiceAmplitudeHistory::default();
     chat.realtime_conversation.interruption_acknowledged_until =
         Some(std::time::Instant::now() + super::super::INTERRUPTION_ACKNOWLEDGMENT);
     chat.update_realtime_footer();
@@ -352,7 +225,7 @@ async fn narrow_voice_footer_keeps_the_stop_control_before_meters() {
     chat.local_settings.tui.animations = true;
     activate_voice(&mut chat);
     chat.realtime_conversation.speaker_active_until =
-        Some(std::time::Instant::now() + super::super::SPEAKER_ACTIVITY_HOLD);
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
     chat.update_realtime_footer();
 
     let footer = render_bottom_popup(&chat, /*width*/ 46);
@@ -361,13 +234,11 @@ async fn narrow_voice_footer_keeps_the_stop_control_before_meters() {
     assert!(footer.contains("/voice stop"));
     chat.realtime_conversation.speaker_active_until = None;
     chat.realtime_conversation.speaker_level = 1;
-    chat.realtime_conversation.speaker_intensity = 51;
     chat.realtime_conversation
         .audio_meter_history
         .push_back((99, 51));
     chat.on_realtime_transcript_delta("user".to_string(), "stop".to_string());
     assert_eq!(chat.realtime_conversation.speaker_level, 0);
-    assert_eq!(chat.realtime_conversation.speaker_intensity, 0);
     assert_eq!(
         chat.realtime_conversation.audio_meter_history.back(),
         Some(&(99, 0))
@@ -380,42 +251,9 @@ async fn narrow_voice_footer_keeps_the_stop_control_before_meters() {
     chat.realtime_conversation.interruption_acknowledged_until =
         Some(std::time::Instant::now() - super::super::INTERRUPTION_ACKNOWLEDGMENT);
     chat.realtime_conversation.speaker_active_until =
-        Some(std::time::Instant::now() - super::super::SPEAKER_ACTIVITY_HOLD);
+        Some(std::time::Instant::now() - std::time::Duration::from_millis(500));
     chat.update_realtime_footer();
     assert!(render_bottom_popup(&chat, /*width*/ 47).contains("voice ● listening"));
-    for (peak, expected) in [
-        (0, 0),
-        (1, 0),
-        (511, 0),
-        (512, 0),
-        (513, 1),
-        (4096, 3),
-        (6144, 4),
-        (6656, 4),
-        (6657, 5),
-        (8192, 5),
-        (32768, 5),
-        (u16::MAX, 5),
-    ] {
-        assert_eq!(
-            super::super::recording_controls::audio_meter_level(peak),
-            expected
-        );
-    }
-    for (peak, expected) in [(0, 0), (512, 0), (8192, 255), (u16::MAX, 255)] {
-        assert_eq!(
-            super::super::recording_controls::audio_meter_intensity(peak),
-            expected
-        );
-    }
-    assert_eq!(
-        super::super::recording_controls::audio_meter_level(/*peak*/ 542),
-        super::super::recording_controls::audio_meter_level(/*peak*/ 543)
-    );
-    assert!(
-        super::super::recording_controls::audio_meter_intensity(/*peak*/ 542)
-            < super::super::recording_controls::audio_meter_intensity(/*peak*/ 543)
-    );
 }
 
 #[tokio::test]
@@ -539,31 +377,6 @@ async fn stopping_voice_clears_recording_title_without_restoring_cleared_titles(
             (thread_title && !clear_title).then_some("voice session")
         );
     }
-}
-
-#[tokio::test]
-async fn startup_timeout_clears_recording_title_before_backend_closes() {
-    let (mut chat, _sender, _events, mut ops) = make_chatwidget_manual_with_sender().await;
-    activate_voice(&mut chat);
-    chat.local_settings.tui.animations = false;
-    chat.refresh_terminal_title();
-    assert_eq!(chat.last_terminal_title.as_deref(), Some("● project"));
-
-    chat.realtime_conversation.phase = RealtimeConversationPhase::Starting;
-    chat.on_realtime_webrtc_connected(
-        /*attempt_id*/ chat.realtime_conversation.attempt_id,
-        Err(codex_realtime_webrtc::ConnectionError::NegotiationTimedOut),
-    );
-
-    assert!(matches!(
-        ops.try_recv(),
-        Ok(AppCommand::RealtimeConversationStop { .. })
-    ));
-    assert_eq!(
-        chat.realtime_conversation.phase,
-        RealtimeConversationPhase::Stopping
-    );
-    assert_eq!(chat.last_terminal_title.as_deref(), Some("project"));
 }
 
 #[tokio::test]

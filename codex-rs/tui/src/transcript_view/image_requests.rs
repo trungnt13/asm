@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 use crate::history_cell::HistoryCell;
-use crate::pets::ImageProtocol;
+use crate::terminal_capabilities::images::ImageProtocol;
 use crate::transcript_image::PreparedImage;
 use crate::transcript_image::PreviewKind;
 use crate::transcript_image::TranscriptImage;

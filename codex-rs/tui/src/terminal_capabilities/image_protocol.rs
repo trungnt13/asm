@@ -1,62 +1,20 @@
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::path::PathBuf;
-use std::str::FromStr;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 use base64::Engine as _;
 use base64::engine::general_purpose;
 use crossterm::cursor::MoveTo;
 use crossterm::queue;
-use image::imageops::FilterType;
 use ratatui::layout::Rect;
 
-use super::sixel;
 use crate::terminal_capabilities::images::wrap_graphics_command;
 
 const ESC: &str = "\x1b";
 const ST: &str = "\x1b\\";
 const KITTY_CHUNK_SIZE: usize = 4096;
-const SIXEL_CACHE_VERSION: &str = "v2";
-pub(crate) use crate::terminal_capabilities::images::ImageProtocol;
-pub(crate) use crate::terminal_capabilities::images::PetImageSupport;
-#[cfg(test)]
-pub(crate) use crate::terminal_capabilities::images::PetImageUnsupportedReason;
-pub(crate) use crate::terminal_capabilities::images::detect_pet_image_support;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProtocolSelection {
-    Auto,
-    Kitty,
-    Sixel,
-}
-
-impl ProtocolSelection {
-    pub(crate) fn resolve(self) -> PetImageSupport {
-        match self {
-            Self::Kitty => PetImageSupport::Supported(ImageProtocol::Kitty),
-            Self::Sixel => PetImageSupport::Supported(ImageProtocol::Sixel),
-            Self::Auto => detect_pet_image_support(),
-        }
-    }
-}
-
-impl FromStr for ProtocolSelection {
-    type Err = anyhow::Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "auto" => Ok(Self::Auto),
-            "kitty" => Ok(Self::Kitty),
-            "sixel" => Ok(Self::Sixel),
-            other => bail!("unknown protocol {other}; expected auto, kitty, or sixel"),
-        }
-    }
-}
-
 pub fn kitty_delete_image(image_id: u32) -> String {
     wrap_graphics_command(&format!("{ESC}_Ga=d,d=I,i={image_id},q=2;{ST}"))
 }
@@ -156,33 +114,6 @@ fn kitty_image_id_arg(placement: KittyPlacement) -> String {
     }
 }
 
-pub fn sixel_frame(frame_path: &Path, cache_dir: &Path, height_px: u16) -> Result<PathBuf> {
-    fs::create_dir_all(cache_dir).with_context(|| format!("create {}", cache_dir.display()))?;
-
-    let stem = frame_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .context("frame path has no valid file stem")?;
-    let path = cache_dir.join(format!("{stem}_h{height_px}_{SIXEL_CACHE_VERSION}.six"));
-    if path.exists() {
-        return Ok(path);
-    }
-
-    let frame =
-        image::open(frame_path).with_context(|| format!("read {}", frame_path.display()))?;
-    let height = u32::from(height_px).max(1);
-    let width = ((u64::from(frame.width()) * u64::from(height)) / u64::from(frame.height()))
-        .try_into()
-        .unwrap_or(u32::MAX)
-        .max(1);
-    let rgba = frame.resize(width, height, FilterType::Lanczos3).to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let sixel = sixel::encode_rgba(&rgba.into_raw(), width, height)?;
-
-    fs::write(&path, sixel).with_context(|| format!("write {}", path.display()))?;
-    Ok(path)
-}
-
 #[cfg(test)]
 mod tests {
     use serial_test::serial;
@@ -240,77 +171,6 @@ mod tests {
             wrap_graphics_command("\x1b_Gx;\x1b\\"),
             "\x1bPtmux;\x1b\x1b_Gx;\x1b\x1b\\\x1b\\"
         );
-    }
-
-    #[test]
-    fn parses_protocol_selection() {
-        assert_eq!(
-            "auto".parse::<ProtocolSelection>().unwrap(),
-            ProtocolSelection::Auto
-        );
-        assert_eq!(
-            "kitty".parse::<ProtocolSelection>().unwrap(),
-            ProtocolSelection::Kitty
-        );
-        assert_eq!(
-            "sixel".parse::<ProtocolSelection>().unwrap(),
-            ProtocolSelection::Sixel
-        );
-    }
-
-    #[test]
-    fn auto_protocol_requires_virtual_placements_inside_tmux() {
-        const CHILD: &str = "CODEX_TUI_IMAGE_PLACEMENT_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            for (key, value) in [("TMUX", "session"), ("TMUX_PANE", "%0")] {
-                let status = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "pets::image_protocol::tests::auto_protocol_requires_virtual_placements_inside_tmux"])
-                    .env(CHILD, "1")
-                    .env_remove("TMUX")
-                    .env_remove("TMUX_PANE")
-                    .env(key, value)
-                    .status()
-                    .unwrap();
-                assert!(status.success(), "{key} placement check failed");
-            }
-            return;
-        }
-        assert_eq!(
-            ProtocolSelection::Auto.resolve(),
-            PetImageSupport::Unsupported(PetImageUnsupportedReason::RequiresVirtualPlacement)
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn explicit_protocol_still_resolves_inside_tmux() {
-        let _guard = EnvVarGuard::new("TMUX", Some("session"));
-
-        assert_eq!(
-            ProtocolSelection::Kitty.resolve(),
-            PetImageSupport::Supported(ImageProtocol::Kitty)
-        );
-        assert_eq!(
-            ProtocolSelection::Sixel.resolve(),
-            PetImageSupport::Supported(ImageProtocol::Sixel)
-        );
-    }
-
-    #[test]
-    fn sixel_frame_encodes_without_external_crate() {
-        let dir = tempfile::tempdir().unwrap();
-        let frame_path = dir.path().join("frame.png");
-        let rgba = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
-        rgba.save(&frame_path).unwrap();
-
-        let sixel_path =
-            sixel_frame(&frame_path, &dir.path().join("sixel"), /*height_px*/ 1).unwrap();
-        let sixel = fs::read_to_string(sixel_path).unwrap();
-
-        assert!(sixel.starts_with("\x1bP9;1;0q\"1;1;1;1"));
-        assert!(sixel.contains("#224;2;100;0;0"));
-        assert!(sixel.contains("#224@"));
-        assert!(sixel.ends_with("\x1b\\"));
     }
 
     #[test]

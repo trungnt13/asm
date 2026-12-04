@@ -31,7 +31,6 @@ cap-std = "3.4.6"
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, features = ["derive"] }
 codex-ansi-escape = { workspace = true }
-codex-api = { workspace = true }
 codex-prompts = { workspace = true }
 codex-app-server-client = { workspace = true }
 codex-app-server-daemon = { workspace = true }
@@ -53,7 +52,6 @@ codex-git-utils = { workspace = true }
 codex-http-client = { workspace = true }
 codex-login = { workspace = true }
 codex-statsig = { workspace = true }
-codex-mermaid = { workspace = true }
 codex-message-history = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-model-provider-info = { workspace = true }
@@ -61,7 +59,6 @@ codex-models-manager = { workspace = true }
 codex-otel = { workspace = true }
 codex-plugin = { workspace = true }
 codex-protocol = { workspace = true }
-codex-realtime-webrtc = { workspace = true }
 futures = { workspace = true }
 codex-rollout = { workspace = true }
 codex-sandboxing = { workspace = true }
@@ -133,8 +130,7 @@ toml_edit = { workspace = true }
 tracing = { workspace = true, features = ["log"] }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-syntect = { version = "5", default-features = false, features = ["parsing", "plist-load", "regex-onig"] }
-two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "plist-load", "regex-fancy"] }
 unicode-bidi = { workspace = true }
 unicode-linebreak = { workspace = true }
 unicode-segmentation = { workspace = true }
@@ -151,16 +147,12 @@ tokio-util = { workspace = true, features = ["time"] }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
 objc2 = "0.6.3"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDateFormatter", "NSEnumerator", "NSFormatter", "NSLocale", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = ["socket"] }
-wl-clipboard-rs = { workspace = true }
-# Keep the same executor features as the credential store, which also uses zbus.
-zbus = "4.4.0"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"
@@ -174,20 +166,17 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_RemoteDesktop",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 winsplit = "0.1"
 
-# Clipboard support via `arboard` is not available on Android/Termux.
-# Only include it for non-Android targets so the crate builds on Android.
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "linux")))'.dependencies]
 arboard = { workspace = true }
-
 
 [dev-dependencies]
 app_test_support = { workspace = true }

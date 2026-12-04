@@ -323,14 +323,14 @@ fn whole_user_turn_highlight_includes_bottom_padding() {
 }
 
 #[test]
-fn rendered_mermaid_copies_source() {
+fn plain_mermaid_copies_source() {
     let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(AgentMarkdownCell::new(
         "```mermaid\ngraph LR\nA --> B\n```".into(),
         Path::new("/"),
     ))];
     let mut view = TranscriptView::default();
     let buffer = render(&mut view, &cells, /*width*/ 50, /*height*/ 8);
-    assert!(!text(&buffer).contains("graph LR"));
+    assert!(text(&buffer).contains("graph LR"));
     view.begin_copy_mode(&cells, /*guard*/ None);
     view.move_copy_target(&cells, KeyCode::Up);
     assert_eq!(payload(&mut view, &cells), "graph LR\nA --> B\n");

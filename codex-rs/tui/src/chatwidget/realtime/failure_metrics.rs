@@ -8,18 +8,9 @@ use crate::chatwidget::ChatWidget;
 pub(crate) enum RealtimeFailureCause {
     AppServerDisconnect,
     AppServerRequest,
-    AudioControls,
-    AudioDevices,
-    AudioSession,
     Backend,
-    ConnectionUnknown,
-    HelperStartup,
-    NegotiationTimedOut,
     LocalRequest,
-    RuntimeInitialization,
-    Shutdown,
     SpeechDelivery,
-    Transport,
     TransportClosed,
     UnknownClose,
 }
@@ -29,40 +20,11 @@ impl RealtimeFailureCause {
         match self {
             Self::AppServerDisconnect => "app_server_disconnect",
             Self::AppServerRequest => "app_server_request",
-            Self::AudioControls => "audio_controls",
-            Self::AudioDevices => "audio_devices",
-            Self::AudioSession => "audio_session",
             Self::Backend => "backend",
-            Self::ConnectionUnknown => "connection_unknown",
-            Self::HelperStartup => "helper_startup",
-            Self::NegotiationTimedOut => "negotiation_timed_out",
             Self::LocalRequest => "local_request",
-            Self::RuntimeInitialization => "runtime_initialization",
-            Self::Shutdown => "shutdown",
             Self::SpeechDelivery => "speech_delivery",
-            Self::Transport => "transport",
             Self::TransportClosed => "transport_closed",
             Self::UnknownClose => "unknown_close",
-        }
-    }
-}
-
-impl From<codex_realtime_webrtc::ConnectionError> for RealtimeFailureCause {
-    fn from(error: codex_realtime_webrtc::ConnectionError) -> Self {
-        match error {
-            codex_realtime_webrtc::ConnectionError::NegotiationTimedOut => {
-                Self::NegotiationTimedOut
-            }
-            codex_realtime_webrtc::ConnectionError::Failed => Self::ConnectionUnknown,
-            codex_realtime_webrtc::ConnectionError::HelperStartup => Self::HelperStartup,
-            codex_realtime_webrtc::ConnectionError::RuntimeInitialization => {
-                Self::RuntimeInitialization
-            }
-            codex_realtime_webrtc::ConnectionError::Transport => Self::Transport,
-            codex_realtime_webrtc::ConnectionError::AudioDevices => Self::AudioDevices,
-            codex_realtime_webrtc::ConnectionError::AudioControls => Self::AudioControls,
-            codex_realtime_webrtc::ConnectionError::AudioSession => Self::AudioSession,
-            codex_realtime_webrtc::ConnectionError::Shutdown => Self::Shutdown,
         }
     }
 }

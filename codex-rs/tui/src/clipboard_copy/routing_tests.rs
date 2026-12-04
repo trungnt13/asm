@@ -1,7 +1,6 @@
-//! Clipboard routing, native ownership, and payload-boundary regressions.
+//! Clipboard routing and payload-boundary regressions.
 
 use super::ClipboardCopyMode;
-use super::ClipboardLease;
 use super::CopyEnvironment;
 use super::CopyFormat;
 use super::CopyOutcome;
@@ -35,11 +34,11 @@ fn local_tmux_preserves_native_html_when_terminal_silently_rejects_copy() {
                 ("**hello**", Some("<p><strong>hello</strong></p>\n"))
             );
             calls.borrow_mut().push("native");
-            Ok(Some(ClipboardLease::test()))
+            Ok(())
         },
         |_| panic!("native copy succeeded"),
     );
-    assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+    assert!(matches!(result, Ok(CopyOutcome::Copied)));
     assert_eq!(calls.into_inner(), vec!["native", "tmux"]);
 }
 
@@ -65,11 +64,11 @@ fn copy_uses_osc52_when_tmux_fails_even_if_native_copy_succeeds() {
         |text, html| {
             assert_eq!((text, html), ("hello", None));
             calls.borrow_mut().push("native");
-            Ok(Some(ClipboardLease::test()))
+            Ok(())
         },
         |_| panic!("native copy succeeded"),
     );
-    assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+    assert!(matches!(result, Ok(CopyOutcome::Copied)));
     assert_eq!(calls.into_inner(), vec!["native", "tmux", "osc52"]);
 }
 
@@ -105,14 +104,14 @@ fn terminal_only_copy_reports_the_send_result() {
             |_| panic!("must not write to the WSL clipboard"),
         );
         assert_eq!(
-            result.map(|outcome| outcome.store(&mut None)),
+            result.map(CopyStatus::from),
             send.map(|()| CopyStatus::Unconfirmed)
         );
     }
 }
 
 #[test]
-fn oversized_dev_container_copy_can_keep_native_ownership_without_confirming_delivery() {
+fn oversized_dev_container_copy_uses_native_without_confirming_delivery() {
     let environment = CopyEnvironment {
         terminal_copy: ClipboardCopyMode::PreferTerminal {
             client_buffer: true,
@@ -122,6 +121,7 @@ fn oversized_dev_container_copy_can_keep_native_ownership_without_confirming_del
     };
     for size in [OSC52_MAX_RAW_BYTES, OSC52_MAX_RAW_BYTES + 1] {
         let text = "x".repeat(size);
+        let mut used_native = false;
         let result = copy_to_clipboard_with(
             &text,
             CopyFormat::PlainText,
@@ -129,14 +129,14 @@ fn oversized_dev_container_copy_can_keep_native_ownership_without_confirming_del
             |_| Ok(()),
             |_| panic!("no OSC 52 fallback expected"),
             |actual, _| {
+                used_native = true;
                 assert_eq!(actual, text);
-                Ok(Some(ClipboardLease::test()))
+                Ok(())
             },
             |_| panic!("must not target the WSL clipboard"),
         );
-        let mut lease = None;
-        assert_eq!(result.unwrap().store(&mut lease), CopyStatus::Unconfirmed);
-        assert_eq!(lease.is_some(), size > OSC52_MAX_RAW_BYTES);
+        assert_eq!(result.map(CopyStatus::from), Ok(CopyStatus::Unconfirmed));
+        assert_eq!(used_native, size > OSC52_MAX_RAW_BYTES);
     }
 }
 
@@ -167,12 +167,12 @@ fn osc52_forwarding_runs_even_when_native_copy_succeeds() {
         |text, html| {
             assert_eq!((text, html), ("hello", None));
             calls.borrow_mut().push("native");
-            Ok(Some(ClipboardLease::test()))
+            Ok(())
         },
         |_| panic!("native copy succeeded"),
     );
 
-    assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+    assert!(matches!(result, Ok(CopyOutcome::Copied)));
     assert_eq!(calls.into_inner(), vec!["native", "osc52"]);
 }
 
@@ -200,11 +200,11 @@ fn oversized_tmux_copy_preserves_native_copy() {
             |actual, html| {
                 assert_eq!((actual, html), (text.as_str(), None));
                 calls.borrow_mut().push("native");
-                Ok(Some(ClipboardLease::test()))
+                Ok(())
             },
             |_| panic!("PowerShell fallback should not be needed"),
         );
-        assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(calls.into_inner(), expected_calls);
     }
 }
@@ -221,17 +221,6 @@ fn empty_copy_reports_failure_without_touching_clipboards() {
         |_| panic!("empty input must not reach PowerShell"),
     );
     insta::assert_snapshot!(result.err().expect("empty selection should fail"));
-}
-
-#[test]
-fn confirmed_copy_without_new_lease_preserves_native_ownership() {
-    let mut lease = Some(ClipboardLease::test());
-
-    assert_eq!(
-        CopyOutcome::Copied(None).store(&mut lease),
-        CopyStatus::Confirmed
-    );
-    assert!(lease.is_some());
 }
 
 #[test]

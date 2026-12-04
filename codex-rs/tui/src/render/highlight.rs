@@ -1,8 +1,7 @@
 //! Syntax highlighting engine for the TUI.
 //!
-//! Wraps [syntect] with the [two_face] grammar and theme bundles to provide
-//! ~250-language syntax highlighting and bundled color themes.  The module
-//! owns five process-global singletons:
+//! Uses Syntect’s default grammars and the legacy color themes.
+//! The module owns these process-global singletons:
 //!
 //! | Singleton | Type | Purpose |
 //! |---|---|---|
@@ -52,7 +51,6 @@ use syntect::parsing::Scope;
 use syntect::parsing::SyntaxReference;
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
-use two_face::theme::EmbeddedThemeName;
 
 #[path = "highlight_streaming.rs"]
 mod streaming;
@@ -82,15 +80,15 @@ const ANSI_ALPHA_DEFAULT: u8 = 0x01;
 const OPAQUE_ALPHA: u8 = 0xFF;
 
 fn syntax_set() -> &'static SyntaxSet {
-    SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
+    SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
-// NOTE: We intentionally do NOT emit a runtime diagnostic when an ANSI-family
-// theme (ansi, base16, base16-256) lacks the expected alpha-channel marker
-// encoding.  If the upstream two_face/syntect theme format changes, the
-// `ansi_themes_use_only_ansi_palette_colors` test will catch it at build
-// time — long before it reaches users.  A runtime warning would be
-// unactionable noise since users can't fix upstream themes.
+fn legacy_theme_set() -> &'static ThemeSet {
+    static THEMES: OnceLock<ThemeSet> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        syntect::dumps::from_binary(include_bytes!("../../assets/themes/legacy.themedump"))
+    })
+}
 
 /// Set the user-configured syntax theme override and codex home path.
 ///
@@ -157,45 +155,6 @@ pub(crate) fn validate_theme_name(name: Option<&str>, codex_home: Option<&Path>)
     ))
 }
 
-/// Map a kebab-case theme name to the corresponding `EmbeddedThemeName`.
-fn parse_theme_name(name: &str) -> Option<EmbeddedThemeName> {
-    match name {
-        "ansi" => Some(EmbeddedThemeName::Ansi),
-        "base16" => Some(EmbeddedThemeName::Base16),
-        "base16-eighties-dark" => Some(EmbeddedThemeName::Base16EightiesDark),
-        "base16-mocha-dark" => Some(EmbeddedThemeName::Base16MochaDark),
-        "base16-ocean-dark" => Some(EmbeddedThemeName::Base16OceanDark),
-        "base16-ocean-light" => Some(EmbeddedThemeName::Base16OceanLight),
-        "base16-256" => Some(EmbeddedThemeName::Base16_256),
-        "catppuccin-frappe" => Some(EmbeddedThemeName::CatppuccinFrappe),
-        "catppuccin-latte" => Some(EmbeddedThemeName::CatppuccinLatte),
-        "catppuccin-macchiato" => Some(EmbeddedThemeName::CatppuccinMacchiato),
-        "catppuccin-mocha" => Some(EmbeddedThemeName::CatppuccinMocha),
-        "coldark-cold" => Some(EmbeddedThemeName::ColdarkCold),
-        "coldark-dark" => Some(EmbeddedThemeName::ColdarkDark),
-        "dark-neon" => Some(EmbeddedThemeName::DarkNeon),
-        "dracula" => Some(EmbeddedThemeName::Dracula),
-        "github" => Some(EmbeddedThemeName::Github),
-        "gruvbox-dark" => Some(EmbeddedThemeName::GruvboxDark),
-        "gruvbox-light" => Some(EmbeddedThemeName::GruvboxLight),
-        "inspired-github" => Some(EmbeddedThemeName::InspiredGithub),
-        "1337" => Some(EmbeddedThemeName::Leet),
-        "monokai-extended" => Some(EmbeddedThemeName::MonokaiExtended),
-        "monokai-extended-bright" => Some(EmbeddedThemeName::MonokaiExtendedBright),
-        "monokai-extended-light" => Some(EmbeddedThemeName::MonokaiExtendedLight),
-        "monokai-extended-origin" => Some(EmbeddedThemeName::MonokaiExtendedOrigin),
-        "nord" => Some(EmbeddedThemeName::Nord),
-        "one-half-dark" => Some(EmbeddedThemeName::OneHalfDark),
-        "one-half-light" => Some(EmbeddedThemeName::OneHalfLight),
-        "solarized-dark" => Some(EmbeddedThemeName::SolarizedDark),
-        "solarized-light" => Some(EmbeddedThemeName::SolarizedLight),
-        "sublime-snazzy" => Some(EmbeddedThemeName::SublimeSnazzy),
-        "two-dark" => Some(EmbeddedThemeName::TwoDark),
-        "zenburn" => Some(EmbeddedThemeName::Zenburn),
-        _ => None,
-    }
-}
-
 /// Build the expected path for a custom theme file.
 fn custom_theme_path(name: &str, codex_home: &Path) -> PathBuf {
     codex_home.join("themes").join(format!("{name}.tmTheme"))
@@ -206,30 +165,17 @@ fn load_custom_theme(name: &str, codex_home: &Path) -> Option<Theme> {
     ThemeSet::get_theme(custom_theme_path(name, codex_home)).ok()
 }
 
-fn adaptive_default_theme_selection() -> (EmbeddedThemeName, &'static str) {
-    match crate::terminal_palette::default_bg() {
-        Some(bg) if crate::color::is_light(bg) => {
-            (EmbeddedThemeName::CatppuccinLatte, "catppuccin-latte")
-        }
-        _ => (EmbeddedThemeName::CatppuccinMocha, "catppuccin-mocha"),
-    }
-}
-
-fn adaptive_default_embedded_theme_name() -> EmbeddedThemeName {
-    adaptive_default_theme_selection().0
-}
-
-/// Return the kebab-case name of the adaptive default syntax theme selected
-/// from terminal background lightness.
+/// Select the bundled theme that matches the terminal background.
 pub(crate) fn adaptive_default_theme_name() -> &'static str {
-    adaptive_default_theme_selection().1
+    match crate::terminal_palette::default_bg() {
+        Some(bg) if crate::color::is_light(bg) => "catppuccin-latte",
+        _ => "catppuccin-mocha",
+    }
 }
 
 /// Build the theme from current override/default-theme settings.
 /// Extracted from the old `theme()` init closure so it can be reused.
 fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) -> Theme {
-    let ts = two_face::theme::extra();
-
     // Honor user-configured theme if valid.
     if let Some(name) = name {
         if let Some(theme) = resolve_theme_by_name(name, codex_home) {
@@ -238,7 +184,7 @@ fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) ->
         tracing::debug!("Theme \"{name}\" not recognized; using default theme");
     }
 
-    ts.get(adaptive_default_embedded_theme_name()).clone()
+    legacy_theme_set().themes[adaptive_default_theme_name()].clone()
 }
 
 /// Build the theme from current override/default-theme settings.
@@ -410,10 +356,8 @@ pub(crate) fn configured_theme_name() -> String {
 /// Resolve a theme name to a `Theme` (bundled or custom). Returns `None`
 /// when the name is unknown and no matching `.tmTheme` file exists.
 pub(crate) fn resolve_theme_by_name(name: &str, codex_home: Option<&Path>) -> Option<Theme> {
-    let ts = two_face::theme::extra();
-    // Bundled theme?
-    if let Some(embedded) = parse_theme_name(name) {
-        return Some(ts.get(embedded).clone());
+    if let Some(theme) = legacy_theme_set().themes.get(name) {
+        return Some(theme.clone());
     }
     // Custom .tmTheme file?
     if let Some(home) = codex_home
@@ -432,15 +376,16 @@ pub(crate) struct ThemeEntry {
     /// Kebab-case identifier used for config persistence and theme resolution.
     pub name: String,
     /// `true` when this entry was discovered from a `.tmTheme` file on disk
-    /// rather than the embedded two-face bundle.
+    /// rather than the embedded theme bundle.
     pub is_custom: bool,
 }
 
 /// List all available theme names: bundled themes + custom `.tmTheme` files
 /// found in `{codex_home}/themes/`.
 pub(crate) fn list_available_themes(codex_home: Option<&Path>) -> Vec<ThemeEntry> {
-    let mut entries: Vec<ThemeEntry> = BUILTIN_THEME_NAMES
-        .iter()
+    let mut entries: Vec<ThemeEntry> = legacy_theme_set()
+        .themes
+        .keys()
         .map(|name| ThemeEntry {
             name: name.to_string(),
             is_custom: false,
@@ -489,40 +434,6 @@ pub(crate) fn list_available_themes(codex_home: Option<&Path>) -> Vec<ThemeEntry
 }
 
 /// All 32 bundled theme names in kebab-case, ordered alphabetically.
-const BUILTIN_THEME_NAMES: &[&str] = &[
-    "1337",
-    "ansi",
-    "base16",
-    "base16-256",
-    "base16-eighties-dark",
-    "base16-mocha-dark",
-    "base16-ocean-dark",
-    "base16-ocean-light",
-    "catppuccin-frappe",
-    "catppuccin-latte",
-    "catppuccin-macchiato",
-    "catppuccin-mocha",
-    "coldark-cold",
-    "coldark-dark",
-    "dark-neon",
-    "dracula",
-    "github",
-    "gruvbox-dark",
-    "gruvbox-light",
-    "inspired-github",
-    "monokai-extended",
-    "monokai-extended-bright",
-    "monokai-extended-light",
-    "monokai-extended-origin",
-    "nord",
-    "one-half-dark",
-    "one-half-light",
-    "solarized-dark",
-    "solarized-light",
-    "sublime-snazzy",
-    "two-dark",
-    "zenburn",
-];
 
 // -- Style conversion (syntect -> ratatui) ------------------------------------
 
@@ -608,12 +519,11 @@ fn convert_style(syn_style: SyntectStyle) -> Style {
 
 /// Try to find a syntect `SyntaxReference` for the given language identifier.
 ///
-/// two-face's extended syntax set (~250 languages) resolves most names and
-/// extensions directly.  We only patch the few aliases it cannot handle.
+/// Resolves common language aliases before falling back to plain text.
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     let ss = syntax_set();
 
-    // Aliases that two-face does not resolve on its own.
+    // Preserve common aliases that are not grammar names.
     let normalized = lang.to_ascii_lowercase();
     let patched = match normalized.as_str() {
         "csharp" | "c-sharp" => "c#",
@@ -1280,11 +1190,8 @@ mod tests {
 
     #[test]
     fn find_syntax_resolves_languages_and_aliases() {
-        // Languages resolved directly by two-face's extended syntax set.
         let languages = [
             "javascript",
-            "typescript",
-            "tsx",
             "python",
             "ruby",
             "rust",
@@ -1293,27 +1200,20 @@ mod tests {
             "cpp",
             "yaml",
             "bash",
-            "kotlin",
             "markdown",
             "sql",
             "lua",
-            "zig",
-            "swift",
             "java",
             "c#",
-            "elixir",
             "haskell",
             "scala",
-            "dart",
             "r",
             "perl",
             "php",
             "html",
             "css",
             "json",
-            "toml",
             "xml",
-            "dockerfile",
         ];
         for lang in languages {
             assert!(
@@ -1323,8 +1223,7 @@ mod tests {
         }
         // Common file extensions.
         let extensions = [
-            "rs", "py", "js", "ts", "rb", "go", "sh", "md", "yml", "kt", "ex", "hs", "pl", "php",
-            "css", "html", "cs",
+            "rs", "py", "js", "rb", "go", "sh", "md", "yml", "hs", "pl", "php", "css", "html", "cs",
         ];
         for ext in extensions {
             assert!(
@@ -1332,7 +1231,7 @@ mod tests {
                 "find_syntax({ext:?}) returned None"
             );
         }
-        // Patched aliases that two-face cannot resolve on its own.
+        // Aliases that Syntect does not resolve on its own.
         for alias in [
             "csharp", "c-sharp", "cu", "cuh", "cppm", "CPPM", "cxxm", "CxXm", "ixx", "IXX",
             "golang", "python3", "shell",
@@ -1452,69 +1351,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_theme_name_covers_all_variants() {
-        let known = [
-            ("ansi", EmbeddedThemeName::Ansi),
-            ("base16", EmbeddedThemeName::Base16),
-            (
-                "base16-eighties-dark",
-                EmbeddedThemeName::Base16EightiesDark,
-            ),
-            ("base16-mocha-dark", EmbeddedThemeName::Base16MochaDark),
-            ("base16-ocean-dark", EmbeddedThemeName::Base16OceanDark),
-            ("base16-ocean-light", EmbeddedThemeName::Base16OceanLight),
-            ("base16-256", EmbeddedThemeName::Base16_256),
-            ("catppuccin-frappe", EmbeddedThemeName::CatppuccinFrappe),
-            ("catppuccin-latte", EmbeddedThemeName::CatppuccinLatte),
-            (
-                "catppuccin-macchiato",
-                EmbeddedThemeName::CatppuccinMacchiato,
-            ),
-            ("catppuccin-mocha", EmbeddedThemeName::CatppuccinMocha),
-            ("coldark-cold", EmbeddedThemeName::ColdarkCold),
-            ("coldark-dark", EmbeddedThemeName::ColdarkDark),
-            ("dark-neon", EmbeddedThemeName::DarkNeon),
-            ("dracula", EmbeddedThemeName::Dracula),
-            ("github", EmbeddedThemeName::Github),
-            ("gruvbox-dark", EmbeddedThemeName::GruvboxDark),
-            ("gruvbox-light", EmbeddedThemeName::GruvboxLight),
-            ("inspired-github", EmbeddedThemeName::InspiredGithub),
-            ("1337", EmbeddedThemeName::Leet),
-            ("monokai-extended", EmbeddedThemeName::MonokaiExtended),
-            (
-                "monokai-extended-bright",
-                EmbeddedThemeName::MonokaiExtendedBright,
-            ),
-            (
-                "monokai-extended-light",
-                EmbeddedThemeName::MonokaiExtendedLight,
-            ),
-            (
-                "monokai-extended-origin",
-                EmbeddedThemeName::MonokaiExtendedOrigin,
-            ),
-            ("nord", EmbeddedThemeName::Nord),
-            ("one-half-dark", EmbeddedThemeName::OneHalfDark),
-            ("one-half-light", EmbeddedThemeName::OneHalfLight),
-            ("solarized-dark", EmbeddedThemeName::SolarizedDark),
-            ("solarized-light", EmbeddedThemeName::SolarizedLight),
-            ("sublime-snazzy", EmbeddedThemeName::SublimeSnazzy),
-            ("two-dark", EmbeddedThemeName::TwoDark),
-            ("zenburn", EmbeddedThemeName::Zenburn),
-        ];
-        for (kebab, expected) in &known {
-            assert_eq!(
-                parse_theme_name(kebab),
-                Some(*expected),
-                "parse_theme_name({kebab:?}) did not return expected variant"
-            );
+    fn legacy_theme_names_resolve_without_custom_files() {
+        for name in ["ansi", "catppuccin-latte", "catppuccin-mocha", "nord"] {
+            assert!(resolve_theme_by_name(name, /*codex_home*/ None).is_some());
         }
-    }
-
-    #[test]
-    fn parse_theme_name_returns_none_for_unknown() {
-        assert_eq!(parse_theme_name("nonexistent-theme"), None);
-        assert_eq!(parse_theme_name(""), None);
+        assert!(resolve_theme_by_name("nonexistent-theme", /*codex_home*/ None).is_none());
     }
 
     #[test]
@@ -1634,69 +1475,6 @@ mod tests {
             actual, expected,
             "theme entries should be stable and sorted case-insensitively across built-in and custom themes"
         );
-    }
-
-    #[test]
-    fn parse_theme_name_is_exhaustive() {
-        use two_face::theme::EmbeddedLazyThemeSet;
-
-        // Every variant in the embedded set must be reachable via parse_theme_name.
-        let all_variants = EmbeddedLazyThemeSet::theme_names();
-
-        // Guard: if two-face adds themes, this test forces us to update the mapping.
-        assert_eq!(
-            all_variants.len(),
-            32,
-            "two-face theme count changed — update parse_theme_name"
-        );
-
-        // Build the set of variants reachable through our kebab-case mapping.
-        let kebab_names = [
-            "ansi",
-            "base16",
-            "base16-eighties-dark",
-            "base16-mocha-dark",
-            "base16-ocean-dark",
-            "base16-ocean-light",
-            "base16-256",
-            "catppuccin-frappe",
-            "catppuccin-latte",
-            "catppuccin-macchiato",
-            "catppuccin-mocha",
-            "coldark-cold",
-            "coldark-dark",
-            "dark-neon",
-            "dracula",
-            "github",
-            "gruvbox-dark",
-            "gruvbox-light",
-            "inspired-github",
-            "1337",
-            "monokai-extended",
-            "monokai-extended-bright",
-            "monokai-extended-light",
-            "monokai-extended-origin",
-            "nord",
-            "one-half-dark",
-            "one-half-light",
-            "solarized-dark",
-            "solarized-light",
-            "sublime-snazzy",
-            "two-dark",
-            "zenburn",
-        ];
-        let mapped: Vec<EmbeddedThemeName> = kebab_names
-            .iter()
-            .map(|k| parse_theme_name(k).unwrap_or_else(|| panic!("unmapped kebab name: {k}")))
-            .collect();
-
-        // Every variant from two-face must appear in our mapped set.
-        for variant in all_variants {
-            assert!(
-                mapped.contains(variant),
-                "EmbeddedThemeName::{variant:?} has no kebab-case mapping in parse_theme_name"
-            );
-        }
     }
 }
 

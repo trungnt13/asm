@@ -25,38 +25,6 @@ use serde::Serialize;
 use serde::Serializer;
 use serde_json::Value;
 
-/// Keeps ICE credentials out of command diagnostics and session recordings.
-/// Convert back to a string only at the media signaling boundary.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct RealtimeSdp(String);
-
-impl From<String> for RealtimeSdp {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<RealtimeSdp> for String {
-    fn from(value: RealtimeSdp) -> Self {
-        value.0
-    }
-}
-
-impl fmt::Debug for RealtimeSdp {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("<redacted>")
-    }
-}
-
-impl Serialize for RealtimeSdp {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str("<redacted>")
-    }
-}
-
 /// Keeps spoken answers out of command diagnostics and session recordings.
 /// Convert back to a string only at the app-server signaling boundary.
 #[derive(Clone, PartialEq, Eq)]
@@ -112,11 +80,6 @@ pub(crate) enum CloudSubmissionIntent {
 pub(crate) enum AppCommand {
     Interrupt,
     CleanBackgroundTerminals,
-    RealtimeConversationStart {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        offer_sdp: RealtimeSdp,
-    },
     RealtimeConversationStop {
         thread_id: ThreadId,
     },

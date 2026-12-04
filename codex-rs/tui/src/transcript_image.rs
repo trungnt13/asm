@@ -21,8 +21,8 @@ use image::RgbaImage;
 use ratatui::layout::Rect;
 
 use crate::image_decode::Preview;
-use crate::pets::ImageProtocol;
-use crate::pets::KittyPlacement;
+use crate::terminal_capabilities::image_protocol::KittyPlacement;
+use crate::terminal_capabilities::images::ImageProtocol;
 
 // Separate from the two image ids reserved for pets (0xC0DE and 0xC0DF).
 pub(crate) const FIRST_IMAGE_ID: u32 = 0xC100;
@@ -252,17 +252,19 @@ impl TranscriptImage {
                     DynamicImage::ImageRgba8(cropped).write_to(&mut png, ImageFormat::Png)?;
                     png.flush()?;
                     let transmit = if self.protocol == ImageProtocol::KittyLocalFile {
-                        crate::pets::kitty_transmit_png_file_with_id
+                        crate::terminal_capabilities::image_protocol::kitty_transmit_png_file_with_id
                     } else {
-                        crate::pets::kitty_transmit_png_with_id
+                        crate::terminal_capabilities::image_protocol::kitty_transmit_png_with_id
                     };
                     let command = transmit(png.path(), self.columns, area.height, placement)?;
                     file = (self.protocol == ImageProtocol::KittyLocalFile).then_some(png);
                     command.into_bytes()
                 }
-                ImageProtocol::Sixel => {
-                    crate::pets::encode_rgba(cropped.as_raw(), cropped.width(), cropped.height())?
-                }
+                ImageProtocol::Sixel => crate::terminal_capabilities::sixel::encode_rgba(
+                    cropped.as_raw(),
+                    cropped.width(),
+                    cropped.height(),
+                )?,
             })
         })();
         let Ok(payload) = payload else {

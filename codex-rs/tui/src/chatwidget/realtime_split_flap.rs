@@ -23,17 +23,6 @@ const TILE_SETTLE_DURATION: Duration = Duration::from_millis(180);
 const TILE_AFTERGLOW_DURATION: Duration = Duration::from_millis(135);
 const FLAP_SAMPLE_WINDOW: usize = 24;
 
-/// Four bounded, calibrated amplitude samples; this is not frequency analysis.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct VoiceAmplitudeHistory([usize; 4]);
-
-impl VoiceAmplitudeHistory {
-    pub(super) fn push(&mut self, level: usize) {
-        self.0.rotate_left(/*mid*/ 1);
-        self.0[3] = level.min(/*other*/ 5);
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct SplitFlapTranscriptCell {
     inner: Box<dyn HistoryCell>,

@@ -51,26 +51,20 @@ async fn detect() -> Option<MotionMode> {
 async fn detect() -> Option<MotionMode> {
     // A missing or unresponsive session bus must not hold up terminal startup.
     tokio::time::timeout(std::time::Duration::from_millis(/*millis*/ 250), async {
-        let connection = zbus::Connection::session().await.ok()?;
-        let proxy = zbus::Proxy::new(
-            &connection,
+        let value = crate::desktop_dbus::call(
             "org.freedesktop.portal.Desktop",
             "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
+            "org.freedesktop.portal.Settings.ReadOne",
+            &["org.freedesktop.appearance", "reduced-motion"],
         )
-        .await
-        .ok()?;
-        let value: zbus::zvariant::OwnedValue = proxy
-            .call("ReadOne", &("org.freedesktop.appearance", "reduced-motion"))
-            .await
-            .ok()?;
-        let value = u32::try_from(value).ok()?;
+        .await?;
         // The portal specifies that unknown values mean no preference.
-        Some(if value == 1 {
-            MotionMode::Reduced
-        } else {
-            MotionMode::Animated
-        })
+        let value: u32 = value
+            .strip_prefix("(<uint32 ")?
+            .strip_suffix(">,)")?
+            .parse()
+            .ok()?;
+        Some(MotionMode::from_animations_enabled(value != 1))
     })
     .await
     .ok()

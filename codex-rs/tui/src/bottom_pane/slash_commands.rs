@@ -71,6 +71,7 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
         .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
         .filter(|(_, cmd)| flags.worktrees_enabled || *cmd != SlashCommand::Worktree)
         .filter(|(_, cmd)| flags.voice_command_enabled || *cmd != SlashCommand::Voice)
+        .filter(|(_, cmd)| *cmd != SlashCommand::Pets)
         .filter(|(_, cmd)| {
             flags.daybreak_command_description.is_some() || *cmd != SlashCommand::Daybreak
         })
@@ -105,19 +106,21 @@ pub(crate) fn commands_for_popup(
     commands
 }
 
-/// Find a single built-in command by a recognized name or alias, after applying feature gating.
+/// Look up a built-in command by name or alias.
 ///
-/// Side-conversation and token-activity gating are intentionally enforced by dispatch rather than
-/// command lookup so a typed command can produce a specific unavailable message while the popup
-/// still hides it.
+/// Dispatch can explain why a hidden command is unavailable.
 pub(crate) fn find_builtin_command(name: &str, flags: BuiltinCommandFlags) -> Option<SlashCommand> {
     let cmd = SlashCommand::from_str(name).ok().or_else(|| {
         let repeated_os = name.strip_prefix('g')?.strip_suffix("al")?;
         (!repeated_os.is_empty() && repeated_os.bytes().all(|byte| byte == b'o'))
             .then_some(SlashCommand::Goal)
     })?;
+    if cmd == SlashCommand::Pets {
+        return Some(cmd);
+    }
     builtins_for_input(BuiltinCommandFlags {
         token_activity_command_enabled: true,
+        voice_command_enabled: true,
         daybreak_command_description: Some(""),
         side_conversation_active: false,
         ..flags
@@ -301,10 +304,14 @@ mod tests {
     }
 
     #[test]
-    fn voice_command_is_hidden_when_disabled() {
+    fn hidden_voice_command_resolves_for_the_unsupported_message() {
         let mut flags = all_enabled_flags();
         flags.voice_command_enabled = false;
-        assert_eq!(find_builtin_command("voice", flags), None);
+        assert_eq!(
+            find_builtin_command("voice", flags),
+            Some(SlashCommand::Voice)
+        );
+        assert!(!has_slash_command_prefix("voice", flags, &[]));
     }
 
     #[test]

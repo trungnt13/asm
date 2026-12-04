@@ -3,7 +3,7 @@
 use super::LogicalLine;
 use super::TextLayout;
 use crate::history_cell::HistoryCell;
-use crate::pets::ImageProtocol;
+use crate::terminal_capabilities::images::ImageProtocol;
 use crate::terminal_hyperlinks::project_hyperlink_columns;
 use crate::terminal_hyperlinks::source_text_width;
 use crate::transcript_image::PreviewKind;

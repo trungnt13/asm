@@ -106,7 +106,7 @@ enum RenderContent {
 
 /// Shared scrolling and interaction state for compact and detailed transcript presentations.
 pub(crate) struct TranscriptView {
-    pub(crate) image_protocol: Option<crate::pets::ImageProtocol>,
+    pub(crate) image_protocol: Option<crate::terminal_capabilities::images::ImageProtocol>,
     pub(crate) bidi_layout: bool,
     pub(crate) agent_links: Option<crate::backend_id::BackendId>,
     pub(crate) document_links: bool,

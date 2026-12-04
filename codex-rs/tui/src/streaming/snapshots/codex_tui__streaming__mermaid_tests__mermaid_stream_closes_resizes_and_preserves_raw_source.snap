@@ -13,41 +13,19 @@ A["Codex reply<br/>completed"] --> B["Rendered in Ghostty"]
 ---
 
 Before.
-┌─────────────┐  ┌─────────────────────┐
-│ Codex reply │  │ Rendered in Ghostty │
-│ completed   │  │                     │
-└┬────────────┘  └┬────────────────────┘
- │                ▲
- │                │
- │                │
- │                │
- └────────────────┘
+flowchart LR
+A["Codex reply<br/>completed"] --> B["Rendered in Ghostty"]
 
 ---
 
 Before.
-┌─────────────┐  ┌─────────────────────┐
-│ Codex reply │  │ Rendered in Ghostty │
-│ completed   │  │                     │
-└┬────────────┘  └┬────────────────────┘
- │                ▲
- │                │
- │                │
- │                │
- └────────────────┘
+flowchart LR
+A["Codex reply<br/>completed"] --> B["Rendered in Ghostty"]
 After.
 
 ---
 
 Before.
-This
-Mermaid
-diagram
-doesn't
-fit the
-current
-terminal
-width.
 flowchart LR
 A["Codex reply<br/>completed"] --> B["Rendered in Ghostty"]
 After.
@@ -66,13 +44,6 @@ After.
 ---
 
 Before.
-┌─────────────┐  ┌─────────────────────┐
-│ Codex reply │  │ Rendered in Ghostty │
-│ completed   │  │                     │
-└┬────────────┘  └┬────────────────────┘
- │                ▲
- │                │
- │                │
- │                │
- └────────────────┘
+flowchart LR
+A["Codex reply<br/>completed"] --> B["Rendered in Ghostty"]
 After.

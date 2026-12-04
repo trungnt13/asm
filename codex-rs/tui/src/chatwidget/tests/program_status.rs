@@ -9,27 +9,12 @@ use pretty_assertions::assert_eq;
 #[tokio::test]
 async fn program_status_tracks_live_results_and_resolved_approvals() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.install_test_ambient_pet_for_tests(/*animations_enabled*/ false);
-    let status = |chat: &mut ChatWidget| {
-        chat.pre_draw_tick();
-        let area = ratatui::layout::Rect::new(
-            /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 24,
-        );
-        // Inspect the selected sprite even when an approval modal covers it.
-        let draw = chat
-            .ambient_pet
-            .as_ref()
-            .unwrap()
-            .draw_request(area, area.bottom())
-            .unwrap();
-        let status = chat.desired_program_status();
-        format!("{status:?} {}", draw.frame.display())
-    };
+    let status = |chat: &ChatWidget| format!("{:?}", chat.desired_program_status());
     // MCP startup alone is idle, even if a turn starts before the server is ready.
     notify_mcp_status(&mut chat, "slow", McpServerStartupState::Starting);
-    let mut statuses = vec![status(&mut chat)];
+    let mut statuses = vec![status(&chat)];
     handle_turn_started(&mut chat, "status-turn");
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     notify_mcp_status(&mut chat, "slow", McpServerStartupState::Ready);
     handle_exec_approval_request(
         &mut chat,
@@ -50,21 +35,21 @@ async fn program_status_tracks_live_results_and_resolved_approvals() {
             available_decisions: None,
         },
     );
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     handle_turn_completed(&mut chat, "status-turn", /*duration_ms*/ None);
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     // Reloading MCP must leave the unread result in place throughout the round.
     notify_mcp_status(&mut chat, "slow", McpServerStartupState::Starting);
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     notify_mcp_status(&mut chat, "slow", McpServerStartupState::Ready);
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     chat.acknowledge_program_status();
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     handle_turn_started(&mut chat, "cancelled-turn");
     handle_turn_interrupted(&mut chat, "cancelled-turn");
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     handle_turn_started(&mut chat, "failed-turn");
     chat.handle_server_notification(
         ServerNotification::TurnCompleted(TurnCompletedNotification {
@@ -78,21 +63,21 @@ async fn program_status_tracks_live_results_and_resolved_approvals() {
         }),
         /*replay_kind*/ None,
     );
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     chat.acknowledge_program_status();
-    statuses.push(status(&mut chat));
+    statuses.push(status(&chat));
     insta::assert_snapshot!(statuses.join("\n"), @r"
-    Idle frame-0.png
-    Working frame-56.png
-    Blocked(Permission) frame-48.png
-    Working frame-56.png
-    Done frame-64.png
-    Done frame-64.png
-    Done frame-64.png
-    Idle frame-0.png
-    Idle frame-0.png
-    Error frame-40.png
-    Idle frame-0.png
+    Idle
+    Working
+    Blocked(Permission)
+    Working
+    Done
+    Done
+    Done
+    Idle
+    Idle
+    Error
+    Idle
     ");
 }
 

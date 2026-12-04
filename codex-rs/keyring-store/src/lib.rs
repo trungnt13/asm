@@ -58,9 +58,6 @@ mod error_display_tests;
 
 mod error_kind;
 
-#[cfg(target_os = "linux")]
-mod secret_service_read;
-
 impl From<CredentialStoreError> for std::io::Error {
     fn from(error: CredentialStoreError) -> Self {
         Self::new(error_kind::classify(&error), error)
@@ -77,15 +74,27 @@ pub trait KeyringStore: Debug + Send + Sync {
 #[derive(Debug, Clone, Copy)]
 pub struct DefaultKeyringStore;
 
+fn open_entry(service: &str, account: &str) -> Result<Entry, CredentialStoreError> {
+    let entry = Entry::new(service, account).map_err(CredentialStoreError::new)?;
+    #[cfg(target_os = "linux")]
+    if entry.get_credential().is::<keyring::mock::MockCredential>() {
+        // With no native backend, keyring falls back to a mock that discards saved secrets.
+        let error = std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "OS keyring storage is unsupported on Linux in ASM; use file storage instead",
+        );
+        return Err(CredentialStoreError::new(KeyringError::PlatformFailure(
+            Box::new(error),
+        )));
+    }
+    Ok(entry)
+}
+
 impl KeyringStore for DefaultKeyringStore {
     fn load(&self, service: &str, account: &str) -> Result<Option<String>, CredentialStoreError> {
         trace!("keyring.load start");
-        let entry = Entry::new(service, account).map_err(CredentialStoreError::new)?;
-        #[cfg(target_os = "linux")]
-        let password = secret_service_read::get_password(&entry, service, account);
-        #[cfg(not(target_os = "linux"))]
-        let password = entry.get_password();
-        match password {
+        let entry = open_entry(service, account)?;
+        match entry.get_password() {
             Ok(password) => {
                 trace!("keyring.load success");
                 Ok(Some(password))
@@ -103,7 +112,7 @@ impl KeyringStore for DefaultKeyringStore {
 
     fn save(&self, service: &str, account: &str, value: &str) -> Result<(), CredentialStoreError> {
         trace!("keyring.save start");
-        let entry = Entry::new(service, account).map_err(CredentialStoreError::new)?;
+        let entry = open_entry(service, account)?;
         match entry.set_password(value) {
             Ok(()) => {
                 trace!("keyring.save success");
@@ -118,7 +127,7 @@ impl KeyringStore for DefaultKeyringStore {
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, CredentialStoreError> {
         trace!("keyring.delete start");
-        let entry = Entry::new(service, account).map_err(CredentialStoreError::new)?;
+        let entry = open_entry(service, account)?;
         match entry.delete_credential() {
             Ok(()) => {
                 trace!("keyring.delete success");

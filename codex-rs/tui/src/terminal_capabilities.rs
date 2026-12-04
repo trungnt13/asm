@@ -2,9 +2,11 @@
 //! Keep identity heuristics and probe interpretation private. Callers request capabilities
 //! independently so rendering never starts an input probe or freezes live session settings.
 
+pub(crate) mod image_protocol;
 pub(crate) mod images;
 pub(crate) mod keyboard_modes;
 mod resize_reflow_cap;
+pub(crate) mod sixel;
 #[cfg(unix)]
 mod terminal_identity;
 pub(crate) mod terminal_probe;
@@ -40,11 +42,6 @@ pub(crate) fn is_wsl_session() -> bool {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn is_wsl_session() -> bool {
     false
-}
-
-/// Image paste can invoke the Windows clipboard helper for this session.
-pub(crate) fn needs_image_paste_worker() -> bool {
-    is_wsl_session()
 }
 
 pub(crate) fn is_ssh_session() -> bool {
@@ -337,6 +334,10 @@ pub(crate) fn paste_owner() -> PasteOwner {
 mod primary;
 #[cfg(target_os = "linux")]
 pub(crate) use primary::detect_primary_selection;
+#[cfg(target_os = "linux")]
+pub(crate) use primary::local_primary_session;
+#[cfg(target_os = "linux")]
+pub(crate) use primary::x11_primary_available;
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn detect_primary_selection() -> std::sync::Arc<std::sync::atomic::AtomicBool> {

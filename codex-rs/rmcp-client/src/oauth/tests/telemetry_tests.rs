@@ -17,7 +17,9 @@ fn policy_and_pinned_operations_keep_distinct_outcomes_and_originator() -> Resul
         return Ok(());
     }
     let _env = TempCodexHome::new();
-    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    keyring::set_default_credential_builder(
+        Box::<crate::enterprise_oauth_login::tests::TestKeyring>::default(),
+    );
     let metrics = test_metrics()?;
     let store = MockKeyringStore::default();
     let tokens = sample_tokens();
@@ -53,7 +55,7 @@ fn policy_and_pinned_operations_keep_distinct_outcomes_and_originator() -> Resul
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                // The SDK mock is empty; this probe must emit exactly one pinned observation.
+                // The injected test keyring is empty; this probe must emit exactly one pinned observation.
                 assert_eq!(
                     snapshot.reload(
                         &tokens.server_name,

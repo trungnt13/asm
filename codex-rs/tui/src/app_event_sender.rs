@@ -82,14 +82,9 @@ impl AppEventSender {
             && !matches!(
                 &event,
                 AppEvent::CodexOp(
-                    AppCommand::RealtimeConversationStart { .. }
-                        | AppCommand::RealtimeConversationStop { .. }
+                    AppCommand::RealtimeConversationStop { .. }
                         | AppCommand::RealtimeConversationSpeech { .. }
-                ) | AppEvent::RealtimeWebrtcOfferCreated { .. }
-                    | AppEvent::RealtimeWebrtcConnected { .. }
-                    | AppEvent::StopRealtimeConversation { .. }
-                    | AppEvent::RealtimeSessionLockStopped { .. }
-                    | AppEvent::RealtimeConversationStateChanged
+                ) | AppEvent::RealtimeConversationStateChanged
                     | AppEvent::BackgroundVoiceError { .. }
                     | AppEvent::SyncThreadGitBranch { .. }
                     | AppEvent::RefreshRateLimits { .. }

@@ -230,8 +230,16 @@ jobs:
           if [[ "$BUILD_JOBS" != 0 ]]; then build_args+=(--jobs "$BUILD_JOBS"); fi
           cargo build "${build_args[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
-      - name: Prepare Bazel for Linux voice
+      # A new dispatch can resume a candidate pinned before the voice cutover.
+      - name: Detect a candidate that still builds Linux voice
+        id: legacy_voice
         if: ${{ contains(matrix.target, 'linux-musl') && steps.platform.outputs.uploaded != 'true' && steps.platform.outputs.recovered != 'true' && steps.find.outputs.reuse != 'true' }}
+        run: |
+          if grep -Fq '.github/scripts/package-asm-linux-voice.sh' "${GITHUB_WORKSPACE}/.github/scripts/package-asm-release.py"; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare Bazel for legacy Linux voice builds
+        if: ${{ steps.legacy_voice.outputs.required == 'true' }}
         uses: ./.github/actions/prepare-bazel-ci
         with:
           target: x86_64-unknown-linux-gnu

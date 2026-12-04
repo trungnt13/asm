@@ -1478,19 +1478,10 @@ fn markdown_mark_can_start_on_a_list_with_no_item_text() {
 }
 
 #[test]
-fn markdown_mark_fences_rendered_mermaid_as_plain_code() {
-    let (mut view, cells) = marked_markdown_at(
-        "```mermaid\nflowchart LR\nA[Start] --> B[Finish]\n```",
-        /*width*/ 80,
-        "Finish",
-    );
-    let text = view.selected_text(&cells).unwrap();
-    let body = text
-        .strip_prefix("```\n")
-        .and_then(|text| text.strip_suffix("\n```"))
-        .unwrap();
-    assert!(body.contains("Start") && body.contains("Finish"));
-    assert!(!body.contains("flowchart LR"));
+fn markdown_mark_preserves_mermaid_source_and_language() {
+    let source = "```mermaid\nflowchart LR\nA[Start] --> B[Finish]\n```";
+    let (mut view, cells) = marked_markdown_at(source, /*width*/ 80, "Finish");
+    assert_eq!(view.selected_text(&cells).as_deref(), Some(source));
 }
 
 #[test]

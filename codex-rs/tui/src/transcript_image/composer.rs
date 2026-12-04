@@ -21,7 +21,7 @@ use super::terminal_cell_size;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::bottom_pane::TextArea;
 use crate::image_decode::Preview;
-use crate::pets::ImageProtocol;
+use crate::terminal_capabilities::images::ImageProtocol;
 use crate::tui::FrameRequester;
 
 // Six columns by three rows is square with typical 8 × 16 pixel cells.

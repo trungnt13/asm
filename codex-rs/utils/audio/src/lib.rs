@@ -10,17 +10,13 @@ use codex_protocol::models::ResponseItem;
 use codex_utils_cache::BlockingLruCache;
 use codex_utils_cache::sha1_digest;
 use codex_utils_string::approx_token_count;
-use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::formats::TrackType;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
 use tracing::warn;
+
+mod duration;
 
 const AUDIO_PROCESSING_ERROR_PLACEHOLDER: &str =
     "audio content omitted because it could not be processed";
@@ -251,11 +247,11 @@ fn estimate_audio_token_count_without_cache(audio_url: &str) -> usize {
     let Ok((mime, bytes)) = decode_audio(audio_url) else {
         return approx_token_count(audio_url);
     };
-    decoded_audio_token_count(mime, bytes, audio_url)
+    decoded_audio_token_count(mime, &bytes, audio_url)
 }
 
-fn decoded_audio_token_count(mime: &str, bytes: Vec<u8>, audio_url: &str) -> usize {
-    let Some(duration_seconds) = audio_duration_seconds(mime, bytes) else {
+fn decoded_audio_token_count(mime: &str, bytes: &[u8], audio_url: &str) -> usize {
+    let Some(duration_seconds) = duration::estimate_seconds(mime, bytes) else {
         return approx_token_count(audio_url);
     };
     let token_count = (duration_seconds * f64::from(AUDIO_TOKENS_PER_SECOND)).ceil();
@@ -266,42 +262,13 @@ fn decoded_audio_token_count(mime: &str, bytes: Vec<u8>, audio_url: &str) -> usi
     }
 }
 
-fn audio_duration_seconds(canonical_mime: &str, bytes: Vec<u8>) -> Option<f64> {
-    let media_source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-    let mut hint = Hint::new();
-    hint.mime_type(canonical_mime);
-    let format = match symphonia::default::get_probe().probe(
-        &hint,
-        media_source,
-        FormatOptions::default(),
-        MetadataOptions::default(),
-    ) {
-        Ok(format) => format,
-        Err(error) => {
-            tracing::trace!(%error, "failed to read audio duration for token estimation");
-            return None;
-        }
-    };
-    let track = format.default_track(TrackType::Audio)?;
-    let timing = track.time_base.zip(track.duration).or_else(|| {
-        format
-            .media_info()
-            .time_base
-            .zip(format.media_info().duration)
-    });
-    let (time_base, duration) = timing?;
-    let duration_seconds =
-        duration.get() as f64 * f64::from(time_base.numer.get()) / f64::from(time_base.denom.get());
-    duration_seconds.is_finite().then_some(duration_seconds)
-}
-
 /// Validate the data URL and measure its decoded duration in the same pass.
 pub fn prepare_and_measure_inline_audio(
     audio_url: &mut String,
 ) -> Result<usize, AudioPreparationError> {
     let (mime, bytes) = decode_audio(audio_url)?;
     normalize_validated_header(audio_url, mime);
-    Ok(decoded_audio_token_count(mime, bytes, audio_url))
+    Ok(decoded_audio_token_count(mime, &bytes, audio_url))
 }
 
 fn prepare_audio(audio_url: &mut String) -> Result<(), AudioPreparationError> {

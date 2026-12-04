@@ -9,17 +9,13 @@
 //! Wayland clipboard, but host delivery remains unconfirmed. Other sessions also copy natively
 //! because terminal writes have no delivery acknowledgement.
 //!
-//! On Linux, X11 and some Wayland compositors require the process that wrote the
-//! clipboard to keep its handle open. `ClipboardLease` wraps the `arboard::Clipboard`
-//! so the copy worker can retain it for the lifetime of the TUI. On other platforms the lease
-//! is always `None`.
-//!
-//! Empty selections fail without modifying a clipboard.
-//! Markdown copies also offer HTML on the native clipboard. Terminal and WSL
-//! fallbacks retain the original text. Terminal writes are unacknowledged requests,
-//! so callers must distinguish them from confirmed native clipboard writes.
+//! Linux clipboard helpers hold selection ownership themselves.
+//! Markdown copies also offer HTML on macOS and Windows.
+//! Terminal writes are requests, not confirmation of delivery.
 //! Image paste lives in `clipboard_paste`.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
 pub(crate) mod primary;
 pub(crate) mod worker;
 mod wsl;
@@ -48,23 +44,17 @@ pub(crate) enum CopyFormat {
     MarkdownSelection(Arc<str>),
 }
 
-/// Host delivery status and any native clipboard ownership to retain.
 pub(crate) enum CopyOutcome {
-    Copied(Option<ClipboardLease>),
-    Unconfirmed(Option<ClipboardLease>),
+    Copied,
+    Unconfirmed,
 }
 
-impl CopyOutcome {
-    /// Replace native ownership only when a backend supplies a new lease.
-    pub(crate) fn store(self, lease: &mut Option<ClipboardLease>) -> CopyStatus {
-        let (status, next_lease) = match self {
-            Self::Copied(next) => (CopyStatus::Confirmed, next),
-            Self::Unconfirmed(next) => (CopyStatus::Unconfirmed, next),
-        };
-        if let Some(next) = next_lease {
-            *lease = Some(next);
+impl From<CopyOutcome> for CopyStatus {
+    fn from(outcome: CopyOutcome) -> Self {
+        match outcome {
+            CopyOutcome::Copied => Self::Confirmed,
+            CopyOutcome::Unconfirmed => Self::Unconfirmed,
         }
-        status
     }
 }
 
@@ -94,13 +84,11 @@ impl CopyStatus {
 /// Herdr, Rex, or SSH. A terminal send is best effort and does not confirm clipboard delivery.
 /// Terminal forwarding may replace native HTML with plain text.
 ///
-/// Store the outcome to retain native ownership even when host delivery is unconfirmed.
-///
 /// OSC 52 is supported by kitty, WezTerm, iTerm2, Ghostty, and others.
 fn copy_to_clipboard(
     text: &str,
     format: CopyFormat,
-    begin_delivery: impl Fn() -> Result<(), String>,
+    setup: &worker::CopySetup,
     osc52: impl Fn(&str) -> Result<(), String>,
 ) -> Result<CopyOutcome, String> {
     let wsl_deadline = std::time::Instant::now() + std::time::Duration::from_secs(/*secs*/ 5);
@@ -110,18 +98,19 @@ fn copy_to_clipboard(
         forwarded_x11: capabilities.forwarded_x11,
         wsl_session: is_wsl_session(),
     };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
     let native_copy = {
-        // Bound WSL native setup: even initialization can block forever.
-        let clipboard = (environment.uses_native(text) && !environment.wsl_session)
-            .then(arboard::Clipboard::new);
+        let clipboard = environment.uses_native(text).then(arboard::Clipboard::new);
         move |text: &str, html: Option<&str>| {
-            let clipboard = match clipboard {
-                Some(clipboard) => clipboard.map_err(|e| format!("clipboard unavailable: {e}"))?,
-                None => wsl::native_clipboard()?,
-            };
+            let clipboard = clipboard
+                .ok_or("clipboard unavailable")?
+                .map_err(|error| format!("clipboard unavailable: {error}"))?;
             arboard_copy(clipboard, text, html)
         }
+    };
+    #[cfg(target_os = "linux")]
+    let native_copy = |text: &str, _html: Option<&str>| {
+        linux::copy(text, worker::PasteSource::Clipboard, &setup.cancel)
     };
     #[cfg(target_os = "android")]
     let native_copy = |_text: &str, _html: Option<&str>| {
@@ -129,46 +118,22 @@ fn copy_to_clipboard(
     };
     // Decide before propagating setup success or failure: either result could otherwise
     // start a native write or fallback long after the user abandoned this request.
-    begin_delivery()?;
+    setup.begin_delivery()?;
     copy_to_clipboard_with(
         text,
+        #[cfg(not(target_os = "linux"))]
         format,
+        #[cfg(target_os = "linux")]
+        {
+            drop(format);
+            CopyFormat::PlainText
+        },
         environment,
         copy_to_client_buffer,
         osc52,
         native_copy,
         |text| wsl::copy(text, wsl_deadline),
     )
-}
-
-/// Keeps a platform clipboard owner alive when the backend requires one.
-///
-/// On Linux/X11 and some Wayland compositors, clipboard contents are served by the
-/// owning process. Dropping the `arboard::Clipboard` before the user pastes causes
-/// the content to vanish. Store this lease on a session-lived owner so closing a
-/// transient overlay does not release the clipboard contents. On non-Linux native paths and OSC 52
-/// paths the lease is `None` — those backends do not require process-lifetime
-/// ownership.
-pub(crate) struct ClipboardLease {
-    #[cfg(target_os = "linux")]
-    _clipboard: Option<arboard::Clipboard>,
-}
-
-impl ClipboardLease {
-    #[cfg(target_os = "linux")]
-    fn native_linux(clipboard: arboard::Clipboard) -> Self {
-        Self {
-            _clipboard: Some(clipboard),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test() -> Self {
-        Self {
-            #[cfg(target_os = "linux")]
-            _clipboard: None,
-        }
-    }
 }
 
 /// Inputs to clipboard routing, independent of terminal identity.
@@ -199,7 +164,7 @@ fn copy_to_clipboard_with(
     environment: CopyEnvironment,
     client_buffer_copy_fn: impl Fn(&str) -> Result<(), String>,
     osc52_copy_fn: impl Fn(&str) -> Result<(), String>,
-    arboard_copy_fn: impl FnOnce(&str, Option<&str>) -> Result<Option<ClipboardLease>, String>,
+    native_copy_fn: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
     wsl_copy_fn: impl Fn(&str) -> Result<(), String>,
 ) -> Result<CopyOutcome, String> {
     if text.is_empty() {
@@ -240,21 +205,21 @@ fn copy_to_clipboard_with(
                 Some(crate::clipboard_html::render_markdown(&source))
             }
         };
-        arboard_copy_fn(text, html.as_deref()).map_err(|error| format!("native clipboard: {error}"))
+        native_copy_fn(text, html.as_deref()).map_err(|error| format!("native clipboard: {error}"))
     };
     if matches!(
         environment.terminal_copy,
         ClipboardCopyMode::PreferTerminal { .. }
     ) {
-        // Wayland may be shared with the host, but arboard can fall back to private X11.
+        // Wayland may be shared with the host; a private X11 fallback is not confirmation.
         return if environment.uses_native(text) {
-            native_copy().map(CopyOutcome::Unconfirmed)
+            native_copy().map(|()| CopyOutcome::Unconfirmed)
         } else {
-            terminal_copy().map(|()| CopyOutcome::Unconfirmed(None))
+            terminal_copy().map(|()| CopyOutcome::Unconfirmed)
         };
     }
     let native_result = if environment.wsl_session && !environment.forwarded_x11 {
-        wsl_copy_fn(text).map(|()| None).or_else(|windows_error| {
+        wsl_copy_fn(text).or_else(|windows_error| {
             native_copy().map_err(|native_error| {
                 format!("Windows clipboard: {windows_error}; {native_error}")
             })
@@ -262,17 +227,15 @@ fn copy_to_clipboard_with(
     } else {
         native_copy()
     };
-    // Copy natively first: an X11 SelectionClear from a terminal write can otherwise
-    // race with arboard reusing its ownership window and clear the new native data.
     // Persistent multiplexer sessions may gain remote clients after Codex starts, so still
     // forward even when no SSH variables were inherited or native copying succeeded.
     let terminal_result =
         (environment.terminal_copy != ClipboardCopyMode::FallbackOsc52).then(terminal_copy);
     match native_result {
-        Ok(lease) => Ok(CopyOutcome::Copied(lease)),
+        Ok(()) => Ok(CopyOutcome::Copied),
         Err(native_error) => terminal_result
             .unwrap_or_else(terminal_copy)
-            .map(|()| CopyOutcome::Unconfirmed(None))
+            .map(|()| CopyOutcome::Unconfirmed)
             .map_err(|terminal_error| {
                 format!("{native_error}; terminal clipboard: {terminal_error}")
             }),
@@ -280,54 +243,87 @@ fn copy_to_clipboard_with(
 }
 
 /// Write to the native clipboard. The TUI owns any process-wide stderr redirection.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
 fn arboard_copy(
     mut clipboard: arboard::Clipboard,
     text: &str,
     html: Option<&str>,
-) -> Result<Option<ClipboardLease>, String> {
+) -> Result<(), String> {
     match html {
         Some(html) => clipboard
             .set_html(html, Some(text))
             .or_else(|_| clipboard.set_text(text)),
         None => clipboard.set_text(text),
     }
-    .map_err(|e| format!("failed to set clipboard text: {e}"))?;
-    // Linux clipboard owners must stay alive until the user pastes.
-    #[cfg(target_os = "linux")]
-    {
-        Ok(Some(ClipboardLease::native_linux(clipboard)))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(None)
-    }
+    .map_err(|e| format!("failed to set clipboard text: {e}"))
 }
 
-/// Write text to the clipboard via the OSC 52 terminal escape sequence.
+/// Send the OSC 52 request without writing to redirected stdout.
 fn write_osc52(sequence: &str) -> Result<(), String> {
+    use std::io::IsTerminal as _;
+
     #[cfg(unix)]
     {
-        match std::fs::OpenOptions::new().write(true).open("/dev/tty") {
-            Ok(tty) => match write_osc52_to_writer(tty, sequence) {
-                Ok(()) => return Ok(()),
-                Err(err) => tracing::debug!(
-                    "failed to write OSC 52 to /dev/tty: {err}; falling back to stdout"
-                ),
-            },
-            Err(err) => {
-                tracing::debug!("failed to open /dev/tty for OSC 52: {err}; falling back to stdout")
-            }
-        }
-    }
+        use std::os::unix::fs::OpenOptionsExt as _;
 
-    write_osc52_to_writer(std::io::stdout().lock(), sequence)
+        // A stopped or congested terminal must not freeze the input loop.
+        let tty = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open("/dev/tty");
+        #[cfg(target_os = "linux")]
+        let tty = tty.or_else(|error| {
+            if !std::io::stdout().is_terminal() {
+                return Err(error);
+            }
+            // Reopen the PTY instead of changing stdout's shared file status flags.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open("/proc/self/fd/1")
+        });
+        #[cfg(not(target_os = "linux"))]
+        if tty.is_err() && std::io::stdout().is_terminal() {
+            return write_osc52_to_writer(std::io::stdout().lock(), sequence);
+        }
+        let tty = tty.map_err(|error| format!("failed to open terminal for OSC 52: {error}"))?;
+        write_osc52_to_writer(tty, sequence)
+    }
+    #[cfg(not(unix))]
+    {
+        let stdout = std::io::stdout();
+        if !stdout.is_terminal() {
+            return Err("OSC 52 requires a terminal".into());
+        }
+        write_osc52_to_writer(stdout.lock(), sequence)
+    }
 }
 
 fn write_osc52_to_writer(mut writer: impl Write, sequence: &str) -> Result<(), String> {
-    writer
-        .write_all(sequence.as_bytes())
-        .map_err(|e| format!("failed to write OSC 52: {e}"))?;
+    let mut remaining = sequence.as_bytes();
+    #[cfg(unix)]
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(/*millis*/ 25);
+    while !remaining.is_empty() {
+        match writer.write(remaining) {
+            Ok(0) => return Err("short OSC 52 terminal write".into()),
+            Ok(n) => remaining = &remaining[n..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            #[cfg(unix)]
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(/*millis*/ 1));
+            }
+            Err(error) => {
+                if remaining.len() < sequence.len() {
+                    // Cancel an incomplete terminal string rather than sending its terminator.
+                    let _ = writer.write(b"\x18");
+                }
+                return Err(format!("failed to write OSC 52: {error}"));
+            }
+        }
+    }
     writer
         .flush()
         .map_err(|e| format!("failed to flush OSC 52: {e}"))
@@ -461,11 +457,11 @@ mod tests {
             },
             |_| Ok(()),
             |_| Ok(()),
-            |_, _| Ok(Some(super::ClipboardLease::test())),
+            |_, _| Ok(()),
             |_| panic!("forwarded X11 must not write to the Windows host clipboard"),
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
     }
 
     #[test]
@@ -489,7 +485,7 @@ mod tests {
             },
             |_, _| {
                 native_calls.set(native_calls.get() + 1);
-                Ok(None)
+                Ok(())
             },
             |_| {
                 wsl_calls.set(wsl_calls.get() + 1);
@@ -497,7 +493,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(tmux_calls.get(), 0);
         assert_eq!(osc_calls.get(), 1);
         assert_eq!(native_calls.get(), 0);
@@ -565,7 +561,7 @@ mod tests {
             },
             |_, _| {
                 native_calls.set(native_calls.get() + 1);
-                Ok(None)
+                Ok(())
             },
             |_| {
                 wsl_calls.set(wsl_calls.get() + 1);
@@ -573,7 +569,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(tmux_calls.get(), 1);
         assert_eq!(osc_calls.get(), 0);
         assert_eq!(native_calls.get(), 0);
@@ -600,7 +596,7 @@ mod tests {
             },
             |_, _| {
                 native_calls.set(native_calls.get() + 1);
-                Ok(None)
+                Ok(())
             },
             |_| {
                 wsl_calls.set(wsl_calls.get() + 1);
@@ -608,7 +604,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(tmux_calls.get(), 1);
         assert_eq!(osc_calls.get(), 1);
         assert_eq!(native_calls.get(), 0);
@@ -649,7 +645,7 @@ mod tests {
             },
             |_, _| {
                 native_calls.set(native_calls.get() + 1);
-                Ok(Some(super::ClipboardLease::test()))
+                Ok(())
             },
             |_| {
                 wsl_calls.set(wsl_calls.get() + 1);
@@ -657,7 +653,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(osc_calls.get(), 0);
         assert_eq!(native_calls.get(), 1);
         assert_eq!(wsl_calls.get(), 0);
@@ -687,11 +683,11 @@ mod tests {
                     |_| panic!("native copy should succeed"),
                     |actual_text, actual_html| {
                         assert_eq!((actual_text, actual_html), (text, html));
-                        Ok(Some(super::ClipboardLease::test()))
+                        Ok(())
                     },
                     |_| Err("Windows clipboard unavailable".into()),
                 );
-                assert!(matches!(result, Ok(CopyOutcome::Copied(Some(_)))));
+                assert!(matches!(result, Ok(CopyOutcome::Copied)));
             }
         }
     }
@@ -721,7 +717,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed)));
         assert_eq!(osc_calls.get(), 1);
         assert_eq!(native_calls.get(), 1);
         assert_eq!(wsl_calls.get(), 0);
@@ -758,7 +754,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed)));
         assert_eq!(tmux_calls.get(), 1);
         assert_eq!(osc_calls.get(), 0);
         assert_eq!(native_calls.get(), 1);
@@ -789,7 +785,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Copied(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Copied)));
         assert_eq!(osc_calls.get(), 0);
         assert_eq!(native_calls.get(), 0);
         assert_eq!(wsl_calls.get(), 1);
@@ -819,7 +815,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed(None))));
+        assert!(matches!(result, Ok(CopyOutcome::Unconfirmed)));
         assert_eq!(osc_calls.get(), 1);
         assert_eq!(native_calls.get(), 1);
         assert_eq!(wsl_calls.get(), 1);

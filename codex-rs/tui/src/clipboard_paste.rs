@@ -1,14 +1,14 @@
 //! Read and persist pasted images on the TUI host. A pending image owns its temporary
 //! file until the originating composer accepts it into the session's image registry.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod helper_output;
 pub(crate) mod image_job;
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod text;
 #[cfg(windows)]
 mod windows;
-#[cfg(target_os = "linux")]
-mod wsl_image;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -148,14 +148,19 @@ pub struct PastedImageInfo {
 }
 
 /// Read the first clipboard image and encode it as a PNG attachment.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
 pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
     let _span = tracing::debug_span!("paste_image_as_png").entered();
     tracing::debug!("attempting clipboard image read");
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|e| PasteImageError::ClipboardUnavailable(e.to_string()))?;
-    let image = read_clipboard_image(&mut clipboard)?;
+    encode_image_as_png(read_clipboard_image(&mut clipboard)?)
+}
 
+#[cfg(not(target_os = "android"))]
+fn encode_image_as_png(
+    image: image::DynamicImage,
+) -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
     let span = tracing::debug_span!("encode_image", byte_length = tracing::field::Empty).entered();
     let mut png = std::io::Cursor::new(Vec::new());
     image
@@ -170,7 +175,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
     Ok((png.into_inner(), info))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
 fn read_clipboard_image(
     clipboard: &mut arboard::Clipboard,
 ) -> Result<image::DynamicImage, PasteImageError> {
@@ -200,18 +205,7 @@ fn read_clipboard_image(
 
     let _span = tracing::debug_span!("get_image").entered();
     let bitmap = clipboard.get_image().map_err(|e| {
-        // X11 owners such as xclip can answer a PNG request with a text type,
-        // which arboard reports as Unknown. A malformed PNG can also coexist with text.
-        if cfg!(target_os = "linux")
-            && matches!(
-                e,
-                arboard::Error::Unknown { .. } | arboard::Error::ConversionFailure
-            )
-        {
-            PasteImageError::ImageReadFailed(e.to_string())
-        } else if cfg!(any(windows, target_os = "linux"))
-            && !matches!(e, arboard::Error::ContentNotAvailable)
-        {
+        if cfg!(windows) && !matches!(e, arboard::Error::ContentNotAvailable) {
             PasteImageError::ClipboardUnavailable(e.to_string())
         } else {
             PasteImageError::NoImage(e.to_string())
@@ -233,7 +227,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
     ))
 }
 
-/// WSL can read the Windows clipboard even when arboard cannot.
+/// WSL can read the Windows clipboard when the Linux desktop has no image.
 #[cfg(target_os = "linux")]
 fn try_wsl_clipboard_fallback(
     error: PasteImageError,
@@ -307,7 +301,7 @@ exec "$exe" "$@"
         command
             .current_dir("/")
             .args(["-NoProfile", "-Command", script]);
-        let Some(output) = runtime.block_on(wsl_image::read_command(
+        let Some(output) = runtime.block_on(helper_output::read_command(
             command,
             deadline,
             cancel,
