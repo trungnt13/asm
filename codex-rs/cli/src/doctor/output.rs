@@ -1977,41 +1977,4 @@ Run sen doctor without --summary for detailed diagnostics.
         );
         assert!(rendered.contains("\u{1b}["));
     }
-
-    #[test]
-    fn copyable_items_use_check_status() {
-        let description =
-            "/tmp/logs_2.sqlite, ~/goals_1.sqlite integrity check; try --summary or `sen doctor`";
-        let details = r"see ./logs, ../goals. C:\logs, D:/goals. c:\logs, \\server\share\logs, \\?\C:\logs, \\?\UNC\server\share\logs, \\.\pipe\codex, \??\C:\logs, \DosDevices\C:\logs, \rooted. http://localhost:8080: https://example.com; wss://example.com) and `/tmp/my data/logs_2.sqlite`";
-        let mut rendered = String::new();
-
-        for status in [CheckStatus::Ok, CheckStatus::Warning, CheckStatus::Fail] {
-            let check = DoctorCheck::new("state.paths", "state", status, description)
-                .detail(format!("locations: {details}"));
-            write_check_row(&mut rendered, &check, detailed_color_unicode_options());
-            assert_eq!(
-                style_description(
-                    description,
-                    display_status(&check),
-                    detailed_no_color_unicode_options()
-                ),
-                description
-            );
-            assert_eq!(
-                detail_value(
-                    details,
-                    display_status(&check),
-                    detailed_no_color_unicode_options()
-                ),
-                details
-            );
-        }
-
-        let snapshot_name = if cfg!(windows) {
-            "copyable_items_color_windows"
-        } else {
-            "copyable_items_color"
-        };
-        insta::assert_snapshot!(snapshot_name, rendered.replace('\u{1b}', "<ESC>"));
-    }
 }

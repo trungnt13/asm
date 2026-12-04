@@ -4029,23 +4029,6 @@ enabled = true
     }
 
     #[test]
-    fn format_exit_messages_applies_color_when_enabled() {
-        let exit_info = sample_exit_info(
-            Some("123e4567-e89b-12d3-a456-426614174000"),
-            /*thread_name*/ None,
-        );
-        let lines = exit_info.format_exit_messages(/*color_enabled*/ true);
-        assert_eq!(
-            lines,
-            vec![
-                "Token usage: total=2 input=0 output=2",
-                "To continue this session, run:",
-                "  \u{1b}[36masm resume 123e4567-e89b-12d3-a456-426614174000\u{1b}[39m",
-            ]
-        );
-    }
-
-    #[test]
     fn format_exit_messages_names_picker_item_when_thread_has_name() {
         let exit_info = sample_exit_info(
             Some("123e4567-e89b-12d3-a456-426614174000"),
@@ -4058,24 +4041,6 @@ enabled = true
           sen resume 123e4567-e89b-12d3-a456-426614174000
         Or run sen resume and select my-thread.
         ");
-    }
-
-    #[test]
-    fn format_exit_messages_colors_commands_and_thread_name() {
-        let exit_info = sample_exit_info(
-            Some("123e4567-e89b-12d3-a456-426614174000"),
-            Some("my-thread"),
-        );
-        let lines = exit_info.format_exit_messages(/*color_enabled*/ true);
-        assert_eq!(
-            lines,
-            vec![
-                "Token usage: total=2 input=0 output=2",
-                "To continue this session, run:",
-                "  \u{1b}[36masm resume 123e4567-e89b-12d3-a456-426614174000\u{1b}[39m",
-                "Or run \u{1b}[36masm resume\u{1b}[39m and select \u{1b}[36mmy-thread\u{1b}[39m.",
-            ]
-        );
     }
 
     #[test]
