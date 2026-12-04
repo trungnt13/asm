@@ -1,6 +1,7 @@
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
 use crate::context::world_state::WorldStateSnapshot;
+use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
 use codex_protocol::openai_models::NativeRuntime;
@@ -97,6 +98,7 @@ impl Checkpoint {
 pub(super) enum RuntimeProcess {
     Claude(ClaudeRuntime),
     Cursor(Box<CursorRuntime>),
+    Agy(AgyRuntime),
 }
 
 impl RuntimeProcess {
@@ -104,6 +106,7 @@ impl RuntimeProcess {
         match self {
             Self::Claude(runtime) => runtime.shutdown().await,
             Self::Cursor(runtime) => runtime.shutdown().await,
+            Self::Agy(runtime) => runtime.shutdown().await,
         }
     }
 
@@ -111,6 +114,7 @@ impl RuntimeProcess {
         match self {
             Self::Claude(runtime) => runtime.diagnostic_snapshot(),
             Self::Cursor(runtime) => runtime.diagnostic_snapshot(),
+            Self::Agy(_) => serde_json::Value::Null,
         }
     }
 }
@@ -233,6 +237,23 @@ impl ExternalSession {
         use anyhow::Context;
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
+        if runtime == NativeRuntime::Agy {
+            let conversation_id = match session {
+                SessionStart::New { .. } => None,
+                SessionStart::Resume { id } => Some(id),
+                SessionStart::Fork { .. } => anyhow::bail!("AGY requires a portable handoff"),
+            };
+            let options = codex_external_runtime::AgyOptions {
+                cwd: checkpoint.cwd.clone(),
+                hook_root: bridge.directory().join("agy-policy"),
+                model: model.to_owned(),
+                effort: checkpoint.effort.clone(),
+                conversation_id,
+                system_instructions,
+                mcp_server: bridge.agy_mcp_server(),
+            };
+            return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
+        }
         if runtime == NativeRuntime::CursorAgent {
             let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);
             let resume = match session {
@@ -377,7 +398,7 @@ pub(crate) struct RuntimeSlot {
 #[derive(Default)]
 pub(super) struct AdditionalContextBaseline {
     pub(super) rendered: Option<std::sync::Arc<WorldStateSnapshot>>,
-    pub(super) cursor_submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
+    pub(super) submitted: Option<std::sync::Arc<WorldStateSnapshot>>,
 }
 
 impl Default for RuntimeSlot {
@@ -424,7 +445,7 @@ impl RuntimeSlot {
                         RuntimeProcess::Claude(runtime) => {
                             runtime.has_background_work() || runtime.has_unprojected_activity()
                         }
-                        RuntimeProcess::Cursor(_) => false,
+                        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => false,
                     }
             })
     }

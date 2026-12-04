@@ -1,6 +1,7 @@
 //! Run persistent sessions with the Claude CLI and Cursor SDK.
 //! Callers serialize turns and provide each runtime's tool boundary.
 
+mod agy;
 mod claude;
 mod claude_owner;
 mod claude_steering;
@@ -9,6 +10,8 @@ mod cursor;
 mod frames;
 mod process;
 
+pub use agy::AgyOptions;
+pub use agy::AgyRuntime;
 pub use claude::ClaudeOptions;
 pub use claude::ClaudeSession;
 pub use claude::ClaudeSessionKind;

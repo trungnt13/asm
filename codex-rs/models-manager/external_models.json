@@ -566,6 +566,29 @@
       "input_modalities": ["text"],
       "context_window": 272000,
       "max_context_window": 983040
+    },
+    {
+      "slug": "agy/gemini-4-neon",
+      "display_name": "Gemini 4 Neon · Agy",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        { "effort": "low", "description": "Low native reasoning effort" },
+        { "effort": "medium", "description": "Medium native reasoning effort" },
+        { "effort": "high", "description": "High native reasoning effort" },
+        { "effort": "xhigh", "description": "Extra-high native reasoning effort" }
+      ],
+      "shell_type": "unified_exec",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 112,
+      "model_messages": { "instructions_template": "Use the ASM Code Mode tools for workspace work and collaboration." },
+      "supports_reasoning_summary_parameter": false,
+      "support_verbosity": false,
+      "truncation_policy": { "mode": "tokens", "limit": 10000 },
+      "experimental_supported_tools": [],
+      "input_modalities": ["text", "image"],
+      "multi_agent_version": "v2",
+      "multi_agent_tools_in_code_mode": true
     }
   ]
 }

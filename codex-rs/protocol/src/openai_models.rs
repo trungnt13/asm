@@ -1183,12 +1183,13 @@ impl ModelInfo {
 pub enum NativeRuntime {
     ClaudeCode,
     CursorAgent,
+    Agy,
 }
 
 impl NativeRuntime {
     /// Returns the runtime and its native model suffix for a runtime model ID.
     pub fn for_model(model: &str) -> Option<(Self, &str)> {
-        [Self::ClaudeCode, Self::CursorAgent]
+        [Self::ClaudeCode, Self::CursorAgent, Self::Agy]
             .into_iter()
             .find_map(|runtime| {
                 let native_model = model.strip_prefix(runtime.id())?.strip_prefix('/')?;
@@ -1201,6 +1202,7 @@ impl NativeRuntime {
         match self {
             Self::ClaudeCode => "claude-code",
             Self::CursorAgent => "cursor-agent",
+            Self::Agy => "agy",
         }
     }
 
@@ -1208,6 +1210,7 @@ impl NativeRuntime {
         match self {
             Self::ClaudeCode => "Claude",
             Self::CursorAgent => "Cursor",
+            Self::Agy => "Antigravity",
         }
     }
 }

@@ -310,6 +310,7 @@ impl StatusReport {
             let owner = match runtime {
                 NativeRuntime::ClaudeCode => "Claude Code",
                 NativeRuntime::CursorAgent => "Cursor Agent",
+                NativeRuntime::Agy => "Antigravity",
             };
             format!("{owner}-managed (ASM sandbox and approvals do not apply)")
         } else {

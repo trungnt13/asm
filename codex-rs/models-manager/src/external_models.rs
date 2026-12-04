@@ -29,6 +29,21 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             });
         }
     }
+    if let Some(neon) = catalog
+        .models
+        .iter()
+        .find(|entry| entry.model.slug == "agy/gemini-4-neon")
+    {
+        catalog.models.push(Entry {
+            model_provider: None,
+            model: ModelInfo {
+                slug: "agy/gemini-4-hydrogen".into(),
+                display_name: "Gemini 4 Hydrogen · Agy".into(),
+                priority: 114,
+                ..neon.model.clone()
+            },
+        });
+    }
     catalog
 });
 

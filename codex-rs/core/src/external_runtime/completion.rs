@@ -31,7 +31,8 @@ pub(super) async fn complete_response(
     let result = outcome.result.unwrap_or(Value::Null);
     let settings = &turn.initial_settings;
     let cursor = native_runtime == NativeRuntime::CursorAgent;
-    if has_result && !cursor && stream.results.is_empty() {
+    let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
+    if has_result && cumulative_usage && stream.results.is_empty() {
         stream.results.push(result.clone());
     }
     let mut budget_error = None;
@@ -70,7 +71,7 @@ pub(super) async fn complete_response(
             budget_error.get_or_insert(error);
         }
     }
-    if !has_result && !cursor {
+    if !has_result && cumulative_usage {
         runtime.usage_baseline = None;
     }
     if cursor {
@@ -89,7 +90,7 @@ pub(super) async fn complete_response(
         budget_error = record_cursor_usage(session, turn, result["uuid"].as_str(), usage)
             .await
             .err();
-    } else {
+    } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
                 .as_i64()
@@ -202,7 +203,7 @@ pub(super) fn save_reconciled_checkpoint(
                 linkage.save(checkpoint, path)
             },
         ),
-        RuntimeProcess::Cursor(_) => {
+        RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
             checkpoint.in_flight = !successful;
             checkpoint.fork_point = None;
             linkage.save(checkpoint, path)

@@ -64,6 +64,7 @@ use crate::shell_snapshot::SnapshotCredentialBrokerState;
 use crate::stream_events_utils::mark_thread_memory_mode_polluted_if_external_context;
 use crate::turn_metadata::TurnMetadataState;
 use crate::turn_timing::now_unix_timestamp_ms;
+use anyhow::Context;
 use async_channel::Receiver;
 use async_channel::Sender;
 use chrono::DateTime;
@@ -151,6 +152,7 @@ use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -744,6 +746,86 @@ fn missing_item_id_prefix(item: &ResponseItem) -> Option<&'static str> {
 }
 
 impl Session {
+    pub(crate) async fn validate_agy_turn(
+        &self,
+        turn: &TurnContext,
+    ) -> anyhow::Result<AbsolutePathBuf> {
+        let config = &turn.config;
+        let environments = turn.initial_environments.refresh_readiness();
+        let environment = environments
+            .resolve_env(/*target*/ None)
+            .ok()
+            .filter(|environment| {
+                !turn.root_capabilities_restricted
+                    && !environment.environment().is_remote()
+                    && environment.config_origin
+                        == crate::environment_selection::EnvironmentConfigOrigin::Thread
+            })
+            .context(
+                "Antigravity requires one ready local environment in an unrestricted main chat",
+            )?;
+        anyhow::ensure!(
+            !config
+                .features
+                .enabled(Feature::CodeModeOnlyStrictThirdPartyTools),
+            "Antigravity uses a best-effort tool hook and cannot enforce strict Code Mode Only"
+        );
+        anyhow::ensure!(
+            turn.initial_settings.approval_policy() == AskForApproval::Never
+                && environment.permission_profile() == &PermissionProfile::Disabled,
+            "Antigravity requires explicit Full Access"
+        );
+        let policy = self.services.exec_policy.current();
+        let permits_all_commands =
+            policy
+                .rules()
+                .iter_all()
+                .flat_map(|(_, rules)| rules)
+                .all(|rule| {
+                    rule.as_any()
+                        .downcast_ref::<codex_execpolicy::PrefixRule>()
+                        .is_some_and(|rule| rule.decision == codex_execpolicy::Decision::Allow)
+                });
+        anyhow::ensure!(
+            environment.config().allow_login_shell
+                && environment.shell_environment_policy() == &Default::default()
+                && config.config_layer_stack.requirements_toml().is_empty()
+                && !config
+                    .permissions
+                    .network
+                    .as_ref()
+                    .is_some_and(|network| network.enabled())
+                && policy.network_rules().is_empty()
+                && permits_all_commands,
+            "Antigravity cannot enforce configured ASM tool or shell environment policy"
+        );
+        let cwd = environment.selection.cwd.to_abs_path()?;
+        let resolved = AbsolutePathBuf::try_from(tokio::fs::canonicalize(cwd.as_path()).await?)?;
+        let effective = config.config_layer_stack.effective_config();
+        if let Some(projects) = effective.get("projects") {
+            let projects = codex_config::config_toml::ConfigToml {
+                projects: Some(projects.clone().try_into()?),
+                ..Default::default()
+            };
+            let fs = environment.environment().filesystem_ref().as_ref();
+            let repository =
+                codex_git_utils::resolve_root_git_project_for_trust(fs, &resolved).await;
+            let project = projects.get_active_project(
+                resolved.as_path(),
+                repository.as_ref().map(AbsolutePathBuf::as_path),
+            );
+            anyhow::ensure!(
+                !config.active_project.is_untrusted()
+                    && !project.is_some_and(|project| project.is_untrusted())
+                    && !projects
+                        .get_active_project(cwd.as_path(), /*repo_root*/ None)
+                        .is_some_and(|project| project.is_untrusted()),
+                "Antigravity cannot run in an untrusted project"
+            );
+        }
+        Ok(resolved)
+    }
+
     fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
         CompactionResumeMetadata {
             next_item_ordinal: None,
@@ -1076,9 +1158,25 @@ impl Session {
         let native_runtime = config
             .model
             .as_deref()
-            .and_then(codex_protocol::openai_models::NativeRuntime::for_model)
+            .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         let uses_native_runtime = native_runtime.is_some();
+        if native_runtime == Some(NativeRuntime::Agy)
+            && (config.ephemeral
+                || isolation == codex_extension_api::SessionIsolation::Isolated
+                || thread_extension_init
+                    .get::<crate::McpServersDisabled>()
+                    .is_some()
+                || config.multi_agent_v2.disable_native_tools
+                || config
+                    .requested_approvals_reviewer
+                    .unwrap_or(config.approvals_reviewer)
+                    != ApprovalsReviewer::User)
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Antigravity needs a saved Full Access main chat without Guardian".into(),
+            ));
+        }
         if uses_native_runtime
             && service_tier
                 .as_deref()
