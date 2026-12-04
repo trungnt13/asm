@@ -31,17 +31,17 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// Store for generated memory state and memory extraction/consolidation jobs.
 #[derive(Clone)]
 pub struct MemoryStore {
-    pool: Arc<SqlitePool>,
+    pub(super) db: Arc<AuxiliaryDb>,
     state_pool: Arc<SqlitePool>,
 }
 
 impl MemoryStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>, state_pool: Arc<SqlitePool>) -> Self {
-        Self { pool, state_pool }
+    pub(crate) fn new(db: Arc<AuxiliaryDb>, state_pool: Arc<SqlitePool>) -> Self {
+        Self { db, state_pool }
     }
 
     pub(crate) async fn close(&self) {
-        self.pool.close().await;
+        self.db.close().await;
     }
 
     /// Deletes all persisted memory state in one transaction.
@@ -50,7 +50,10 @@ impl MemoryStore {
     /// stage-1 (`memory_stage1`) and phase-2 (`memory_consolidate_global`)
     /// memory pipelines.
     pub async fn clear_memory_data(&self) -> anyhow::Result<()> {
-        clear_memory_data_in_pool(self.pool.as_ref()).await
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(());
+        };
+        clear_memory_data_in_pool(pool).await
     }
 
     /// Record usage for cited stage-1 outputs.
@@ -64,9 +67,12 @@ impl MemoryStore {
         if thread_ids.is_empty() {
             return Ok(0);
         }
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(0);
+        };
 
         let now = Utc::now().timestamp();
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = pool.begin_immediate().await?;
         let mut updated_rows = 0;
 
         for thread_id in thread_ids {
@@ -95,6 +101,9 @@ WHERE thread_id = ?
         thread_id: ThreadId,
         source_updated_at: i64,
     ) -> anyhow::Result<bool> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(true);
+        };
         let thread_id = thread_id.to_string();
         let existing_output = sqlx::query(
             r#"
@@ -104,7 +113,7 @@ WHERE thread_id = ?
             "#,
         )
         .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(pool)
         .await?;
         if let Some(existing_output) = existing_output {
             let existing_source_updated_at: i64 = existing_output.try_get("source_updated_at")?;
@@ -122,7 +131,7 @@ WHERE kind = ? AND job_key = ?
         )
         .bind(JOB_KIND_MEMORY_STAGE1)
         .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(pool)
         .await?;
         if let Some(existing_job) = existing_job {
             let last_success_watermark =
@@ -301,9 +310,12 @@ FROM threads
     }
 
     pub(super) async fn delete_thread_memory(&self, thread_id: ThreadId) -> anyhow::Result<()> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = pool.begin_immediate().await?;
 
         let existing_output = sqlx::query(
             r#"
@@ -365,6 +377,9 @@ WHERE kind = ? AND job_key = ?
         if n == 0 {
             return Ok(Vec::new());
         }
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(Vec::new());
+        };
 
         let rows = sqlx::query(
             r#"
@@ -380,7 +395,7 @@ WHERE length(trim(so.raw_memory)) > 0 OR length(trim(so.rollout_summary)) > 0
 ORDER BY so.source_updated_at DESC, so.thread_id DESC
             "#,
         )
-        .fetch_all(self.pool.as_ref())
+        .fetch_all(pool)
         .await?;
 
         let mut outputs = Vec::new();
@@ -412,6 +427,9 @@ ORDER BY so.source_updated_at DESC, so.thread_id DESC
         if limit == 0 {
             return Ok(0);
         }
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(0);
+        };
 
         let cutoff = (Utc::now() - Duration::days(max_unused_days.max(0))).timestamp();
         let rows_affected = sqlx::query(
@@ -432,7 +450,7 @@ WHERE thread_id IN (
         )
         .bind(cutoff)
         .bind(limit as i64)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(pool)
         .await?
         .rows_affected();
 
@@ -462,6 +480,9 @@ WHERE thread_id IN (
         if n == 0 {
             return Ok(Vec::new());
         }
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(Vec::new());
+        };
         let cutoff = (Utc::now() - Duration::days(max_unused_days.max(0))).timestamp();
 
         let page_size = n.clamp(1, PHASE2_INPUT_SELECTION_PAGE_SIZE);
@@ -493,7 +514,7 @@ LIMIT ? OFFSET ?
             .bind(cutoff)
             .bind(page_size_i64)
             .bind(offset)
-            .fetch_all(self.pool.as_ref())
+            .fetch_all(pool)
             .await?;
 
             if candidate_rows.is_empty() {
@@ -536,7 +557,7 @@ WHERE so.thread_id = ? AND so.source_updated_at = ?
             )
             .bind(thread_id.as_str())
             .bind(source_updated_at)
-            .fetch_optional(self.pool.as_ref())
+            .fetch_optional(pool)
             .await?
             else {
                 continue;
@@ -638,17 +659,21 @@ WHERE threads.id = ? AND threads.memory_mode = 'enabled'
     ) -> anyhow::Result<bool> {
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
-        let selected_for_phase2 = sqlx::query_scalar::<_, i64>(
-            r#"
+        let selected_for_phase2 = if let Some(pool) = self.db.open_existing().await? {
+            sqlx::query_scalar::<_, i64>(
+                r#"
 SELECT selected_for_phase2
 FROM stage1_outputs
 WHERE thread_id = ?
             "#,
-        )
-        .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
-        .await?
-        .unwrap_or(0);
+            )
+            .bind(thread_id.as_str())
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(0)
+        } else {
+            0
+        };
         let rows_affected = sqlx::query(
             r#"
 UPDATE threads
@@ -699,7 +724,7 @@ WHERE id = ? AND memory_mode != 'polluted'
         let thread_id = thread_id.to_string();
         let worker_id = worker_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.db.open().await?.begin_immediate().await?;
 
         let existing_output = sqlx::query(
             r#"
@@ -883,7 +908,7 @@ WHERE kind = ? AND job_key = ?
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.db.open().await?.begin_immediate().await?;
         let rows_affected = sqlx::query(
             r#"
 UPDATE jobs
@@ -960,7 +985,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.db.open().await?.begin_immediate().await?;
         let rows_affected = sqlx::query(
             r#"
 UPDATE jobs
@@ -1058,7 +1083,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_STAGE1)
         .bind(thread_id.as_str())
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.db.open().await?)
         .await?
         .rows_affected();
 
@@ -1073,8 +1098,9 @@ WHERE kind = ? AND job_key = ?
     /// Phase 2 does not use this watermark as a dirty check; git workspace diffing
     /// decides whether consolidation work exists after the lock is claimed.
     pub async fn enqueue_global_consolidation(&self, input_watermark: i64) -> anyhow::Result<()> {
+        let pool = self.db.open().await?;
         crate::sqlite::retry_on_busy(|| {
-            enqueue_global_consolidation_with_executor(self.pool.as_ref(), input_watermark)
+            enqueue_global_consolidation_with_executor(pool, input_watermark)
         })
         .await
     }
@@ -1103,7 +1129,7 @@ WHERE kind = ? AND job_key = ?
         let ownership_token = Uuid::new_v4().to_string();
         let worker_id = worker_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.db.open().await?.begin_immediate().await?;
 
         let existing_job = sqlx::query(
             r#"
@@ -1248,7 +1274,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.db.open().await?)
         .await?
         .rows_affected();
 
@@ -1271,7 +1297,7 @@ WHERE kind = ? AND job_key = ?
         completed_watermark: i64,
         selected_outputs: &[Stage1Output],
     ) -> anyhow::Result<bool> {
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.db.open().await?.begin_immediate().await?;
         let rows_affected =
             mark_global_phase2_job_succeeded_row(&mut *tx, ownership_token, completed_watermark)
                 .await?;
@@ -1355,7 +1381,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.db.open().await?)
         .await?
         .rows_affected();
 
@@ -1397,7 +1423,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.db.open().await?)
         .await?
         .rows_affected();
 
@@ -1746,8 +1772,13 @@ mod tests {
         ThreadId::from_string(value).expect("thread id")
     }
 
-    fn memory_pool(runtime: &StateRuntime) -> &sqlx::SqlitePool {
-        runtime.memories().pool.as_ref()
+    async fn memory_pool(runtime: &StateRuntime) -> &sqlx::SqlitePool {
+        runtime
+            .memories()
+            .db
+            .open()
+            .await
+            .expect("open memories db")
     }
 
     async fn age_phase2_success_beyond_cooldown(runtime: &StateRuntime) {
@@ -1755,7 +1786,7 @@ mod tests {
             .bind(Utc::now().timestamp() - PHASE2_SUCCESS_COOLDOWN_SECONDS - 1)
             .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
             .bind(MEMORY_CONSOLIDATION_JOB_KEY)
-            .execute(memory_pool(runtime))
+            .execute(memory_pool(runtime).await)
             .await
             .expect("age phase2 success beyond cooldown");
     }
@@ -1870,7 +1901,7 @@ mod tests {
 
         sqlx::query("UPDATE jobs SET lease_until = 0 WHERE kind = 'memory_stage1' AND job_key = ?")
             .bind(thread_id.to_string())
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("force stale lease");
 
@@ -2421,7 +2452,7 @@ mod tests {
             .expect("clear memory data");
 
         let stage1_outputs_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stage1_outputs")
-            .fetch_one(memory_pool(&runtime))
+            .fetch_one(memory_pool(&runtime).await)
             .await
             .expect("count stage1 outputs");
         assert_eq!(stage1_outputs_count, 0);
@@ -2430,7 +2461,7 @@ mod tests {
             sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE kind = ? OR kind = ?")
                 .bind(JOB_KIND_MEMORY_STAGE1)
                 .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("count memory jobs");
         assert_eq!(memory_jobs_count, 0);
@@ -2524,7 +2555,7 @@ INSERT INTO jobs (
                 .bind(lease_until)
                 .bind(3)
                 .bind(metadata.updated_at.timestamp())
-                .execute(memory_pool(&runtime))
+                .execute(memory_pool(&runtime).await)
                 .await
                 .expect("seed running stage1 job");
             }
@@ -2558,7 +2589,7 @@ WHERE kind = 'memory_stage1'
             "#,
         )
         .bind(Utc::now().timestamp())
-        .fetch_one(memory_pool(&runtime))
+        .fetch_one(memory_pool(&runtime).await)
         .await
         .expect("count running stage1 jobs")
         .try_get::<i64, _>("count")
@@ -2721,7 +2752,7 @@ WHERE kind = 'memory_stage1'
         let count_before =
             sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_id.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("count before delete")
                 .try_get::<i64, _>("count")
@@ -2767,7 +2798,7 @@ WHERE kind = 'memory_stage1'
         let count_after =
             sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_id.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("count after delete")
                 .try_get::<i64, _>("count")
@@ -2783,7 +2814,7 @@ WHERE kind = ? AND job_key = ?
         )
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
-        .fetch_one(memory_pool(&runtime))
+        .fetch_one(memory_pool(&runtime).await)
         .await
         .expect("load phase2 job after delete");
         let status: String = phase2_job.try_get("status").expect("status");
@@ -2846,7 +2877,7 @@ WHERE kind = ? AND job_key = ?
         let output_row_count =
             sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_id.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("load stage1 output count")
                 .try_get::<i64, _>("count")
@@ -2867,7 +2898,7 @@ WHERE kind = ? AND job_key = ?
 
         let global_job_row_count = sqlx::query("SELECT COUNT(*) AS count FROM jobs WHERE kind = ?")
             .bind("memory_consolidate_global")
-            .fetch_one(memory_pool(&runtime))
+            .fetch_one(memory_pool(&runtime).await)
             .await
             .expect("load phase2 job row count")
             .try_get::<i64, _>("count")
@@ -2974,7 +3005,7 @@ WHERE kind = ? AND job_key = ?
         let output_row_count =
             sqlx::query("SELECT COUNT(*) AS count FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_id.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("load stage1 output count after delete")
                 .try_get::<i64, _>("count")
@@ -3088,7 +3119,7 @@ WHERE kind = ? AND job_key = ?
         )
         .bind("memory_stage1")
         .bind(thread_id.to_string())
-        .fetch_one(memory_pool(&runtime))
+        .fetch_one(memory_pool(&runtime).await)
         .await
         .expect("load stage1 job row after newer-source claim");
         assert_eq!(
@@ -3220,7 +3251,7 @@ WHERE kind = ? AND job_key = ?
             sqlx::query("SELECT retry_remaining FROM jobs WHERE kind = ? AND job_key = ?")
                 .bind("memory_consolidate_global")
                 .bind("global")
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("load phase2 job row after retry exhaustion");
         assert_eq!(
@@ -3393,7 +3424,7 @@ VALUES (?, ?, ?, ?, ?)
         .bind("raw memory")
         .bind("summary")
         .bind(100_i64)
-        .execute(memory_pool(&runtime))
+        .execute(memory_pool(&runtime).await)
         .await
         .expect("insert non-empty stage1 output");
         sqlx::query(
@@ -3407,7 +3438,7 @@ VALUES (?, ?, ?, ?, ?)
         .bind("")
         .bind("")
         .bind(101_i64)
-        .execute(memory_pool(&runtime))
+        .execute(memory_pool(&runtime).await)
         .await
         .expect("insert empty stage1 output");
 
@@ -4010,7 +4041,7 @@ VALUES (?, ?, ?, ?, ?)
                 "SELECT selected_for_phase2, selected_for_phase2_source_updated_at FROM stage1_outputs WHERE thread_id = ?",
             )
         .bind(thread_id.to_string())
-        .fetch_one(memory_pool(&runtime))
+        .fetch_one(memory_pool(&runtime).await)
         .await
         .expect("load selected_for_phase2");
         assert_eq!(selected_for_phase2, 1);
@@ -4309,7 +4340,7 @@ VALUES (?, ?, ?, ?, ?)
                 "SELECT selected_for_phase2, selected_for_phase2_source_updated_at FROM stage1_outputs WHERE thread_id = ?",
             )
             .bind(thread_id.to_string())
-            .fetch_one(memory_pool(&runtime))
+            .fetch_one(memory_pool(&runtime).await)
             .await
             .expect("load selected snapshot after phase2");
         assert_eq!(selected_for_phase2, 1);
@@ -4425,7 +4456,7 @@ VALUES (?, ?, ?, ?, ?)
                 "SELECT selected_for_phase2, selected_for_phase2_source_updated_at FROM stage1_outputs WHERE thread_id = ?",
             )
             .bind(thread_id.to_string())
-            .fetch_one(memory_pool(&runtime))
+            .fetch_one(memory_pool(&runtime).await)
             .await
             .expect("load selected_for_phase2");
         assert_eq!(selected_for_phase2, 0);
@@ -4532,13 +4563,13 @@ VALUES (?, ?, ?, ?, ?)
         let row_a =
             sqlx::query("SELECT usage_count, last_usage FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_a.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("load stage1 usage row a");
         let row_b =
             sqlx::query("SELECT usage_count, last_usage FROM stage1_outputs WHERE thread_id = ?")
                 .bind(thread_b.to_string())
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("load stage1 usage row b");
 
@@ -4641,7 +4672,7 @@ VALUES (?, ?, ?, ?, ?)
             .bind(usage_count)
             .bind(last_usage.timestamp())
             .bind(thread_id.to_string())
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("update usage metadata");
         }
@@ -4740,7 +4771,7 @@ VALUES (?, ?, ?, ?, ?)
             .bind(usage_count)
             .bind(last_usage.map(|value| value.timestamp()))
             .bind(thread_id.to_string())
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("update usage metadata");
         }
@@ -4828,13 +4859,13 @@ VALUES (?, ?, ?, ?, ?)
         sqlx::query("UPDATE stage1_outputs SET generated_at = ? WHERE thread_id = ?")
             .bind(300_i64)
             .bind(older_thread.to_string())
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("update older generated_at");
         sqlx::query("UPDATE stage1_outputs SET generated_at = ? WHERE thread_id = ?")
             .bind(150_i64)
             .bind(newer_thread.to_string())
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("update newer generated_at");
 
@@ -4943,14 +4974,14 @@ VALUES (?, ?, ?, ?, ?)
         .bind(3_i64)
         .bind(now - Duration::days(40).num_seconds())
         .bind(stale_used.to_string())
-        .execute(memory_pool(&runtime))
+        .execute(memory_pool(&runtime).await)
         .await
         .expect("set stale used metadata");
         sqlx::query(
             "UPDATE stage1_outputs SET selected_for_phase2 = 1, selected_for_phase2_source_updated_at = source_updated_at WHERE thread_id = ?",
         )
         .bind(stale_selected.to_string())
-        .execute(memory_pool(&runtime))
+        .execute(memory_pool(&runtime).await)
         .await
         .expect("mark selected for phase2");
         sqlx::query(
@@ -4959,13 +4990,13 @@ VALUES (?, ?, ?, ?, ?)
         .bind(8_i64)
         .bind(now - Duration::days(2).num_seconds())
         .bind(fresh_used.to_string())
-        .execute(memory_pool(&runtime))
+        .execute(memory_pool(&runtime).await)
         .await
         .expect("set fresh used metadata");
 
         let before_jobs_count =
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE kind = 'memory_stage1'")
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("count stage1 jobs before prune");
 
@@ -4978,7 +5009,7 @@ VALUES (?, ?, ?, ?, ?)
         let remaining = sqlx::query_scalar::<_, String>(
             "SELECT thread_id FROM stage1_outputs ORDER BY thread_id",
         )
-        .fetch_all(memory_pool(&runtime))
+        .fetch_all(memory_pool(&runtime).await)
         .await
         .expect("load remaining stage1 outputs");
         let mut expected_remaining = vec![fresh_used.to_string(), stale_selected.to_string()];
@@ -4987,7 +5018,7 @@ VALUES (?, ?, ?, ?, ?)
 
         let after_jobs_count =
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE kind = 'memory_stage1'")
-                .fetch_one(memory_pool(&runtime))
+                .fetch_one(memory_pool(&runtime).await)
                 .await
                 .expect("count stage1 jobs after prune");
         assert_eq!(after_jobs_count, before_jobs_count);
@@ -5068,7 +5099,7 @@ VALUES (?, ?, ?, ?, ?)
         assert_eq!(pruned, 2);
 
         let remaining_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stage1_outputs")
-            .fetch_one(memory_pool(&runtime))
+            .fetch_one(memory_pool(&runtime).await)
             .await
             .expect("count remaining stage1 outputs");
         assert_eq!(remaining_count, 1);
@@ -5296,7 +5327,7 @@ VALUES (?, ?, ?, ?, ?)
             .bind(Utc::now().timestamp() - 1)
             .bind("memory_consolidate_global")
             .bind("global")
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("expire global consolidation lease");
 
@@ -5438,7 +5469,7 @@ VALUES (?, ?, ?, ?, ?)
         sqlx::query("UPDATE jobs SET ownership_token = NULL WHERE kind = ? AND job_key = ?")
             .bind("memory_consolidate_global")
             .bind("global")
-            .execute(memory_pool(&runtime))
+            .execute(memory_pool(&runtime).await)
             .await
             .expect("clear ownership token");
 

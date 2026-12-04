@@ -271,9 +271,17 @@ target_cxx_var="${target_cxx_var//-/_}"
 echo "${target_cxx_var}=${cxx}" >> "$GITHUB_ENV"
 
 # Fold identical code and pack relocations for x86-64 musl release packages.
-if [[ "${TARGET}" == "x86_64-unknown-linux-musl" && "${CODEX_MUSL_RELEASE_LINK_FLAGS:-}" == "1" ]]; then
-  link_flags=(-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs)
-  echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }${link_flags[*]}" >> "$GITHUB_ENV"
+if [[ "${TARGET}" == "x86_64-unknown-linux-musl" ]]; then
+  pack_relocations=
+  case "${CODEX_MUSL_RELEASE_LINK_FLAGS:-}" in
+    1) pack_relocations=-z,pack-relative-relocs ;;
+    # LLD 14 on Jammy understands the direct option, not the -z spelling.
+    relr) pack_relocations=--pack-dyn-relocs=relr ;;
+  esac
+  if [[ -n "${pack_relocations:-}" ]]; then
+    link_flags=(-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld "-Clink-arg=-Wl,--icf=safe,$pack_relocations")
+    echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }${link_flags[*]}" >> "$GITHUB_ENV"
+  fi
 fi
 
 cargo_linker_var="CARGO_TARGET_${TARGET^^}_LINKER"

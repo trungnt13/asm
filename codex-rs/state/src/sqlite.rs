@@ -19,6 +19,7 @@ use codex_file_system::LocalLogsDir;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use log::LevelFilter;
 use sqlx::ConnectOptions;
+use sqlx::Connection;
 use sqlx::Error;
 use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
@@ -33,11 +34,14 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
+mod auxiliary;
 mod busy_retry;
 mod connection;
 mod nfs;
 mod validation;
 
+pub(crate) use auxiliary::AuxiliaryDb;
+pub(crate) use auxiliary::AuxiliaryDbKind;
 pub use busy_retry::SqlitePoolWriteExt;
 pub(crate) use busy_retry::SqliteWriteQueryExt;
 pub(crate) use busy_retry::retry_on_busy;
@@ -326,15 +330,6 @@ impl SqliteConfig {
         MEMORIES_V2_DB.path(self)
     }
 
-    pub(crate) async fn open_memories_v2_db(&self) -> anyhow::Result<SqlitePool> {
-        self.open_runtime_db(
-            MEMORIES_V2_DB,
-            &crate::migrations::runtime_memories_migrator(),
-            /*telemetry_override*/ None,
-        )
-        .await
-    }
-
     /// Return the path to the durable user-message queue database.
     pub fn queue_db_path(&self) -> PathBuf {
         QUEUE_DB.path(self)
@@ -391,33 +386,6 @@ impl SqliteConfig {
             .await
     }
 
-    pub(super) async fn open_goals_db(
-        &self,
-        migrator: &Migrator,
-        telemetry_override: Option<&dyn DbTelemetry>,
-    ) -> anyhow::Result<SqlitePool> {
-        self.open_runtime_db(GOALS_DB, migrator, telemetry_override)
-            .await
-    }
-
-    pub(super) async fn open_memories_db(
-        &self,
-        migrator: &Migrator,
-        telemetry_override: Option<&dyn DbTelemetry>,
-    ) -> anyhow::Result<SqlitePool> {
-        self.open_runtime_db(MEMORIES_DB, migrator, telemetry_override)
-            .await
-    }
-
-    pub(super) async fn open_queue_db(
-        &self,
-        migrator: &Migrator,
-        telemetry_override: Option<&dyn DbTelemetry>,
-    ) -> anyhow::Result<SqlitePool> {
-        self.open_runtime_db(QUEUE_DB, migrator, telemetry_override)
-            .await
-    }
-
     pub(super) async fn open_thread_history_db(
         &self,
         migrator: &Migrator,
@@ -453,12 +421,19 @@ impl SqliteConfig {
         // one transaction, retrying from a fresh snapshot after a concurrent migration.
         // A current schema needs only a read lock, including when opened on NFS.
         let migrate_result = retry_on_busy(|| async {
-            let mut transaction = pool.begin().await?;
-            if let Err(error) = run_migrations(&mut transaction, migrator, spec.kind).await {
-                transaction.rollback().await?;
-                return Err(error.into());
-            }
-            transaction.commit().await.map_err(anyhow::Error::from)
+            let mut connection = pool.acquire().await?;
+            let mut transaction = connection.begin().await?;
+            let result = match run_migrations(&mut transaction, migrator, spec.kind).await {
+                Ok(()) => transaction.commit().await.map_err(anyhow::Error::from),
+                Err(error) => {
+                    transaction.rollback().await?;
+                    Err(error.into())
+                }
+            };
+            // Return the migration connection before the next startup query can
+            // open an unnecessary second connection.
+            connection.return_to_pool().await;
+            result
         })
         .await;
         telemetry::record_init_result(
@@ -541,14 +516,24 @@ impl SqliteConfig {
             None
         };
         let recovery = recover_spec.map_or(RecoveryMode::Unavailable, |spec| spec.recovery);
-        let options = SqliteConnectOptions::new()
+        let mut options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .synchronous(SqliteSynchronous::Normal)
             .log_statements(LevelFilter::Off);
+        let max_connections = if recover_spec
+            .is_some_and(|spec| matches!(spec.kind, DbKind::Goals | DbKind::Queue))
+        {
+            // Goals and queues use thread-scoped indexed queries. Keep a second
+            // connection for concurrent readers without retaining a large cache per connection.
+            options = options.pragma("cache_size", "-512");
+            2
+        } else {
+            5
+        };
         // Each failed attempt closes its pool before initialization is retried.
         let connect = || async {
-            connect_once(&options, journal_mode_policy)
+            connect_once(&options, journal_mode_policy, max_connections)
                 .await
                 .map_err(anyhow::Error::from)
         };

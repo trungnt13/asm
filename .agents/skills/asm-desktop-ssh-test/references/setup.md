@@ -55,14 +55,9 @@ umask 077
 
 Verify both a login shell and an SSH command. Desktop must find the candidate when it starts the remote backend.
 
-**Prepare authentication and config.** Use the [real-session rules](../../asm-live-check/SKILL.md). For approved file-based sign-in reuse, copy only `auth.json` into the private test home. Set its owner to `asm-test` and its mode to `600`. If file-based reuse is unavailable, sign in as the test account. Do not copy personal history, databases, keyrings, or the complete normal configuration.
+**Prepare authentication and config.** Follow the [live-test OAuth rules](../../asm-live-check/SKILL.md). For approved reuse, stage only a valid OAuth access token and required account metadata under the isolated account's `CODEX_HOME`, owned by that account with mode `600`. Do not copy the whole `auth.json`, any refresh token, or personal state. If the access token is unavailable or the test backend cannot use it without refresh, sign in separately as the test account.
 
-After approval for file-based reuse, run on the test host:
-
-```bash
-sudo install -o asm-test -g asm-test -m 600 \
-  "${CODEX_HOME:-$HOME/.codex}/auth.json" /home/asm-test/.codex/auth.json
-```
+Back up any existing test auth privately and arm the 20-minute cleanup timer before staging the token. Notify the user when the verified test backend is ready to reconnect. At the end of the test, remove the token and restore any previous test auth immediately; restart or stop only the isolated daemon so it cannot retain the borrowed token in memory. Do not use logout or token revocation to clean up borrowed credentials.
 
 For a new setup, create `/home/asm-test/.codex/config.toml` with these settings. For an existing setup, merge only required changes after backup:
 

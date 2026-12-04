@@ -304,12 +304,19 @@ impl LiveThread {
             .persistence_telemetry
             .is_enabled()
             .then(|| measure_and_filter_rollout_items(raw_items, self.history_mode));
-        self.thread_store
-            .append_items(AppendThreadItemsParams {
-                thread_id: self.thread_id,
-                items: raw_items.to_vec(),
-            })
-            .await?;
+        let params = AppendThreadItemsParams {
+            thread_id: self.thread_id,
+            items: raw_items.to_vec(),
+        };
+        if let Some(store) = self
+            .thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>()
+        {
+            store.append_live_items(params).await?;
+        } else {
+            self.thread_store.append_items(params).await?;
+        }
         Ok(measured.map(|(items, measurement)| {
             self.persistence_telemetry
                 .record_batch(raw_items, &measurement);

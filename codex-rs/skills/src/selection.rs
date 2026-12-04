@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -46,12 +47,9 @@ pub fn collect_explicit_skill_mentions(
     loaded_skills: &impl ExplicitSkillLookup,
     connector_slug_counts: &HashMap<String, usize>,
 ) -> Vec<SkillMetadata> {
-    let skill_name_counts =
-        build_skill_name_counts(loaded_skills.skills(), loaded_skills.disabled_paths()).0;
-
     let selection_context = SkillSelectionContext {
         loaded_skills,
-        skill_name_counts: &skill_name_counts,
+        skill_name_counts: OnceCell::new(),
         connector_slug_counts,
     };
     let mut selected: Vec<SkillMetadata> = Vec::new();
@@ -113,7 +111,7 @@ pub fn collect_explicit_skill_mentions(
 
 struct SkillSelectionContext<'a> {
     loaded_skills: &'a dyn ExplicitSkillLookup,
-    skill_name_counts: &'a HashMap<String, usize>,
+    skill_name_counts: OnceCell<HashMap<String, usize>>,
     connector_slug_counts: &'a HashMap<String, usize>,
 }
 
@@ -180,6 +178,10 @@ fn select_skills_from_mentions(
 
         let skill_count = selection_context
             .skill_name_counts
+            .get_or_init(|| {
+                let skills = selection_context.loaded_skills;
+                build_skill_name_counts(skills.skills(), skills.disabled_paths()).0
+            })
             .get(skill.name.as_str())
             .copied()
             .unwrap_or(0);

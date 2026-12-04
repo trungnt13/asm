@@ -8,10 +8,7 @@ use crate::ThreadMetadata;
 use crate::ThreadMetadataBuilder;
 use crate::ThreadsPage;
 use crate::apply_rollout_item;
-use crate::migrations::runtime_goals_migrator;
 use crate::migrations::runtime_logs_migrator;
-use crate::migrations::runtime_memories_migrator;
-use crate::migrations::runtime_queue_migrator;
 use crate::migrations::runtime_state_migrator;
 use crate::migrations::runtime_thread_history_migrator;
 use crate::model::ThreadRow;
@@ -20,6 +17,8 @@ use crate::model::datetime_to_epoch_millis;
 use crate::model::datetime_to_epoch_seconds;
 use crate::model::epoch_millis_to_datetime;
 use crate::paths::file_modified_time_utc;
+use crate::sqlite::AuxiliaryDb;
+use crate::sqlite::AuxiliaryDbKind;
 use crate::sqlite::SqliteWriteQueryExt;
 use crate::telemetry::DbKind;
 use crate::telemetry::DbTelemetry;
@@ -104,7 +103,7 @@ pub struct StateRuntime {
     diagnostic_logs_error: Option<String>,
     thread_goals: GoalStore,
     memories: MemoryStore,
-    memories_v2: Arc<tokio::sync::OnceCell<MemoryStore>>,
+    memories_v2: MemoryStore,
     thread_queue: SqliteQueueStore,
     thread_updated_at_millis: Arc<AtomicI64>,
     thread_recency_at_millis: Arc<AtomicI64>,
@@ -114,8 +113,8 @@ pub struct StateRuntime {
 impl StateRuntime {
     /// Initialize the state runtime using the provided SQLite configuration and default provider.
     ///
-    /// This opens (and migrates) the SQLite databases under the configured
-    /// `sqlite_home`.
+    /// Open the primary database and migrate existing auxiliary databases.
+    /// Skip absent auxiliary databases at startup.
     /// Logs and paginated thread history live in dedicated files to reduce
     /// lock contention with the rest of the state store.
     pub async fn init(sqlite: SqliteConfig, default_provider: String) -> anyhow::Result<Arc<Self>> {
@@ -138,14 +137,8 @@ impl StateRuntime {
     ) -> anyhow::Result<Arc<Self>> {
         tokio::fs::create_dir_all(sqlite.home()).await?;
         let state_migrator = runtime_state_migrator();
-        let goals_migrator = runtime_goals_migrator();
-        let memories_migrator = runtime_memories_migrator();
-        let queue_migrator = runtime_queue_migrator();
         let state_path = sqlite.state_db_path();
         let logs_path = sqlite.logs_db_path();
-        let goals_path = sqlite.goals_db_path();
-        let memories_path = sqlite.memories_db_path();
-        let queue_path = sqlite.queue_db_path();
         let pool = match sqlite
             .open_state_db(&state_migrator, telemetry_override)
             .await
@@ -179,53 +172,27 @@ impl StateRuntime {
             } else {
                 (None, None)
             };
-        let goals_pool = match sqlite
-            .open_goals_db(&goals_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!("failed to open goals db at {}: {err}", goals_path.display());
-                close_sqlite_pools(&[Some(pool.as_ref()), logs_pool.as_deref()]).await;
+        let goals = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Goals));
+        let memories = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Memories));
+        let memories_v2 = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::MemoriesV2));
+        let queue = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Queue));
+        let auxiliary = [&goals, &memories, &queue];
+        let close_open_pools = || async {
+            for db in auxiliary {
+                db.close().await;
+            }
+            if let Some(logs_pool) = &logs_pool {
+                logs_pool.close().await;
+            }
+            pool.close().await;
+        };
+        for db in auxiliary {
+            if let Err(err) = db.open_existing_with_telemetry(telemetry_override).await {
+                warn!("{err:#}");
+                close_open_pools().await;
                 return Err(err);
             }
-        };
-        let memories_pool = match sqlite
-            .open_memories_db(&memories_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!(
-                    "failed to open memories db at {}: {err}",
-                    memories_path.display()
-                );
-                close_sqlite_pools(&[
-                    Some(pool.as_ref()),
-                    logs_pool.as_deref(),
-                    Some(goals_pool.as_ref()),
-                ])
-                .await;
-                return Err(err);
-            }
-        };
-        let queue_pool = match sqlite
-            .open_queue_db(&queue_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!("failed to open queue db at {}: {err}", queue_path.display());
-                close_sqlite_pools(&[
-                    Some(pool.as_ref()),
-                    logs_pool.as_deref(),
-                    Some(goals_pool.as_ref()),
-                    Some(memories_pool.as_ref()),
-                ])
-                .await;
-                return Err(err);
-            }
-        };
+        }
         let started = Instant::now();
         let backfill_state_result = ensure_backfill_state_row_in_pool(pool.as_ref()).await;
         crate::telemetry::record_init_result(
@@ -236,14 +203,7 @@ impl StateRuntime {
             &backfill_state_result,
         );
         if let Err(err) = backfill_state_result {
-            close_sqlite_pools(&[
-                Some(pool.as_ref()),
-                logs_pool.as_deref(),
-                Some(goals_pool.as_ref()),
-                Some(memories_pool.as_ref()),
-                Some(queue_pool.as_ref()),
-            ])
-            .await;
+            close_open_pools().await;
             return Err(err);
         }
         let started = Instant::now();
@@ -265,14 +225,7 @@ impl StateRuntime {
             match thread_timestamp_millis_result {
                 Ok(value) => value,
                 Err(err) => {
-                    close_sqlite_pools(&[
-                        Some(pool.as_ref()),
-                        logs_pool.as_deref(),
-                        Some(goals_pool.as_ref()),
-                        Some(memories_pool.as_ref()),
-                        Some(queue_pool.as_ref()),
-                    ])
-                    .await;
+                    close_open_pools().await;
                     return Err(err);
                 }
             };
@@ -284,10 +237,10 @@ impl StateRuntime {
                 .iter()
                 .any(|db| db.background_reclamation)
                 .then(|| reclamation::SqliteReclamationWorker::spawn(sqlite.clone())),
-            thread_goals: GoalStore::new(Arc::clone(&goals_pool)),
-            memories: MemoryStore::new(Arc::clone(&memories_pool), Arc::clone(&pool)),
-            memories_v2: Arc::new(tokio::sync::OnceCell::new()),
-            thread_queue: SqliteQueueStore::new(queue_pool),
+            thread_goals: GoalStore::new(goals),
+            memories: MemoryStore::new(memories, Arc::clone(&pool)),
+            memories_v2: MemoryStore::new(memories_v2, Arc::clone(&pool)),
+            thread_queue: SqliteQueueStore::new(queue),
             pool,
             logs_pool,
             diagnostic_logs_error,
@@ -354,9 +307,7 @@ impl StateRuntime {
         }
         self.thread_queue.close().await;
         self.memories.close().await;
-        if let Some(memories) = self.memories_v2.get() {
-            memories.close().await;
-        }
+        self.memories_v2.close().await;
         self.thread_goals.close().await;
         if let Some(logs_pool) = &self.logs_pool {
             logs_pool.close().await;
@@ -366,40 +317,24 @@ impl StateRuntime {
 
     pub async fn clear_memory_data_in_sqlite_home(sqlite: &SqliteConfig) -> anyhow::Result<bool> {
         let mut cleared = false;
-        for version in [
-            codex_protocol::MemoryVersion::V1,
-            codex_protocol::MemoryVersion::V2,
+        for (kind, path) in [
+            (AuxiliaryDbKind::Memories, sqlite.memories_db_path()),
+            (AuxiliaryDbKind::MemoriesV2, sqlite.memories_v2_db_path()),
         ] {
-            let path = match version {
-                codex_protocol::MemoryVersion::V1 => sqlite.memories_db_path(),
-                codex_protocol::MemoryVersion::V2 => sqlite.memories_v2_db_path(),
-            };
+            // Cleanup must not create a database at a dangling symlink's target.
             if !tokio::fs::try_exists(path).await? {
                 continue;
             }
-            let pool = match version {
-                codex_protocol::MemoryVersion::V1 => {
-                    sqlite
-                        .open_memories_db(
-                            &runtime_memories_migrator(),
-                            /*telemetry_override*/ None,
-                        )
-                        .await?
-                }
-                codex_protocol::MemoryVersion::V2 => sqlite.open_memories_v2_db().await?,
+            let db = AuxiliaryDb::new(sqlite, kind);
+            let Some(pool) = db.open_existing().await? else {
+                continue;
             };
-            let result = memories::clear_memory_data_in_pool(&pool).await;
-            pool.close().await;
+            let result = memories::clear_memory_data_in_pool(pool).await;
+            db.close().await;
             result?;
             cleared = true;
         }
         Ok(cleared)
-    }
-}
-
-async fn close_sqlite_pools(pools: &[Option<&SqlitePool>]) {
-    for pool in pools.iter().flatten() {
-        pool.close().await;
     }
 }
 
@@ -727,8 +662,18 @@ mod tests {
         let codex_home = unique_temp_dir();
         let telemetry = TestTelemetry::default();
 
+        tokio::fs::create_dir_all(&codex_home).await.unwrap();
+        let sqlite = crate::SqliteConfig::new_for_testing(codex_home.as_path().abs());
+        for path in [
+            sqlite.goals_db_path(),
+            sqlite.memories_db_path(),
+            sqlite.queue_db_path(),
+        ] {
+            tokio::fs::File::create(path).await.unwrap();
+        }
+
         let runtime = StateRuntime::init_with_telemetry_for_tests(
-            crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
+            sqlite,
             "test-provider".to_string(),
             &telemetry,
         )
