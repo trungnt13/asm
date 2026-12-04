@@ -97,7 +97,7 @@ v8_version=$("${build_env[@]}" "$python" .github/scripts/rusty_v8_bazel.py resol
 musl_settings="$output/musl.env"
 : > "$musl_settings"
 "${build_env[@]}" TARGET="$target" GITHUB_ENV="$musl_settings" RUNNER_TEMP="$output/tools" \
-  CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS=1 bash .github/scripts/install-musl-build-tools.sh
+  CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS=relr bash .github/scripts/install-musl-build-tools.sh
 while IFS= read -r setting; do
   case "$setting" in
     # Zig spells the x86-64-v3 CPU name with underscores.
@@ -117,6 +117,15 @@ mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
+
+for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap; do
+  elf=$(LC_ALL=C readelf -hlWd "$release_dir/$executable")
+  if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||
+    "$elf" == *' INTERP '* || "$elf" == *'(NEEDED)'* || "$elf" != *'(RELRSZ)'* ]]; then
+    echo "$executable must be a static PIE with GNU RELRO and packed relative relocations." >&2
+    exit 1
+  fi
+done
 
 mkdir -p "$output/staging"
 attempt=$(mktemp -d "$output/staging/attempt.XXXXXX")

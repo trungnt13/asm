@@ -1,5 +1,7 @@
 //! Regression coverage for SQLite initialization, cached filesystem detection, and competing locks.
 
+use super::AuxiliaryDb;
+use super::AuxiliaryDbKind;
 use super::SqliteConfig;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
@@ -96,9 +98,9 @@ async fn configured_log_directory_is_initialized_on_use_and_retries_after_failur
             .await
             .is_err()
     );
-    assert!(sqlite.goals_db_path().is_file());
-    assert!(sqlite.memories_db_path().is_file());
-    assert!(sqlite.queue_db_path().is_file());
+    assert!(!sqlite.goals_db_path().exists());
+    assert!(!sqlite.memories_db_path().exists());
+    assert!(!sqlite.queue_db_path().exists());
     runtime.close().await;
     assert!(!fallback_logs_path.exists());
 
@@ -517,7 +519,16 @@ async fn required_nfs_migration_preserves_runtime_data_and_backups_after_restart
     runtime.checkpoint_backfill("before-migration").await?;
     let before = runtime.get_backfill_state().await?;
     runtime.close().await;
-    original.open_memories_v2_db().await?.close().await;
+    for kind in [
+        AuxiliaryDbKind::Goals,
+        AuxiliaryDbKind::Memories,
+        AuxiliaryDbKind::MemoriesV2,
+        AuxiliaryDbKind::Queue,
+    ] {
+        let db = AuxiliaryDb::new(&original, kind);
+        db.open().await?;
+        db.close().await;
+    }
     crate::open_thread_history_db(&original)
         .await?
         .close()

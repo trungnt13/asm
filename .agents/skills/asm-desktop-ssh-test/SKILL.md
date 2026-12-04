@@ -16,7 +16,7 @@ Keep commands and config consistent with the candidate version.
 - Confirm the host, account, candidate pair, and expected result.
 - Inspect an existing setup before changing it. Check for another active owner.
 - Reuse valid configuration. Back it up before changes. Do not rerun overwrite commands blindly.
-- Obtain authorization before account changes or credential reuse. Follow `asm-live-check` for model calls.
+- Obtain authorization before account changes or credential reuse. Follow `asm-live-check` for model calls and temporary OAuth: clean up as soon as the test ends, with a 20-minute fallback timer.
 - Change only the test setup. Keep the normal account and backend unchanged.
 - Configure the SSH alias on the Desktop machine, not the remote host.
 - Verify the actual Desktop backend identity. Shell startup alone is not acceptance.

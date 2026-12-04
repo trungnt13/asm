@@ -1663,8 +1663,6 @@ pub(crate) async fn build_skills_and_plugins(
     let extension_injection_items =
         build_extension_turn_input_items(sess, step_context, user_input, cancellation_token)
             .await?;
-    let skill_name_counts_lower =
-        build_skill_name_counts(&skills_outcome.skills, &skills_outcome.disabled_paths).1;
     let mentioned_skills =
         collect_explicit_skill_mentions(user_input, skills_outcome, &connector_slug_counts);
     maybe_prompt_and_install_mcp_dependencies(
@@ -1707,11 +1705,17 @@ pub(crate) async fn build_skills_and_plugins(
         .into_iter()
         .map(ContextualUserFragment::into_boxed_response_item)
         .collect::<Vec<_>>();
-    let skill_connector_ids = collect_explicit_app_ids_from_skill_items(
-        &skill_items,
-        &available_connectors,
-        &skill_name_counts_lower,
-    );
+    let skill_connector_ids = if skill_items.is_empty() || available_connectors.is_empty() {
+        HashSet::new()
+    } else {
+        let (_, skill_name_counts_lower) =
+            build_skill_name_counts(&skills_outcome.skills, &skills_outcome.disabled_paths);
+        collect_explicit_app_ids_from_skill_items(
+            &skill_items,
+            &available_connectors,
+            &skill_name_counts_lower,
+        )
+    };
     let plugin_items = build_plugin_injections(
         mentioned_plugins,
         mcp_tools,

@@ -292,6 +292,13 @@ impl std::fmt::Debug for LocalThreadStore {
 }
 
 impl LocalThreadStore {
+    pub(crate) fn append_live_items(
+        &self,
+        params: AppendThreadItemsParams,
+    ) -> ThreadStoreFuture<'_, ()> {
+        Box::pin(live_writer::append_live_items(self, params))
+    }
+
     /// Create a local store using an already initialized state DB handle.
     pub fn new(config: LocalThreadStoreConfig, state_db: Option<StateDbHandle>) -> Self {
         let writer_lock_coordinator = Arc::new(WriterLockCoordinator::new(&config.codex_home));

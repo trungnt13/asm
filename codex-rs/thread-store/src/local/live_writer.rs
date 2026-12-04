@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
@@ -200,7 +201,31 @@ pub(super) async fn append_items(
     write_and_project(
         store,
         params.thread_id,
-        RolloutWriteOp::AppendItems(params.items),
+        RolloutWriteOp::AppendItems(params.items, ProjectionTiming::Immediate),
+    )
+    .await
+}
+
+pub(super) async fn append_live_items(
+    store: &LocalThreadStore,
+    params: AppendThreadItemsParams,
+) -> ThreadStoreResult<()> {
+    // History reads catch up from the canonical file. Between reads, project live
+    // output in batches at explicit persistence barriers and terminal events.
+    let timing = if params.items.iter().any(|item| {
+        matches!(
+            item.event_msg(),
+            Some(EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
+        )
+    }) {
+        ProjectionTiming::Immediate
+    } else {
+        ProjectionTiming::Deferred
+    };
+    write_and_project(
+        store,
+        params.thread_id,
+        RolloutWriteOp::AppendItems(params.items, timing),
     )
     .await
 }
@@ -502,9 +527,14 @@ fn thread_store_io_error(err: std::io::Error) -> ThreadStoreError {
 /// Each can advance the rollout JSONL file on disk, so we need to make sure we materialize the
 /// new data into the SQLite history tables (turns and items) as necessary.
 enum RolloutWriteOp {
-    AppendItems(Vec<RolloutItem>),
+    AppendItems(Vec<RolloutItem>, ProjectionTiming),
     Persist,
     Flush,
+}
+
+enum ProjectionTiming {
+    Immediate,
+    Deferred,
 }
 
 pub(super) async fn live_writer_parts(
@@ -548,8 +578,12 @@ async fn write_and_project(
     let (recorder, rollout_id, history_mode) = live_writer_parts(store, thread_id).await?;
     let sync_rollout_path = matches!(&write_op, RolloutWriteOp::Persist | RolloutWriteOp::Flush);
     let is_flush = matches!(&write_op, RolloutWriteOp::Flush);
+    let project_now = !matches!(
+        &write_op,
+        RolloutWriteOp::AppendItems(_, ProjectionTiming::Deferred)
+    );
     match write_op {
-        RolloutWriteOp::AppendItems(items) => {
+        RolloutWriteOp::AppendItems(items, _) => {
             let mut items = into_persisted_rollout_items(items, history_mode);
             if items.is_empty() {
                 return Ok(());
@@ -566,7 +600,8 @@ async fn write_and_project(
         RolloutWriteOp::Persist => recorder.persist().await.map_err(thread_store_io_error)?,
         RolloutWriteOp::Flush => recorder.flush().await.map_err(thread_store_io_error)?,
     }
-    if matches!(history_mode, ThreadHistoryMode::Paginated)
+    if project_now
+        && matches!(history_mode, ThreadHistoryMode::Paginated)
         && !store.config.sqlite.prefers_rollback_journal().await
     {
         // SQLite is a rebuildable view and must never get ahead of canonical history.

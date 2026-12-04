@@ -33,6 +33,7 @@ impl JournalModePolicy {
 pub(super) async fn connect_once(
     options: &SqliteConnectOptions,
     journal_mode_policy: JournalModePolicy,
+    max_connections: u32,
 ) -> Result<SqlitePool, Error> {
     // SQLx retries after_connect errors, eventually replacing them with PoolTimedOut.
     // Return the first initialization error directly while opening this pool.
@@ -41,13 +42,13 @@ pub(super) async fn connect_once(
         (
             ROLLBACK_JOURNAL_BUSY_TIMEOUT,
             SqlitePoolOptions::new()
-                .max_connections(2)
+                .max_connections(max_connections.min(/*other*/ 2))
                 .acquire_timeout(ROLLBACK_JOURNAL_ACQUIRE_TIMEOUT),
         )
     } else {
         (
             super::DEFAULT_BUSY_TIMEOUT,
-            SqlitePoolOptions::new().max_connections(5),
+            SqlitePoolOptions::new().max_connections(max_connections),
         )
     };
     let options = options.clone().busy_timeout(busy_timeout);

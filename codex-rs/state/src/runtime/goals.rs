@@ -6,16 +6,16 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct GoalStore {
-    pool: Arc<SqlitePool>,
+    db: Arc<AuxiliaryDb>,
 }
 
 impl GoalStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>) -> Self {
-        Self { pool }
+    pub(crate) fn new(db: Arc<AuxiliaryDb>) -> Self {
+        Self { db }
     }
 
     pub(crate) async fn close(&self) {
-        self.pool.close().await;
+        self.db.close().await;
     }
 }
 
@@ -44,6 +44,9 @@ impl GoalStore {
         &self,
         thread_id: ThreadId,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             r#"
 SELECT
@@ -61,7 +64,7 @@ WHERE thread_id = ?
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(pool)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -71,7 +74,8 @@ WHERE thread_id = ?
         &self,
         goal: &crate::ThreadGoal,
     ) -> anyhow::Result<()> {
-        let mut transaction = self.pool.begin_immediate().await?;
+        let pool = self.db.open().await?;
+        let mut transaction = pool.begin_immediate().await?;
         sqlx::query(
             r#"
 INSERT INTO thread_goals (
@@ -128,6 +132,9 @@ ON CONFLICT(thread_id) DO NOTHING
         &self,
         thread_id: ThreadId,
     ) -> anyhow::Result<bool> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(false);
+        };
         sqlx::query_scalar(
             r#"
 SELECT EXISTS(
@@ -138,7 +145,7 @@ SELECT EXISTS(
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_one(self.pool.as_ref())
+        .fetch_one(pool)
         .await
         .map_err(Into::into)
     }
@@ -147,9 +154,12 @@ SELECT EXISTS(
         &self,
         thread_id: ThreadId,
     ) -> anyhow::Result<()> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(());
+        };
         sqlx::query("DELETE FROM thread_goal_continuation_deferrals WHERE thread_id = ?")
             .bind(thread_id.to_string())
-            .execute_with_busy_retry(self.pool.as_ref())
+            .execute_with_busy_retry(pool)
             .await?;
 
         Ok(())
@@ -162,6 +172,7 @@ SELECT EXISTS(
         status: crate::ThreadGoalStatus,
         token_budget: Option<i64>,
     ) -> anyhow::Result<crate::ThreadGoal> {
+        let pool = self.db.open().await?;
         let goal_id = Uuid::new_v4().to_string();
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let status = status_after_budget_limit(status, /*tokens_used*/ 0, token_budget);
@@ -206,7 +217,7 @@ RETURNING
         .bind(token_budget)
         .bind(now_ms)
         .bind(now_ms)
-        .fetch_one_write(self.pool.as_ref())
+        .fetch_one_write(pool)
         .await?;
 
         thread_goal_from_row(&row)
@@ -219,6 +230,7 @@ RETURNING
         status: crate::ThreadGoalStatus,
         token_budget: Option<i64>,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let pool = self.db.open().await?;
         let goal_id = Uuid::new_v4().to_string();
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let status = status_after_budget_limit(status, /*tokens_used*/ 0, token_budget);
@@ -264,7 +276,7 @@ RETURNING
         .bind(token_budget)
         .bind(now_ms)
         .bind(now_ms)
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(pool)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -275,6 +287,9 @@ RETURNING
         thread_id: ThreadId,
         update: GoalUpdate,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(None);
+        };
         let GoalUpdate {
             objective,
             status,
@@ -317,7 +332,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(pool)
                 .await?
             }
             (Some(status), None) => {
@@ -348,7 +363,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(pool)
                 .await?
             }
             (None, Some(token_budget)) => {
@@ -376,7 +391,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(pool)
                 .await?
             }
             (None, None) => {
@@ -396,7 +411,7 @@ WHERE thread_id = ?
                     .bind(thread_id.to_string())
                     .bind(expected_goal_id)
                     .bind(expected_goal_id)
-                    .execute_with_busy_retry(self.pool.as_ref())
+                    .execute_with_busy_retry(pool)
                     .await?
                 } else {
                     let goal = self.get_thread_goal(thread_id).await?;
@@ -440,6 +455,9 @@ WHERE thread_id = ?
         thread_id: ThreadId,
         status: crate::ThreadGoalStatus,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(None);
+        };
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let result = sqlx::query(
             r#"
@@ -461,7 +479,7 @@ WHERE thread_id = ?
         .bind(now_ms)
         .bind(thread_id.to_string())
         .bind(status.as_str())
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(pool)
         .await?;
 
         if result.rows_affected() == 0 {
@@ -475,6 +493,9 @@ WHERE thread_id = ?
         &self,
         thread_id: ThreadId,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             r#"
 DELETE FROM thread_goals
@@ -492,7 +513,7 @@ RETURNING
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(pool)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -514,6 +535,9 @@ RETURNING
             ));
         }
 
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(GoalAccountingOutcome::Unchanged(None));
+        };
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let active_or_stopped_status_filter =
             "status IN ('active', 'paused', 'blocked', 'usage_limited', 'budget_limited')";
@@ -600,10 +624,7 @@ RETURNING
             "#,
         );
 
-        let row = builder
-            .build()
-            .fetch_optional_write(self.pool.as_ref())
-            .await?;
+        let row = builder.build().fetch_optional_write(pool).await?;
 
         let Some(row) = row else {
             return Ok(GoalAccountingOutcome::Unchanged(

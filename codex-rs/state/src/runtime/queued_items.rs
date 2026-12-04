@@ -10,26 +10,26 @@ use uuid::Uuid;
 /// SQLite-backed persistence for durable, thread-scoped user messages.
 #[derive(Clone)]
 pub struct SqliteQueueStore {
-    pool: Arc<SqlitePool>,
+    db: Arc<AuxiliaryDb>,
     change_version_connection: Arc<Mutex<Option<SqliteConnection>>>,
 }
 
 impl SqliteQueueStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>) -> Self {
+    pub(crate) fn new(db: Arc<AuxiliaryDb>) -> Self {
         Self {
-            pool,
+            db,
             change_version_connection: Arc::new(Mutex::new(None)),
         }
     }
 
     pub(crate) async fn close(&self) {
-        let connection = self.change_version_connection.lock().await.take();
-        if let Some(connection) = connection
+        let mut connection = self.change_version_connection.lock().await;
+        if let Some(connection) = connection.take()
             && let Err(error) = connection.close().await
         {
             tracing::warn!(%error, "failed to close queue change-version connection");
         }
-        self.pool.close().await;
+        self.db.close().await;
     }
 
     /// Observe queue-database commits through one stable SQLite connection.
@@ -38,7 +38,12 @@ impl SqliteQueueStore {
             .lock_owned()
             .await;
         if connection.is_none() {
-            *connection = Some(self.pool.acquire().await?.detach());
+            let Some(pool) = self.db.open_existing().await? else {
+                // SQLite's counter is 32-bit. A newly discovered DB must
+                // trigger a revision scan even before this connection has seen a commit.
+                return Ok(i64::MIN);
+            };
+            *connection = Some(pool.acquire().await?.detach());
         }
         let Some(connection) = connection.as_mut() else {
             unreachable!("queue change-version connection was initialized");
@@ -57,6 +62,9 @@ impl SqliteQueueStore {
         if thread_ids.is_empty() {
             return Ok(Vec::new());
         }
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(Vec::new());
+        };
 
         let mut query = QueryBuilder::<Sqlite>::new(
             "SELECT thread_id, revision FROM queued_thread_revisions WHERE revision > ",
@@ -69,7 +77,7 @@ impl SqliteQueueStore {
         separated.push_unseparated(") ORDER BY revision");
         let rows = query
             .build_query_as::<(String, i64)>()
-            .fetch_all(self.pool.as_ref())
+            .fetch_all(pool)
             .await?;
         rows.into_iter()
             .map(|(thread_id, revision)| Ok((ThreadId::try_from(thread_id)?, revision)))
@@ -81,6 +89,7 @@ impl SqliteQueueStore {
         thread_id: ThreadId,
         payload_json: &str,
     ) -> anyhow::Result<QueuedUserSubmissionRecord> {
+        let pool = self.db.open().await?;
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let row = sqlx::query(
             "INSERT INTO queued_items (
@@ -101,7 +110,7 @@ impl SqliteQueueStore {
         .bind(now_ms)
         .bind(thread_id.to_string())
         .bind(i64::try_from(MAX_QUEUE_ITEMS)?)
-        .fetch_one_write(self.pool.as_ref())
+        .fetch_one_write(pool)
         .await?;
         QueuedUserSubmissionRecord::try_from_row(&row)
     }
@@ -112,6 +121,11 @@ impl SqliteQueueStore {
         offset: usize,
         limit: usize,
     ) -> anyhow::Result<Vec<QueuedUserSubmissionRecord>> {
+        let offset = i64::try_from(offset)?;
+        let limit = i64::try_from(limit)?;
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(Vec::new());
+        };
         let rows = sqlx::query(
             "SELECT id, thread_id, payload_json
              FROM queued_items
@@ -119,9 +133,9 @@ impl SqliteQueueStore {
              ORDER BY queue_order LIMIT ? OFFSET ?",
         )
         .bind(thread_id.to_string())
-        .bind(i64::try_from(limit)?)
-        .bind(i64::try_from(offset)?)
-        .fetch_all(self.pool.as_ref())
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool)
         .await?;
         rows.iter()
             .map(QueuedUserSubmissionRecord::try_from_row)
@@ -134,6 +148,9 @@ impl SqliteQueueStore {
         item_id: &str,
         payload_json: &str,
     ) -> anyhow::Result<Option<QueuedUserSubmissionRecord>> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             "UPDATE queued_items
              SET payload_json = ?, updated_at_ms = ?
@@ -144,7 +161,7 @@ impl SqliteQueueStore {
         .bind(datetime_to_epoch_millis(Utc::now()))
         .bind(thread_id.to_string())
         .bind(item_id)
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(pool)
         .await?;
         row.as_ref()
             .map(QueuedUserSubmissionRecord::try_from_row)
@@ -152,11 +169,14 @@ impl SqliteQueueStore {
     }
 
     pub async fn delete(&self, thread_id: ThreadId, item_id: &str) -> anyhow::Result<bool> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(false);
+        };
         Ok(
             sqlx::query("DELETE FROM queued_items WHERE thread_id = ? AND id = ?")
                 .bind(thread_id.to_string())
                 .bind(item_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(pool)
                 .await?
                 .rows_affected()
                 > 0,
@@ -164,7 +184,14 @@ impl SqliteQueueStore {
     }
 
     pub async fn reorder(&self, thread_id: ThreadId, ordered_ids: &[String]) -> anyhow::Result<()> {
-        let mut transaction = self.pool.begin_immediate().await?;
+        let Some(pool) = self.db.open_existing().await? else {
+            return if ordered_ids.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid_queue_order())
+            };
+        };
+        let mut transaction = pool.begin_immediate().await?;
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT id, queue_order FROM queued_items
              WHERE thread_id = ? ORDER BY queue_order",
@@ -178,11 +205,7 @@ impl SqliteQueueStore {
         requested_ids.sort();
         if expected_ids != requested_ids {
             transaction.rollback().await?;
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "queue reorder must include every queued submission exactly once",
-            )
-            .into());
+            return Err(invalid_queue_order());
         }
         let now_ms = datetime_to_epoch_millis(Utc::now());
         let max_queue_order = rows.last().map_or(-1, |(_, queue_order)| *queue_order);
@@ -203,13 +226,24 @@ impl SqliteQueueStore {
     }
 
     pub(crate) async fn delete_thread_queue(&self, thread_id: ThreadId) -> anyhow::Result<bool> {
+        let Some(pool) = self.db.open_existing().await? else {
+            return Ok(false);
+        };
         Ok(sqlx::query("DELETE FROM queued_items WHERE thread_id = ?")
             .bind(thread_id.to_string())
-            .execute_with_busy_retry(self.pool.as_ref())
+            .execute_with_busy_retry(pool)
             .await?
             .rows_affected()
             > 0)
     }
+}
+
+fn invalid_queue_order() -> anyhow::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "queue reorder must include every queued submission exactly once",
+    )
+    .into()
 }
 
 #[cfg(test)]
