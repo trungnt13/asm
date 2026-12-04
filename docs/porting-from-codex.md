@@ -229,7 +229,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/asm`](https://github.com/trungnt13/asm). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `595ea7464c17d0f08e9768da325604d1ddcbc8bb`, 2026-12-03. Subject: Scope `--approve-for-me` to the initial conversation (#65563).
+Last incorporated commit: `592e0c28f25ad311d957f64cfcbec4a6ee73d44f`, 2026-12-04. Subject: Keep live replies streaming when switching threads in the TUI (#65646).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
@@ -252,7 +252,7 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 - Remove all V1 execution: tool registration, schema builders, handlers, and V1-only close/resume adapters. Do not advertise tools that only return unsupported.
 - Keep V1 config/version decoding, canonical rollout types, collaboration events, history projections, and transcript readers. Old histories stay readable without V1 execution. Keep shared V2, native-runtime, Guardian, mailbox, residency, and tree-shutdown code.
 - Do not silently upgrade version defaults or rewrite saved history. Explicit `features.multi_agent_v2 = true` selects supported tools, even on old resumes. Sessions that resolve to V1 expose no V1 tools.
-- Keep catalog-driven V3 selection on V2 until the current stable stock reader can resume V3 session metadata. Read previously recorded V3 without rewriting it.
+- Honor the catalog’s multi-agent version for new sessions. Stock Codex 0.174.0 on Linux can resume V3 session metadata. Preserve the recorded version and canonical rollout bytes on resume.
 - On sync, treat `core/src/tools/handlers/multi_agents.rs`, its `multi_agents/` directory, and `core/src/agent/control/{legacy,resume}.rs` as retired chunks, not patches to restore. Trace new upstream callers before porting behavior to V2. Search for `multi_agent_v1`, `create_spawn_agent_tool_v1`, `SpawnConfigVersion`, `spawn_agent_with_source`, `close_agent`, and `resume_agent`. Distinguish execution producers from history/config consumers. Keep V2/shared code outside the deletion boundary. V2 loads suspended descendants in `core/src/agent/control/suspended.rs`, not the retired V1 resume adapter.
 - This reduces maintenance scope but does not establish an overall speedup.
 

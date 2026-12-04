@@ -20,6 +20,8 @@ use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
+use codex_protocol::openai_models::ensure_reasoning_effort_supported;
+use codex_protocol::openai_models::find_model;
 use codex_protocol::protocol::MultiAgentVersion;
 use std::sync::Arc;
 
@@ -449,23 +451,18 @@ fn validate_spawn_agent_model(
     requested_model: &str,
     multi_agent_version: MultiAgentVersion,
 ) -> Result<(), String> {
-    if available_models.iter().any(|model| {
-        model.model == requested_model
-            && model_supports_multi_agent_backend(model, multi_agent_version)
-    }) {
-        return Ok(());
-    }
-    let available = available_models
-        .iter()
-        .filter(|model| model.show_in_picker)
-        .filter(|model| model_supports_multi_agent_backend(model, multi_agent_version))
-        .take(MAX_SPAWN_AGENT_MODEL_OVERRIDES)
-        .map(|model| model.model.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(format!(
-        "Unknown model `{requested_model}` for spawn_agent. Available models (up to {MAX_SPAWN_AGENT_MODEL_OVERRIDES} shown; list may be incomplete): {available}"
-    ))
+    find_model(
+        available_models.iter().filter(|model| {
+            model_supports_multi_agent_backend(model, multi_agent_version)
+        }),
+        requested_model,
+        MAX_SPAWN_AGENT_MODEL_OVERRIDES,
+    ).map(|_| ()).map_err(|available| {
+        let available = available.join(", ");
+        format!(
+            "Unknown model `{requested_model}` for spawn_agent. Available models (up to {MAX_SPAWN_AGENT_MODEL_OVERRIDES} shown; list may be incomplete): {available}"
+        )
+    })
 }
 
 fn validate_spawn_agent_reasoning_effort(
@@ -473,19 +470,11 @@ fn validate_spawn_agent_reasoning_effort(
     supported_reasoning_levels: &[ReasoningEffortPreset],
     requested_reasoning_effort: &ReasoningEffort,
 ) -> Result<(), String> {
-    if supported_reasoning_levels
-        .iter()
-        .any(|preset| &preset.effort == requested_reasoning_effort)
-    {
-        return Ok(());
-    }
-
-    let supported = supported_reasoning_levels
-        .iter()
-        .map(|preset| preset.effort.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(format!(
-        "Reasoning effort `{requested_reasoning_effort}` is not supported for model `{model}`. Supported reasoning efforts: {supported}"
-    ))
+    ensure_reasoning_effort_supported(
+        model,
+        supported_reasoning_levels
+            .iter()
+            .map(|preset| &preset.effort),
+        requested_reasoning_effort,
+    )
 }

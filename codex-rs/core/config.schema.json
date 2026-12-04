@@ -1077,6 +1077,9 @@
             "code_mode_prewarm": {
               "type": "boolean"
             },
+            "code_mode_schema_composition": {
+              "type": "boolean"
+            },
             "code_mode_tool_description_first": {
               "type": "boolean"
             },
@@ -8948,6 +8951,9 @@
           "type": "boolean"
         },
         "code_mode_prewarm": {
+          "type": "boolean"
+        },
+        "code_mode_schema_composition": {
           "type": "boolean"
         },
         "code_mode_tool_description_first": {

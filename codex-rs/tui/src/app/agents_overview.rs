@@ -1068,17 +1068,16 @@ impl App {
                 restored_blank_session = true;
                 (blank, None)
             } else {
-                // The progress loop holds the request while attaching the destination.
-                // Box the large resume future to keep the attach stack bounded.
-                let resume =
-                    crate::boxed_future!(app_server.resume_thread_with_permission_overrides(
-                        &local_settings,
-                        resume_config.clone(),
-                        root_thread_id,
-                        resume_model_settings,
-                        self.resume_permission_overrides(&resume_config),
-                    ));
-                match self.wait_for_opening_task(tui, resume).await {
+                match crate::boxed_future!(self.resume_for_navigation(
+                    tui,
+                    app_server,
+                    (&resume_config, &local_settings),
+                    root_thread_id,
+                    resume_model_settings,
+                    self.resume_permission_overrides(&resume_config),
+                ))
+                .await
+                {
                     Ok(resumed) => {
                         provider_resume_checked = true;
                         resumed_mode = Some(resumed.session.collaboration_mode.is_some());
@@ -1295,7 +1294,7 @@ impl App {
                     && let Err(error) = StartupDraftPump::run_with_optional_draft(
                         startup_draft.as_deref_mut(),
                         tui,
-                        app_server.thread_unsubscribe(thread_id),
+                        self.unsubscribe_idle_thread(app_server, thread_id),
                     )
                     .await
                 {
@@ -1380,17 +1379,28 @@ impl App {
         app_server: &AppServerSession,
         root_thread_id: ThreadId,
     ) {
+        let owner = app_server.backend_id();
+        let registry = &self.backend_registry;
+        let navigation_subscriptions = &mut self.threads.navigation_subscriptions;
         let requests = self
             .threads
             .overview
             .dispatched_requests
             .extract_if(|id, _| {
-                *id == root_thread_id || self.threads.agent_navigation.get(id).is_some()
+                if (*id == root_thread_id || self.threads.agent_navigation.get(id).is_some())
+                    && registry.owner(*id).is_none_or(|known| known == owner)
+                {
+                    navigation_subscriptions.remove(&owner.thread(*id));
+                    true
+                } else {
+                    false
+                }
             })
             .flat_map(|(_, requests)| requests)
             .collect::<Vec<_>>();
         for request in requests {
-            self.handle_server_request_event(app_server, request).await;
+            self.handle_server_request_event(app_server, request, /*source_config*/ None)
+                .await;
         }
     }
 

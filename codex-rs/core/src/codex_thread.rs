@@ -1,7 +1,6 @@
 use crate::WithTurnExtensionData;
 use crate::agent::AgentStatus;
 use crate::agent::api::AgentControl;
-use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianReviewEvidence;
@@ -1310,9 +1309,7 @@ impl CodexThread {
             && match self.multi_agent_version() {
                 Some(version) => version,
                 None => config.multi_agent_version_for_model(
-                    Config::compatible_model_multi_agent_version(
-                        self.selected_model_info().await.multi_agent_version,
-                    ),
+                    self.selected_model_info().await.multi_agent_version,
                 ),
             }
             .uses_v2_runtime()

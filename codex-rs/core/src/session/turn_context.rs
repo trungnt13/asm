@@ -1530,9 +1530,10 @@ impl Session {
             TurnContextBuildMode::StartupPrewarm
             | TurnContextBuildMode::InjectItems
             | TurnContextBuildMode::InitialContext => per_turn_config
-                .multi_agent_version_for_model(self.multi_agent_version().or(
-                    Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
-                )),
+                .multi_agent_version_for_model(
+                    self.multi_agent_version()
+                        .or(model_info.multi_agent_version),
+                ),
         };
         let plugins_input = per_turn_config.plugins_config_input();
         let plugin_outcome = self

@@ -29,6 +29,8 @@ use codex_app_server_client::InProcessClientStartArgs;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
+use codex_app_server_protocol::GetAuthStatusParams;
+use codex_app_server_protocol::GetAuthStatusResponse;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::McpServerElicitationRequest;
@@ -97,6 +99,7 @@ use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::default_client::set_default_originator;
 use codex_login::enforce_login_restrictions;
 use codex_login::is_workload_identity_selected;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_otel::set_parent_from_context;
 use codex_otel::traceparent_context_from_env;
 use codex_protocol::SessionId;
@@ -109,6 +112,7 @@ use codex_protocol::mcp_approval_meta::CANCELLATION_REASON_KEY;
 use codex_protocol::mcp_approval_meta::McpApprovalCancellationReason;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::is_native_runtime_model;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ReviewTarget;
@@ -1030,6 +1034,52 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 anyhow::anyhow!("failed to initialize in-process app-server client: {err}")
             })?,
     );
+
+    // Saved sessions select their inference route only after lookup.
+    let fresh_model = match &command {
+        None => Some(config.model.as_deref()),
+        Some(ExecCommand::Review(_)) => {
+            Some(config.review_model.as_deref().or(config.model.as_deref()))
+        }
+        Some(ExecCommand::Resume(_) | ExecCommand::Fork(_)) => None,
+    };
+    if config.model_provider_id == OPENAI_PROVIDER_ID
+        && config.model_provider.base_url.is_none()
+        && fresh_model.is_some_and(|model| {
+            model.is_none_or(|model| {
+                !is_native_runtime_model(model)
+                    && config
+                        .external_models
+                        .provider_for_model(model)
+                        .is_none_or(|provider| provider == OPENAI_PROVIDER_ID)
+            })
+        })
+        && !is_workload_identity_selected()
+        && let Ok(status) = client
+            .request_typed::<GetAuthStatusResponse>(ClientRequest::GetAuthStatus {
+                request_id: request_ids.next(),
+                params: GetAuthStatusParams {
+                    include_token: Some(false),
+                    refresh_token: Some(false),
+                },
+            })
+            .await
+        && status.requires_openai_auth == Some(true)
+        && status.auth_method.is_none()
+    {
+        let message = "Not logged in. Run `codex login` or set CODEX_API_KEY.";
+        if let Some(worktree) = &managed_worktree
+            && let Err(err) = worktree
+                .manager
+                .remove(&worktree.source_cwd, &worktree.checkout)
+        {
+            anyhow::bail!(
+                "{message} Could not remove unused checkout at {}: {err}. Remove it manually with `git worktree remove` when safe.",
+                worktree.checkout.display()
+            );
+        }
+        anyhow::bail!(message);
+    }
 
     let mut daybreak_enabled = config.daybreak_enabled;
     let mut resumed_workspace_roots = None;
