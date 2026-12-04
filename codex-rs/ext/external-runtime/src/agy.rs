@@ -12,6 +12,8 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 use std::io::ErrorKind;
+use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
@@ -24,6 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 pub struct AgyOptions {
     pub cwd: PathBuf,
     pub hook_root: PathBuf,
+    pub profile: Option<PathBuf>,
     pub model: String,
     pub effort: Option<String>,
     pub conversation_id: Option<String>,
@@ -52,13 +55,20 @@ impl AgyRuntime {
             "gemini-4-hydrogen" | "gemini-4-neon"
         );
         ensure!(supported, "Unknown AGY model");
-        let mut command = personal_command()?;
-        let cwd = options.cwd.to_str().context("ACP requires UTF-8 cwd")?;
+        let mut command = personal_command(options.profile.as_deref())?;
+        let workspace = if let Some(profile) = &options.profile {
+            command.args(["acp", "--gemini-dir"]).arg(profile);
+            command.args(["--agent", "sen-code-mode"]);
+            prepare_profile(profile)?
+        } else {
+            command.arg("acp");
+            options.cwd.clone()
+        };
+        let cwd = workspace.to_str().context("ACP requires UTF-8 cwd")?;
         install_tool_hook(&options.hook_root)?;
         command
             .current_dir(cwd)
             .args([
-                "acp",
                 "--stdio",
                 "--process-per-session",
                 "--include-default-customizations=false",
@@ -221,7 +231,9 @@ impl AgyRuntime {
                 ensure!(frame["jsonrpc"] == "2.0", "Invalid JSON-RPC version");
                 ensure!(frame["id"] == id, "Unexpected Antigravity response ID");
                 if frame["error"]["code"] == -32000 {
-                    bail!("Run agy on the SEN host to sign in before using Antigravity ACP");
+                    bail!(
+                        "Sign in to the Antigravity profile used by this SEN chat before using ACP"
+                    );
                 }
                 ensure!(
                     frame.get("error").is_none(),
@@ -303,7 +315,7 @@ impl AgyRuntime {
     }
 }
 
-fn install_tool_hook(root: &std::path::Path) -> Result<()> {
+fn install_tool_hook(root: &Path) -> Result<()> {
     // AGY uses RE2-style matchers without lookahead. Both allowed names are 12 characters.
     let deny = concat!(
         r"(?s)^(?:.{0,11}|.{13,})$|",
@@ -319,6 +331,58 @@ fn install_tool_hook(root: &std::path::Path) -> Result<()> {
     std::fs::write(dir.join("hooks.json"), rules.to_string()).context("writing ACP hook")
 }
 
+fn prepare_profile(profile: &Path) -> Result<PathBuf> {
+    let workspace = profile.join("workspace");
+    let config = profile.join("config");
+    let agents = config.join("agents");
+    for directory in [
+        &workspace,
+        &config,
+        &agents,
+        &profile.join("antigravity-cli"),
+    ] {
+        match std::fs::create_dir(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                ensure!(
+                    std::fs::symlink_metadata(directory)?.is_dir(),
+                    "Antigravity profile path must be a directory, not a symlink: {}",
+                    directory.display()
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    // AGY matches skill exclusions by exact name, including for built-ins.
+    for (directory, name, contents) in [
+        (
+            &agents,
+            "sen-code-mode.md",
+            r#"---
+name: sen-code-mode
+description: SEN Code Mode
+mainAgent: true
+subagent: false
+inheritCustomizations: true
+inheritMcp: true
+tools: [send_message]
+---
+Use the SEN tools and workflow.
+"#,
+        ),
+        (
+            &config,
+            "skills.json",
+            r#"{"exclude":["agy-customizations","antigravity-guide","antigravity_guide","conversations","run-workflow","swarm_monitor","swarm_pane"]}"#,
+        ),
+    ] {
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(contents.as_bytes())?;
+        file.persist(directory.join(name))?;
+    }
+    Ok(workspace)
+}
+
 fn current_option<'a>(result: &'a Value, option: &str) -> Option<&'a str> {
     let mut configs = result["configOptions"].as_array()?.iter();
     configs.find(|config| config["id"] == option)?["currentValue"].as_str()
@@ -328,7 +392,7 @@ fn nonblank(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.trim().is_empty())
 }
 
-fn personal_command() -> Result<Command> {
+fn personal_command(profile: Option<&Path>) -> Result<Command> {
     let admin = match std::env::consts::OS {
         "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
         "linux" => "/etc/antigravity/admin_settings.json",
@@ -348,11 +412,38 @@ fn personal_command() -> Result<Command> {
         !custom_settings && !std::path::Path::new(admin).try_exists()?,
         "Antigravity enterprise or custom settings are present"
     );
-    let settings = std::env::var_os("HOME")
+    let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .context("Antigravity requires absolute HOME")?
-        .join(".gemini/antigravity-cli/settings.json");
+        .context("Antigravity requires absolute HOME")?;
+    let settings = profile
+        .map_or_else(|| home.join(".gemini"), Path::to_owned)
+        .join("antigravity-cli/settings.json");
+    if let Some(profile) = profile {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metadata = std::fs::symlink_metadata(profile)?;
+            ensure!(
+                metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+                "The SEN AGY profile must be a private directory (chmod 700), not a symlink"
+            );
+        }
+        for path in [
+            profile.join("antigravity-cli").as_path(),
+            settings.as_path(),
+        ] {
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) => ensure!(
+                    metadata.is_dir() || metadata.is_file(),
+                    "Antigravity profile settings path must not be a symlink or special file: {}",
+                    path.display()
+                ),
+                Err(error) if error.kind() == ErrorKind::NotFound => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
     match std::fs::read_to_string(settings) {
         Ok(settings) => {
             let settings: Value = serde_json::from_str(settings.trim_start_matches('\u{feff}'))?;
