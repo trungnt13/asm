@@ -73,6 +73,7 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 - SEN does not read the Unix system `requirements.toml` or `managed_config.toml` files. Keep personal `config.toml`, macOS managed preferences, cloud policy, and Windows system requirements unchanged.
 - SEN does not enroll with customer-hosted policy servers or managed gateways. Keep ChatGPT workspace policy and user-configured provider OAuth, including the Desktop startup configuration read.
+- Respect inference-provider allowlists from supported managed sources. Managed inference rejects HTTP redirects and native CLI inference. Reopen an existing thread if policy activates after its HTTP transport was configured. Without an allowlist, keep existing routing and native runtimes.
 - Put SEN-only keys at the top level in `config.toml`, not in upstream tables. For stock strict mode or warning-free startup, use a SEN-only profile.
 - Test in separate private `CODEX_HOME` directories. Verify that SEN applies the key. Verify that stock `config/read` returns a non-default setting from the file. Startup alone is not a pass.
 
@@ -229,7 +230,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `12cd0d87566d4218bd7d6d6d77c7e900ef35af12`, 2026-12-04. Subject: Skip thread store reads for loaded ephemeral threads (#65767).
+Last incorporated commit: `30df62b823e62280a9a3bfc8624c693ae2c640cb`, 2026-12-04. Subject: Add a managed allowlist for inference providers (#65776).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

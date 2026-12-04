@@ -1692,6 +1692,14 @@ impl CodexThread {
         self.session.config_and_model().await
     }
 
+    /// Reports whether the runtime started under a managed inference allowlist.
+    pub fn managed_inference_allowlist_active(&self) -> bool {
+        self.session
+            .services
+            .model_client
+            .managed_inference_allowlist_active()
+    }
+
     /// List the thread's current hook declarations, including its selected, ready environments.
     pub fn list_hooks(&self) -> codex_hooks::HookListOutcome {
         let environments = self.session.services.turn_environments.snapshot_now();

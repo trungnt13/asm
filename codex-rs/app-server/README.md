@@ -998,6 +998,32 @@ workspace. Government workspaces require a separate sign-in.
 
 Use `modelProvider/list` with `{}` to list OpenAI and providers explicitly defined
 under `[model_providers.<id>]` in the effective configuration, including requirements.
+
+Supported managed requirements can restrict inference with
+`allowed_model_providers`. This example lets users choose between Company and OpenAI.
+SEN does not read Unix system requirements files or enroll with customer-hosted
+configuration servers.
+
+```toml
+allowed_model_providers = ["company", "openai"]
+
+[model_providers.company]
+name = "Company"
+base_url = "https://company.example/v1"
+```
+
+The first ID is the default when nothing else selects a provider. An exact
+`model_provider` requirement pins one allowed ID. An empty list prevents strict
+startup and session creation. Omit the list to keep existing behavior.
+
+Only the built-in `openai` needs no managed definition. Native CLI runtimes
+are unavailable while the allowlist is active because their routes are not
+controlled by SEN's provider definitions.
+
+Local provider definitions and `openai_base_url` cannot redirect an allowed
+provider. For ChatGPT routing, put any custom `chatgpt_base_url` in requirements.
+Each provider keeps its own authentication settings.
+
 Clients can filter the complete list by `settings.type === "customGateway"`.
 Retired cloud providers are excluded from `data`, even if configured.
 `defaultProviderId` still reports the configured selection, which may be absent

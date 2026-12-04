@@ -166,6 +166,7 @@ where
                         tools_available_for_thread,
                         tools_visible_for_thread,
                         root_accounting_state,
+                        continuation_check: self.goal_service.continuation_check.clone(),
                     },
                 )
             });

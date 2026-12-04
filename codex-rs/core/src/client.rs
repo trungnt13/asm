@@ -1023,6 +1023,12 @@ impl ModelClient {
         codex_model_provider::request_auth_owner(self.state.provider.as_ref())
     }
 
+    pub(crate) fn managed_inference_allowlist_active(&self) -> bool {
+        self.state
+            .workspace_routing
+            .managed_inference_allowlist_active()
+    }
+
     fn take_cached_websocket_session(&self) -> WebsocketSession {
         let mut cached_websocket_session = self
             .state
@@ -1662,7 +1668,7 @@ impl ModelClient {
             ClientRouting::Workspace => Some(&self.state.workspace_routing),
             ClientRouting::ConfiguredProvider => None,
         };
-        codex_model_provider::resolve_request(
+        let mut setup = codex_model_provider::resolve_request(
             provider.as_ref(),
             Some(ProviderAuthScope {
                 agent_identity_policy: self.agent_identity_policy,
@@ -1672,7 +1678,11 @@ impl ModelClient {
             routing,
             self.http_client_factory.clone(),
         )
-        .await
+        .await?;
+        if self.managed_inference_allowlist_active() {
+            setup.redirect_policy = ClientRedirectPolicy::Reject;
+        }
+        Ok(setup)
     }
 
     fn prepared_prompt_for_trace(

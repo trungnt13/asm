@@ -393,7 +393,17 @@ impl MessageProcessor {
                 restriction_product,
             ),
         );
-        let goal_service = Arc::new(GoalService::new());
+        let goal_service = Arc::new(GoalService::new().with_continuation_check({
+            let config_manager = config_manager.clone();
+            move |thread| {
+                let config_manager = config_manager.clone();
+                Box::pin(async move {
+                    config_manager
+                        .check_thread_model_provider_for_input(thread)
+                        .await
+                })
+            }
+        }));
         let turn_admission = TurnAdmission::default();
         let turn_start_admission: Arc<dyn TurnStartAdmission> = Arc::new(turn_admission.clone());
         let extension_event_sink =

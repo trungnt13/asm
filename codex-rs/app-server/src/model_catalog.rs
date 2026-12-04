@@ -75,6 +75,23 @@ impl ModelCatalog {
         }
     }
 
+    /// Reuses the active catalog when it can serve the named provider.
+    pub(crate) async fn current_for_provider(
+        &self,
+        provider_id: &str,
+    ) -> Option<(Arc<Config>, SharedModelsManager)> {
+        {
+            let state = self.state.lock().await;
+            if state.reload.is_none() {
+                return (state.config.model_provider_id == provider_id)
+                    .then(|| (Arc::clone(&state.config), Arc::clone(&state.models_manager)));
+            }
+        }
+        // A failed reload must not prevent the caller from resolving its explicit provider.
+        let (config, manager) = self.current().await.ok()?;
+        (config.model_provider_id == provider_id).then_some((config, manager))
+    }
+
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "catalog reloads are serialized with account invalidation; model fetching holds no lock"
@@ -134,11 +151,29 @@ impl ModelCatalog {
         Ok((Arc::clone(&state.config), Arc::clone(&state.models_manager)))
     }
 
+    pub(crate) async fn current_for_default_catalog(
+        &self,
+    ) -> std::io::Result<(Arc<Config>, SharedModelsManager)> {
+        let (config, models_manager) = self.current().await?;
+        let requirements = self.config_manager.load_managed_requirements().await?;
+        if requirements.allowed_model_providers
+            != config
+                .config_layer_stack
+                .requirements_toml()
+                .allowed_model_providers
+        {
+            // The previously cached default may no longer be allowed.
+            self.invalidate().await;
+            return self.current().await;
+        }
+        Ok((config, models_manager))
+    }
+
     pub(crate) async fn list_models(
         &self,
         refresh_strategy: RefreshStrategy,
     ) -> std::io::Result<Vec<ModelPreset>> {
-        let (config, models_manager) = self.current().await?;
+        let (config, models_manager) = self.current_for_default_catalog().await?;
         let models = self
             .list_models_from_snapshot(
                 Arc::clone(&config),
@@ -173,15 +208,36 @@ impl ModelCatalog {
         let previous = config.config_layer_stack.requirements_toml();
         let route_config = if requirements.model_provider != previous.model_provider
             || requirements.model_providers != previous.model_providers
+            || requirements.allowed_model_providers != previous.allowed_model_providers
+            || requirements.chatgpt_base_url != previous.chatgpt_base_url
         {
             self.invalidate().await;
-            Arc::new(
-                self.config_manager
-                    .load_latest_config(self.startup_cwd.clone())
-                    .await?,
-            )
+            Arc::new(match provider_scope {
+                Some(provider) => {
+                    self.config_manager
+                        .load_non_project_config_with_provider(Some(provider))
+                        .await?
+                }
+                None => {
+                    self.config_manager
+                        .load_latest_config(self.startup_cwd.clone())
+                        .await?
+                }
+            })
         } else {
             Arc::clone(&config)
+        };
+        let (config, models_manager) = if route_config.model_provider_id != config.model_provider_id
+            || route_config.model_provider != config.model_provider
+            || route_config.chatgpt_base_url != config.chatgpt_base_url
+        {
+            let manager = self.thread_manager.temporary_models_manager_for_config(
+                &route_config,
+                &codex_models_manager::manager::ModelCatalogSettings::default(),
+            );
+            (Arc::clone(&route_config), manager)
+        } else {
+            (config, models_manager)
         };
         let mut catalog = models_manager
             .model_catalog_with_origins(refresh_strategy, config.http_client_factory())
@@ -194,7 +250,7 @@ impl ModelCatalog {
         catalog.retain(|entry| {
             let model = entry.slug.as_str();
             if NativeRuntime::for_model(model).is_some() {
-                return bound_scope.is_none();
+                return bound_scope.is_none() && requirements.check_native_model(model).is_ok();
             }
             let provider = if let Some(id) = external_models.provider_for_model(model) {
                 if bound_scope.is_some_and(|scope| scope != id) {
