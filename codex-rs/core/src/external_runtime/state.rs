@@ -14,6 +14,9 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+pub(super) const AGY_PROFILE_DIRECTORY: &str = "agy-profile";
+pub(super) const AGY_PROFILE_LINKAGE_VERSION: u8 = 4;
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
@@ -37,7 +40,12 @@ pub(super) struct Checkpoint {
 impl Checkpoint {
     pub(super) fn validate_version(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.format_version == 3,
+            self.format_version == 3
+                || (self.format_version == AGY_PROFILE_LINKAGE_VERSION
+                    && matches!(
+                        NativeRuntime::for_model(&self.model),
+                        Some((NativeRuntime::Agy, _))
+                    )),
             "incompatible native session linkage; start a new chat"
         );
         Ok(())
@@ -243,9 +251,19 @@ impl ExternalSession {
                 SessionStart::Resume { id } => Some(id),
                 SessionStart::Fork { .. } => anyhow::bail!("AGY requires a portable handoff"),
             };
+            let profile = if checkpoint.format_version == AGY_PROFILE_LINKAGE_VERSION {
+                let home = saved_checkpoint_path
+                    .and_then(Path::parent)
+                    .and_then(Path::parent)
+                    .context("Antigravity profile requires saved SEN linkage")?;
+                Some(home.join(AGY_PROFILE_DIRECTORY))
+            } else {
+                None
+            };
             let options = codex_external_runtime::AgyOptions {
                 cwd: checkpoint.cwd.clone(),
                 hook_root: bridge.directory().join("agy-policy"),
+                profile,
                 model: model.to_owned(),
                 effort: checkpoint.effort.clone(),
                 conversation_id,

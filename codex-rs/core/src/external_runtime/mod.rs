@@ -553,9 +553,20 @@ async fn run_conversation(
                     } else {
                         Linkage::Saved
                     };
+                    let format_version = if agy {
+                        match std::fs::symlink_metadata(
+                            turn.config.codex_home.join(state::AGY_PROFILE_DIRECTORY),
+                        ) {
+                            Ok(_) => state::AGY_PROFILE_LINKAGE_VERSION,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 3,
+                            Err(error) => return Err(error.into()),
+                        }
+                    } else {
+                        3
+                    };
                     (
                         Checkpoint {
-                            format_version: 3,
+                            format_version,
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
                             auto_compact_window,

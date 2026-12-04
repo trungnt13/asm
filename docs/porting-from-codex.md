@@ -408,6 +408,15 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 
 For Antigravity, use official ACP with native personal sign-in for explicit `agy/gemini-*` models. Reuse SEN's bridge for Code Mode, checkpoints, and portable handoffs. Never replay uncertain turns or use API billing. Use a private pre-tool hook to deny all tools except SEN exec and wait. This is best-effort, not a sandbox: reject strict Code Mode Only, managed execution, and restricted threads. Use native `/compact` only after the current ACP worker advertises it. If a cold resume has not advertised it yet, send a normal message first. Do not infer automatic events. Native AGY models cannot be selected or inherited by subagents; choose a supported child model.
 
+- Opt in for **new chats only** by creating a private AGY profile and signing into it natively on the SEN host. Existing chats keep the profile they started with. Standalone AGY is unchanged.
+
+  ```sh
+  profile="${CODEX_HOME:-$HOME/.codex}/agy-profile"
+  mkdir -m 700 "$profile" && agy acp --gemini-dir "$profile" --login
+  ```
+
+- Reserve this directory for SEN: it owns the neutral `workspace`, `config/agents/sen-code-mode.md`, and `config/skills.json`. Do not add AGY customizations. SEN still passes its own instructions and uses the real repo as the Code Mode working directory. Revalidate AGY upgrades: the 1.5.24 allowlist removes native shell/file/workflow tools from the model, while SEN's existing hook still guards execution. Some provider-internal tools and the provider's system prompt remain; this is not strict Code Mode Only.
+
 ### Cursor Agent thread runtime
 
 Explicit `cursor-agent/<model>` selects the local Cursor SDK for main chats and SEN children. Reuse the Claude runtime's SEN context, tool router, Code Mode dispatch, sandbox, approvals, process cleanup, and checkpoint path. Keep canonical model IDs and saved transcript readers. Do not start the legacy CLI driver or convert its checkpoints.
