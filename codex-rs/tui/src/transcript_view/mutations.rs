@@ -26,7 +26,7 @@ impl TranscriptView {
                 .rposition(|cell| Some(EntryKey::cell(cell)) == self.last_tail);
             self.unseen_activity |= previous.is_none_or(|index| {
                 (index + 1..cells.len()).any(|index| {
-                    (self.groups_tools() && cells[index].tool_call_summary().is_some())
+                    self.tool_group_start(cells, index).is_some()
                         || self
                             .current_layout(cells, index)
                             .is_some_and(|layout| layout.row_count() > 0)

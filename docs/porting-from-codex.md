@@ -755,7 +755,8 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 - Count each successful child message or follow-up once. Count matching wait start and end previews once per contiguous group. Clear the running state of completed waits. Keep result, failed, and interrupted waits visible.
 - Use `+N more` for overflow. `[tui] collapse_tool_calls_max_lines` takes a positive integer and defaults to `1`. It limits counts and names in new headers. Wrap larger budgets. Keep reading snapshots on resize and allow further wrapping. Ellipsize counts that cannot fit.
 - Split groups on interruption, other activity, or chat messages. Keep active tools in separate short rows until committed history contains them.
-- On expansion, restore previews and order. Keep failures and approvals visible. Preserve execution and model history, raw output, and the full transcript. When off, keep existing rendering.
+- Collapse runs of two or more standalone agent commands with reported nonzero exits into a separate summary, e.g. `▸ 3 exited (2:rg; 101:abc; 1:aslfd)`. List each status and command name in order. Keep lone exits, other failures, and approvals visible.
+- On expansion, restore previews and order. Preserve execution and model history, raw output, and the full transcript. When off, keep existing rendering.
 
 ### Completed turn activity
 

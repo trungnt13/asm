@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Weak;
 
+use crate::exec_cell::ExecCell;
 use crate::history_cell::ToolCallSummary;
 use crate::history_cell::UnifiedExecInteractionCell;
+use crate::history_cell::command_names;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::thread_transcript::is_hidden_activity_detail;
 
@@ -23,7 +25,54 @@ pub(super) struct CollapsedToolGroups {
 
 struct CachedToolSummary {
     source: Weak<dyn HistoryCell>,
-    summary: Option<ToolCallSummary>,
+    summary: Option<GroupMember>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    Routine,
+    Exited,
+}
+
+#[derive(Clone)]
+enum GroupMember {
+    Routine(ToolCallSummary),
+    Exited(String),
+}
+
+impl GroupMember {
+    fn kind(&self) -> GroupKind {
+        match self {
+            Self::Routine(_) => GroupKind::Routine,
+            Self::Exited(_) => GroupKind::Exited,
+        }
+    }
+}
+
+fn group_member(cell: &dyn HistoryCell) -> Option<GroupMember> {
+    if let Some(summary) = cell.tool_call_summary() {
+        return Some(GroupMember::Routine(summary));
+    }
+    let exec = cell.as_any().downcast_ref::<ExecCell>()?;
+    let [call] = exec.group.calls.as_slice() else {
+        // A combined exploration cell cannot be split without reordering its previews.
+        return None;
+    };
+    if exec.is_active() || call.is_user_shell_command() || call.is_unified_exec_interaction() {
+        return None;
+    }
+    let status = call.output.as_ref()?.reported_nonzero_exit()?;
+    let names = command_names(&call.command);
+    let name = match names.as_slice() {
+        [name] => Some(name.as_str()),
+        [] => None,
+        [_, _, ..] => call
+            .command
+            .first()
+            .and_then(|shell| shell.rsplit(['/', '\\']).next()),
+    };
+    let label = name.map_or_else(|| status.to_string(), |name| format!("{status}:{name}"));
+    Some(GroupMember::Exited(label))
 }
 
 impl CollapsedToolGroups {
@@ -34,16 +83,16 @@ impl CollapsedToolGroups {
         self.layouts.clear();
     }
 
-    fn summary(&self, cell: &Arc<dyn HistoryCell>) -> Option<ToolCallSummary> {
+    fn summary(&self, cell: &Arc<dyn HistoryCell>) -> Option<GroupMember> {
         if !cell.has_stable_transcript_height() {
-            return cell.tool_call_summary();
+            return group_member(cell.as_ref());
         }
         self.summaries
             .borrow_mut()
             .entry(EntryKey::cell(cell))
             .or_insert_with(|| CachedToolSummary {
                 source: Arc::downgrade(cell),
-                summary: cell.tool_call_summary(),
+                summary: group_member(cell.as_ref()),
             })
             .summary
             .clone()
@@ -73,21 +122,26 @@ impl TranscriptView {
         cells.get(index).is_some_and(|cell| {
             self.snapshot()
                 .and_then(|snapshot| snapshot.pinned.get(&EntryKey::cell(cell)))
-                .is_some_and(|layout| layout.disclosure && layout.row_count() > 0)
+                .is_some_and(|layout| {
+                    layout.row_count() > 0
+                        && (layout.disclosure
+                            || self.tool_group_kind(cells, index) == Some(GroupKind::Exited))
+                })
         })
     }
 
-    fn is_tool_group_member(&self, cells: &[Arc<dyn HistoryCell>], index: usize) -> bool {
-        self.groups_tools()
-            && cells
-                .get(index)
-                .is_some_and(|cell| self.collapsed_tools.summary(cell).is_some())
+    fn tool_group_kind(&self, cells: &[Arc<dyn HistoryCell>], index: usize) -> Option<GroupKind> {
+        if !self.groups_tools() {
+            return None;
+        }
+        Some(self.collapsed_tools.summary(cells.get(index)?)?.kind())
     }
 
     fn previous_tool_group_member(
         &self,
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
+        kind: GroupKind,
     ) -> Option<usize> {
         if self.pinned_tool_group(cells, index) {
             return None;
@@ -95,7 +149,7 @@ impl TranscriptView {
         cells[..index]
             .iter()
             .rposition(|cell| !is_hidden_tool_group_detail(cell))
-            .filter(|&previous| self.collapsed_tools.summary(&cells[previous]).is_some())
+            .filter(|&previous| self.tool_group_kind(cells, previous) == Some(kind))
     }
 
     pub(super) fn tool_group_start(
@@ -103,12 +157,13 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<usize> {
-        if !self.is_tool_group_member(cells, index) {
-            return None;
-        }
+        let kind = self.tool_group_kind(cells, index)?;
         let mut start = index;
-        while let Some(previous) = self.previous_tool_group_member(cells, start) {
+        while let Some(previous) = self.previous_tool_group_member(cells, start, kind) {
             start = previous;
+        }
+        if start == index && kind == GroupKind::Exited {
+            self.tool_group_members(cells, start, kind)?;
         }
         Some(start)
     }
@@ -117,17 +172,24 @@ impl TranscriptView {
         &self,
         cells: &'a [Arc<dyn HistoryCell>],
         start: usize,
-    ) -> &'a [Arc<dyn HistoryCell>] {
+        kind: GroupKind,
+    ) -> Option<&'a [Arc<dyn HistoryCell>]> {
         let len = cells[start..]
             .iter()
             .enumerate()
             .take_while(|(offset, cell)| {
                 (*offset == 0 || !self.pinned_tool_group(cells, start + offset))
                     && (is_hidden_tool_group_detail(cell)
-                        || self.collapsed_tools.summary(cell).is_some())
+                        || self.tool_group_kind(cells, start + offset) == Some(kind))
             })
             .count();
-        &cells[start..start + len]
+        let members = &cells[start..start + len];
+        (kind == GroupKind::Routine
+            || members
+                .iter()
+                .skip(1)
+                .any(|cell| !is_hidden_tool_group_detail(cell)))
+        .then_some(members)
     }
 
     pub(super) fn tool_group_ids(
@@ -135,14 +197,15 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Vec<String>> {
-        if !self.is_tool_group_member(cells, index) {
-            return None;
-        }
-        if self.previous_tool_group_member(cells, index).is_some() {
+        let kind = self.tool_group_kind(cells, index)?;
+        if self
+            .previous_tool_group_member(cells, index, kind)
+            .is_some()
+        {
             return Some(Vec::new());
         }
         Some(
-            self.tool_group_members(cells, index)
+            self.tool_group_members(cells, index, kind)?
                 .iter()
                 .flat_map(|cell| cell.activity_ids())
                 .collect(),
@@ -154,19 +217,20 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Arc<TextLayout>> {
-        if !self.is_tool_group_member(cells, index) {
-            return None;
-        }
+        let kind = self.tool_group_kind(cells, index)?;
         let width = self.area.width.max(/*other*/ 1);
         // Followers stay in canonical history for full transcripts, search, and pagination.
-        if self.previous_tool_group_member(cells, index).is_some() {
+        if self
+            .previous_tool_group_member(cells, index, kind)
+            .is_some()
+        {
             return Some(Arc::new(TextLayout::new(Vec::new(), width)));
         }
         let key = (cells.as_ptr() as usize, cells.len(), index);
         if let Some(layout) = self.collapsed_tools.layouts.get(&key) {
             return Some(Arc::clone(layout));
         }
-        let members = self.tool_group_members(cells, index);
+        let members = self.tool_group_members(cells, index, kind)?;
         let ids = members
             .iter()
             .flat_map(|cell| cell.activity_ids())
@@ -177,22 +241,35 @@ impl TranscriptView {
         }
         let mut summary = ToolCallSummary::default();
         let mut counted = HashSet::new();
+        let mut exits = Vec::new();
         for cell in members {
-            if let Some(member) = self.collapsed_tools.summary(cell) {
-                if member.count_key.is_none_or(|key| counted.insert(key)) {
-                    summary.count += member.count;
-                    summary.agent_starts += member.agent_starts;
-                    summary.agent_completions += member.agent_completions;
-                }
-                summary.running |= member.running;
-                for name in member.names {
-                    if !summary.names.contains(&name) {
-                        summary.names.push(name);
+            match self.collapsed_tools.summary(cell) {
+                Some(GroupMember::Routine(member)) => {
+                    if member.count_key.is_none_or(|key| counted.insert(key)) {
+                        summary.count += member.count;
+                        summary.agent_starts += member.agent_starts;
+                        summary.agent_completions += member.agent_completions;
+                    }
+                    summary.running |= member.running;
+                    for name in member.names {
+                        if !summary.names.contains(&name) {
+                            summary.names.push(name);
+                        }
                     }
                 }
+                Some(GroupMember::Exited(label)) => exits.push(label),
+                None => {}
             }
         }
-        let mut lines = summary_lines(&summary, width, expanded, self.collapsed_tools.max_lines);
+        let max_lines = self.collapsed_tools.max_lines;
+        let mut lines = match kind {
+            GroupKind::Routine => summary_lines(&summary, width, expanded, max_lines),
+            GroupKind::Exited => {
+                let marker = if expanded { "▾" } else { "▸" };
+                let header = format!("{marker} {} exited", exits.len());
+                summary_header_lines(&header, &exits, "; ", width, max_lines)
+            }
+        };
         if expanded {
             for cell in members {
                 lines.extend(cell.compact_hyperlink_lines(width));
@@ -249,19 +326,31 @@ pub(crate) fn summary_lines(
         counts.push(format!("{} completed", summary.agent_completions));
     }
     let header = format!("{marker} {}", counts.join(" · "));
+    summary_header_lines(&header, &summary.names, ", ", width, max_lines)
+}
+
+fn summary_header_lines(
+    header: &str,
+    labels: &[String],
+    delimiter: &str,
+    width: u16,
+    max_lines: usize,
+) -> Vec<HyperlinkLine> {
     let max_lines = max_lines.max(/*other*/ 1);
-    let mut visible = summary.names.len();
+    let mut visible = labels
+        .len()
+        .min(usize::from(width).saturating_mul(max_lines));
     let text = loop {
-        let mut names = summary.names[..visible].join(", ");
-        let omitted = summary.names.len() - visible;
+        let mut names = labels[..visible].join(delimiter);
+        let omitted = labels.len() - visible;
         if omitted > 0 {
             if !names.is_empty() {
-                names.push_str(", ");
+                names.push_str(delimiter);
             }
             names.push_str(&format!("+{omitted} more"));
         }
         let text = if names.is_empty() {
-            header.clone()
+            header.to_owned()
         } else {
             format!("{header} ({names})")
         };

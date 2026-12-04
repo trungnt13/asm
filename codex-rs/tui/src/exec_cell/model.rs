@@ -15,12 +15,14 @@ use super::command_output_line;
 use super::live_output::LiveCommandOutput;
 use crate::history_cell::ActivityGroup;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
+use codex_app_server_protocol::CommandExecutionStatus;
 use codex_protocol::parse_command::ParsedCommand;
 use itertools::Either;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CommandOutput {
     pub(crate) exit_code: i32,
+    has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
     aggregated_output: String,
     /// The live preview while command-output deltas are still arriving.
@@ -29,12 +31,13 @@ pub(crate) struct CommandOutput {
 
 impl CommandOutput {
     pub(crate) fn from_execution(
-        status: codex_app_server_protocol::CommandExecutionStatus,
+        status: CommandExecutionStatus,
         exit_code: Option<i32>,
         source: ExecCommandSource,
         output: Option<String>,
     ) -> Self {
-        let exit_code = if status == codex_app_server_protocol::CommandExecutionStatus::Completed {
+        let reported_exit_code = exit_code;
+        let exit_code = if status == CommandExecutionStatus::Completed {
             exit_code.unwrap_or_default()
         } else {
             exit_code.filter(|code| *code != 0).unwrap_or(1)
@@ -44,15 +47,28 @@ impl CommandOutput {
         } else {
             output.unwrap_or_default()
         };
-        Self::new(exit_code, output)
+        Self {
+            has_reported_exit_code: reported_exit_code == Some(exit_code)
+                && matches!(
+                    status,
+                    CommandExecutionStatus::Completed | CommandExecutionStatus::Failed
+                ),
+            ..Self::new(exit_code, output)
+        }
     }
 
     pub(crate) fn new(exit_code: i32, aggregated_output: String) -> Self {
         Self {
             exit_code,
+            has_reported_exit_code: true,
             aggregated_output,
             live_output: None,
         }
+    }
+
+    pub(crate) fn reported_nonzero_exit(&self) -> Option<i32> {
+        // Core uses -1 for execution errors without a process exit.
+        (self.has_reported_exit_code && !matches!(self.exit_code, 0 | -1)).then_some(self.exit_code)
     }
 
     /// Returns the total number of logical lines and the number retained for rendering.

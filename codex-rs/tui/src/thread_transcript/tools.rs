@@ -139,8 +139,7 @@ pub(crate) struct CommandHistory {
     pub(crate) command: Vec<String>,
     pub(crate) parsed: Vec<ParsedCommand>,
     pub(crate) source: CommandExecutionSource,
-    pub(crate) aggregated_output: String,
-    pub(crate) exit_code: i32,
+    output: CommandOutput,
     pub(crate) duration: Duration,
 }
 
@@ -164,13 +163,12 @@ impl CommandHistory {
         if source == CommandExecutionSource::UnifiedExecInteraction {
             return None;
         }
-        let exit_code = match status {
-            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined => return None,
-            CommandExecutionStatus::Completed => exit_code.unwrap_or_default(),
-            CommandExecutionStatus::Failed => {
-                exit_code.filter(|code| *code != 0).unwrap_or(/*default*/ 1)
-            }
-        };
+        if matches!(
+            status,
+            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined
+        ) {
+            return None;
+        }
         Some(Self {
             id,
             command: replay_command_args(&command)?,
@@ -179,14 +177,12 @@ impl CommandHistory {
                 .map(codex_app_server_protocol::CommandAction::into_core)
                 .collect(),
             source,
-            aggregated_output: aggregated_output.unwrap_or_default(),
-            exit_code,
+            output: CommandOutput::from_execution(status, exit_code, source, aggregated_output),
             duration: Duration::from_millis(duration_ms.unwrap_or_default().max(/*other*/ 0) as u64),
         })
     }
 
     pub(crate) fn into_cell(self) -> ExecCell {
-        let output = CommandOutput::new(self.exit_code, self.aggregated_output);
         let mut cell = new_active_exec_command(
             self.id.clone(),
             self.command,
@@ -195,7 +191,7 @@ impl CommandHistory {
             /*interaction_input*/ None,
             /*animations_enabled*/ false,
         );
-        let completed = cell.complete_call(&self.id, output, self.duration);
+        let completed = cell.complete_call(&self.id, self.output, self.duration);
         debug_assert!(completed, "new exec cell should contain {}", self.id);
         cell
     }

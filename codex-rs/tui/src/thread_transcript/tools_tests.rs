@@ -107,7 +107,10 @@ fn failed_commands_keep_failure_when_exit_code_is_missing_or_zero() {
             *exit_code = exit;
         }
         let command = CommandHistory::from_item(item).unwrap();
-        assert_eq!((command.exit_code, command.duration), (1, Duration::ZERO));
+        assert_eq!(
+            (command.output.exit_code, command.duration),
+            (1, Duration::ZERO)
+        );
     }
 }
 
