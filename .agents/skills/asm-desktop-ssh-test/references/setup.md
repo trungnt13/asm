@@ -2,9 +2,19 @@
 
 Use a separate SSH account to test a candidate in the actual Desktop client. The account can use the same machine. No VM or relay connection is required. An SSH alias alone does not isolate the backend.
 
-The examples use `dev-host` for the normal SSH alias. Replace it with the approved alias for your host. Use `asm-test` as the reusable test account and Desktop SSH alias on the test host. On another host, use a dedicated test account. Keep the normal account, installed binaries, SSH service, and daemon unchanged. This procedure separates accounts and state. It does not provide VM isolation.
+In the examples, `dev-host` is a placeholder for the normal SSH alias. `asm-test` is a placeholder for the isolated test account and Desktop SSH alias. Replace both placeholders with the confirmed names for your host, such as a host-prefixed account (`<host>-asm-test`). Keep the normal account, installed binaries, SSH service, and daemon unchanged. This procedure separates accounts and state. It does not provide VM isolation.
 
-**Prepare the account.** Get approval before account creation or credential reuse. Run the following commands on the test host. If the account exists, verify its ownership and purpose. Do not reset an existing account or replace its files without inspection. Confirm that no other test owns the account. If ownership is unclear, stop.
+**Find an existing test account first.** Before you propose account creation, list non-system accounts, home directories, and active app-server processes on the test host. Do not check only `getent passwd asm-test`.
+
+```bash
+getent passwd | awk -F: '$3 >= 1000 && $3 < 65534 {print $1, $3, $6}'
+ls -la /home
+ps -eo user:20,pid,etimes,comm | grep -E 'app-server|codex' || true
+```
+
+If a reusable test account exists, such as a host-prefixed `*-asm-test` account, inspect and reuse it.
+
+**Prepare the account.** Get approval before account creation or credential reuse. Create a new account only when no reusable test account exists on the host. Replace `asm-test` in the commands below with the confirmed account name. If the account exists, verify its ownership and purpose. Do not reset an existing account or replace its files without inspection. Confirm that no other test owns the account. If ownership is unclear, stop.
 
 For an existing setup, skip account creation. Preserve its SSH access and authentication unless changes are necessary and authorized. Back up its configuration before changes. The `install` commands below overwrite destination files. Do not rerun them blindly.
 

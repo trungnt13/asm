@@ -14,7 +14,8 @@ Follow `asm-build` and `asm-live-check` for build and live-test requirements.
 Keep commands and config consistent with the candidate version.
 
 - Confirm the host, account, candidate pair, and expected result.
-- Inspect an existing setup before changing it. Check for another active owner.
+- Check the host for an existing test account before you propose account creation.
+- Inspect an existing setup before you change it. Check for another active owner.
 - Reuse valid configuration. Back it up before changes. Do not rerun overwrite commands blindly.
 - Obtain authorization before account changes or credential reuse. Follow `asm-live-check` for model calls and temporary OAuth: clean up as soon as the test ends, with a 20-minute fallback timer.
 - Change only the test setup. Keep the normal account and backend unchanged.
