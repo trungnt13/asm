@@ -520,6 +520,7 @@ impl SqliteConfig {
             .filename(path)
             .create_if_missing(true)
             .synchronous(SqliteSynchronous::Normal)
+            .pragma("cache_size", "-2000")
             .log_statements(LevelFilter::Off);
         let max_connections = if recover_spec
             .is_some_and(|spec| matches!(spec.kind, DbKind::Goals | DbKind::Queue))
