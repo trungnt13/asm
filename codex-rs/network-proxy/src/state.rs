@@ -2,10 +2,7 @@ use crate::config::NetworkDomainPermissions;
 use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
 use crate::config::NetworkUnixSocketPermissions;
-use crate::mitm::MitmState;
-use crate::mitm::MitmUpstreamConfig;
 use crate::mitm_hook::MitmHookConfig;
-use crate::mitm_hook::compile_mitm_hooks;
 use crate::mitm_hook::validate_mitm_hook_config;
 use crate::policy::DomainPattern;
 use crate::policy::compile_allowlist;
@@ -15,10 +12,7 @@ use crate::runtime::ConfigState;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::sync::Arc;
 
-pub use crate::runtime::BlockedRequest;
-pub use crate::runtime::BlockedRequestArgs;
 pub use crate::runtime::NetworkProxyAuditMetadata;
 pub use crate::runtime::NetworkProxyState;
 #[cfg(test)]
@@ -98,15 +92,7 @@ pub fn build_config_state(
     let deny_set = compile_denylist(&denied_domains)?;
     let allow_set = compile_allowlist(&allowed_domains)?;
     let review_set = compile_allowlist(&config.review_domains)?;
-    let mitm_hooks = compile_mitm_hooks(&config)?;
-    let mitm = if config.mitm {
-        Some(Arc::new(MitmState::new(MitmUpstreamConfig {
-            allow_upstream_proxy: config.allow_upstream_proxy,
-            external_ca: config.mitm_ca.clone(),
-        })?))
-    } else {
-        None
-    };
+    validate_mitm_hook_config(&config)?;
     Ok(ConfigState {
         executor_os,
         config,
@@ -114,8 +100,6 @@ pub fn build_config_state(
         allow_set,
         deny_set,
         review_set,
-        mitm,
-        mitm_hooks,
         constraints,
         blocked: std::collections::VecDeque::new(),
         blocked_total: 0,

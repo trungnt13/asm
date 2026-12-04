@@ -1,6 +1,5 @@
-//! Failure accounting distinguishes internal retry cleanup from a requested stop.
+//! Voice session metrics account for terminal success and failure.
 
-use super::super::StartupRetry;
 use super::*;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
@@ -10,37 +9,6 @@ use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::time::Instant;
-
-#[tokio::test]
-async fn terminal_error_during_retry_cleanup_records_one_failure() {
-    for (retry, expected_failure) in [
-        (StartupRetry::WaitingForStop, true),
-        (StartupRetry::Used, false),
-    ] {
-        let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
-        activate_voice(&mut chat);
-        chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
-        chat.realtime_conversation.startup_retry = retry;
-
-        chat.on_realtime_error(
-            "connection lost".into(),
-            RealtimeFailureCause::ConnectionUnknown,
-        );
-
-        assert_eq!(
-            chat.realtime_conversation.failure_recorded,
-            expected_failure
-        );
-        chat.on_realtime_error(
-            "duplicate error".into(),
-            RealtimeFailureCause::ConnectionUnknown,
-        );
-        assert_eq!(
-            chat.realtime_conversation.failure_recorded,
-            expected_failure
-        );
-    }
-}
 
 #[tokio::test]
 async fn completed_voice_duration_uses_terminal_success_or_failure_outcome() {

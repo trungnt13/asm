@@ -440,4 +440,4 @@ pub struct EnterpriseOAuthLoginRequest<'a> {
 
 #[cfg(test)]
 #[path = "enterprise_oauth_login_tests.rs"]
-mod tests;
+pub(crate) mod tests;

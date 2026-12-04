@@ -93,7 +93,7 @@ pub(crate) fn thread_extensions(
             state_db,
             analytics_events_client,
             codex_otel::global(),
-            thread_manager.clone(),
+            thread_manager,
             goal_service,
             |config: &Config| GoalExtensionConfig {
                 enabled: config.features.enabled(codex_features::Feature::Goals),
@@ -107,15 +107,6 @@ pub(crate) fn thread_extensions(
         git_attribution_base_url,
         http_client_factory,
     );
-    let board_manager = thread_manager.clone();
-    let board_host =
-        move |root| codex_agent_message_board_host::local_board_host(board_manager.clone(), root);
-    if config.features.enabled(codex_features::Feature::GuardianV3) {
-        codex_guardian_v3::install(&mut builder, thread_manager.clone(), config, board_host);
-    } else {
-        codex_guardian_v3::install_shadow(&mut builder, thread_manager.clone(), board_host);
-    }
-    codex_guardian_v2::install(&mut builder, auth_manager.clone(), thread_manager);
     codex_memories_extension::install(&mut builder, codex_otel::global());
     codex_mcp_extension::install(&mut builder);
     codex_mcp_extension::install_plugins(&mut builder, environment_manager);

@@ -353,16 +353,16 @@ async fn remote_credential_mappings_follow_the_environment_and_broker_config() {
         .await
         .expect("bind startup credential context");
     next.virtualize_child_credentials(&mut next_env);
-    let mut headers = rama_http::HeaderMap::from_iter([(
-        rama_http::header::AUTHORIZATION,
-        rama_http::HeaderValue::from_str(&format!("Bearer {placeholder}")).unwrap(),
+    let mut headers = http::HeaderMap::from_iter([(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_str(&format!("Bearer {placeholder}")).unwrap(),
     )]);
     let mut listener_headers = headers.clone();
     listener.inject_request_credentials("github.enterprise.example", &mut listener_headers);
     assert_eq!(listener_headers, headers);
     first.inject_request_credentials("github.enterprise.example", &mut headers);
     assert_eq!(
-        headers[rama_http::header::AUTHORIZATION].to_str().unwrap(),
+        headers[http::header::AUTHORIZATION].to_str().unwrap(),
         format!("Bearer {TOKEN}")
     );
     drop(first);
@@ -381,14 +381,14 @@ async fn remote_credential_mappings_follow_the_environment_and_broker_config() {
             allow_local_binding,
             &env,
         );
-        let mut headers = rama_http::HeaderMap::new();
+        let mut headers = http::HeaderMap::new();
         headers.insert(
-            rama_http::header::AUTHORIZATION,
-            rama_http::HeaderValue::from_str(&format!("Bearer {placeholder}")).unwrap(),
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_str(&format!("Bearer {placeholder}")).unwrap(),
         );
         state.inject_request_credentials("github.enterprise.example", &mut headers);
         assert_eq!(
-            headers[rama_http::header::AUTHORIZATION].to_str().unwrap(),
+            headers[http::header::AUTHORIZATION].to_str().unwrap(),
             format!("Bearer {expected}")
         );
     }

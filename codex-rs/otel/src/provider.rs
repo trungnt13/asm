@@ -23,6 +23,7 @@ use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::trace::noop::NoopTracerProvider;
 #[cfg(feature = "otlp")]
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+#[cfg(feature = "otlp")]
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -42,6 +43,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
 pub struct OtelProvider {
+    #[cfg(feature = "otlp")]
     pub logger: Option<SdkLoggerProvider>,
     pub tracer_provider: Option<SdkTracerProvider>,
     pub tracer: Option<Tracer>,
@@ -88,6 +90,7 @@ impl OtelProvider {
         if let Some(metrics) = &self.metrics {
             let _ = metrics.shutdown();
         }
+        #[cfg(feature = "otlp")]
         if let Some(logger) = &self.logger {
             let _ = logger.shutdown();
         }
@@ -311,16 +314,14 @@ impl OtelProvider {
             (logger, tracer_provider)
         };
         #[cfg(not(feature = "otlp"))]
-        let (logger, tracer_provider): (
-            Option<SdkLoggerProvider>,
-            Option<SdkTracerProvider>,
-        ) = (None, None);
+        let tracer_provider: Option<SdkTracerProvider> = None;
 
         let tracer = tracer_provider
             .as_ref()
             .map(|provider| provider.tracer(settings.service_name.clone()));
 
         let mut provider = Self {
+            #[cfg(feature = "otlp")]
             logger,
             tracer_provider,
             tracer,
@@ -517,7 +518,7 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             OtelExporter::Statsig,
         );
-        builtin.exporter = MetricsExporter::InMemory(InMemoryMetricExporter::default());
+        builtin.exporter = MetricsExporter::in_memory(InMemoryMetricExporter::default());
         let initial = crate::metrics::install_global(MetricsClient::new(builtin.clone())?);
         assert_eq!(
             crate::metrics::global_statsig_settings()
@@ -544,7 +545,7 @@ mod tests {
         );
 
         let exporter = InMemoryMetricExporter::default();
-        builtin.exporter = MetricsExporter::InMemory(exporter.clone());
+        builtin.exporter = MetricsExporter::in_memory(exporter.clone());
         let replacement = crate::metrics::install_global(MetricsClient::new(
             builtin.with_http_client_factory(
                 HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
@@ -579,7 +580,7 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             OtelExporter::Statsig,
         );
-        config.exporter = MetricsExporter::InMemory(exporter.clone());
+        config.exporter = MetricsExporter::in_memory(exporter.clone());
         let metrics = MetricsClient::new(config)?;
 
         metrics.counter(API_CALL_COUNT_METRIC, /*inc*/ 1, &[])?;

@@ -54,8 +54,13 @@ async fn daemon_launch_telemetry_counts_one_failure_without_exposing_unknown_os_
     use opentelemetry_sdk::metrics::data::ScopeMetrics;
 
     let metrics = codex_otel::MetricsClient::new(
-        codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
-            .with_runtime_reader(),
+        codex_otel::MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )
     .unwrap();
     let error = anyhow::Error::from(std::io::Error::from_raw_os_error(i32::MAX));

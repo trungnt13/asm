@@ -1,6 +1,8 @@
 //! Dispatch widget key actions in order and apply clipboard completions to their selection owner.
 
 use super::*;
+use crate::bottom_pane::ClipboardPasteTarget;
+use crate::chatwidget::ClipboardTextFallback;
 use crate::chatwidget::KeyEventAction;
 use crate::clipboard_copy::CopyFormat;
 use crate::clipboard_copy::worker::PasteSource;
@@ -20,21 +22,45 @@ impl App {
                 text_fallback,
                 context,
             } => {
-                if text_fallback.is_some()
-                    && self
-                        .right_click_paste_target(tui, PasteSource::Clipboard, text_fallback)
-                        .is_none()
-                {
-                    return;
-                }
+                let fallback = if let Some(key) = text_fallback {
+                    let Some(target) =
+                        self.right_click_paste_target(tui, PasteSource::Clipboard, Some(key))
+                    else {
+                        return;
+                    };
+                    Some(ClipboardTextFallback { key, target })
+                } else {
+                    None
+                };
                 // Do not read while the clipboard worker owns a copy or text paste.
                 if tui.clipboard.is_busy() || self.pending_right_click_paste.is_some() {
                     self.chat_widget
                         .add_info_message("Clipboard busy; try again".into(), /*hint*/ None);
-                } else if crate::terminal_capabilities::needs_image_paste_worker() {
+                    return;
+                }
+                if matches!(
+                    fallback.as_ref().map(|fallback| &fallback.target.1),
+                    Some(
+                        ClipboardPasteTarget::HistorySearch(_)
+                            | ClipboardPasteTarget::VimSearch(..)
+                    )
+                ) {
+                    self.start_clipboard_text_paste(
+                        tui,
+                        PasteSource::Clipboard,
+                        text_fallback,
+                        /*image_error*/ None,
+                    );
+                    return;
+                }
+                if cfg!(target_os = "linux") {
                     self.chat_widget
-                        .start_image_paste(context, |frames| tui.clipboard.images.start(frames));
-                } else {
+                        .start_image_paste(context, fallback, |frames| {
+                            tui.clipboard.images.start(frames)
+                        });
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
                     match self.chat_widget.paste_image(context, text_fallback) {
                         Ok(()) => {}
                         Err(err) if text_fallback.is_some() && err.allows_text_fallback() => {
@@ -58,9 +84,28 @@ impl App {
         }
     }
 
+    pub(super) fn finish_clipboard_image(&mut self, tui: &mut tui::Tui, event: &TuiEvent) {
+        if let Some((fallback, error)) = self
+            .chat_widget
+            .finish_image_paste(event, self.overlay.is_none())
+            && self
+                .right_click_paste_target(tui, PasteSource::Clipboard, Some(fallback.key))
+                .as_ref()
+                == Some(&fallback.target)
+        {
+            let image_error = matches!(error, PasteImageError::ImageReadFailed(_))
+                .then(|| format!("Failed to paste image: {error}"));
+            self.start_clipboard_text_paste(
+                tui,
+                PasteSource::Clipboard,
+                Some(fallback.key),
+                image_error,
+            );
+        }
+    }
+
     pub(super) fn finish_clipboard(&mut self, tui: &mut tui::Tui, event: &TuiEvent) {
-        self.chat_widget
-            .finish_image_paste(event, self.overlay.is_none());
+        self.finish_clipboard_image(tui, event);
         let current = tui.is_owned_screen() && self.overlay.is_none();
         let composer_visible = current;
         if let Some(completion) = tui.clipboard.poll() {

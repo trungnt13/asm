@@ -44,19 +44,11 @@ pub struct HttpClientBuilder {
     chatgpt_cloudflare_cookie_store: bool,
     chatgpt_cookie_store: Option<Arc<ChatGptCookieStore>>,
     pub(crate) request_logging: RequestLogging,
-    tls_backend: TlsBackend,
     pub(crate) tls: HttpClientTlsConfig,
     #[cfg(unix)]
     pub(crate) unix_socket: Option<std::path::PathBuf>,
     #[cfg(windows)]
     windows_proxy_pipe_path: Option<std::path::PathBuf>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum TlsBackend {
-    #[default]
-    TransportDefault,
-    Rustls,
 }
 
 impl HttpClientFactory {
@@ -101,14 +93,12 @@ impl HttpClientBuilder {
     ) -> HttpClient {
         self.tls = tls;
         crate::RouteAwareClientPool::with_builder(http_client_factory.clone(), route_class, self)
-            .with_tls_backend_fallback()
+            .with_route_aware_redirects()
             .into_client()
     }
 
     /// Uses HTTP/2 for SDKs such as gRPC that require framed bidirectional bodies.
     pub fn http2_prior_knowledge(mut self) -> Self {
-        // Native TLS may lack ALPN support; HTTPS HTTP/2 requires advertising h2.
-        self.tls_backend = TlsBackend::Rustls;
         self.http2_prior_knowledge = true;
         self
     }
@@ -147,11 +137,6 @@ impl HttpClientBuilder {
 
     pub(crate) fn request_logging_enabled(&self) -> bool {
         self.request_logging == RequestLogging::Enabled
-    }
-
-    pub(crate) fn with_rustls_tls(mut self) -> Self {
-        self.tls_backend = TlsBackend::Rustls;
-        self
     }
 
     /// Sends HTTP/2 keepalive pings while a request stream is open.
@@ -375,6 +360,7 @@ impl HttpClientBuilder {
     }
 
     fn base_reqwest_builder(self) -> reqwest::ClientBuilder {
+        ensure_rustls_crypto_provider();
         let mut builder = reqwest::Client::builder();
         #[cfg(unix)]
         if let Some(path) = self.unix_socket {
@@ -394,10 +380,6 @@ impl HttpClientBuilder {
             builder = builder
                 .http2_keep_alive_interval(interval)
                 .http2_keep_alive_timeout(timeout);
-        }
-        if self.tls_backend == TlsBackend::Rustls || self.tls.client_identity.is_some() {
-            ensure_rustls_crypto_provider();
-            builder = builder.use_rustls_tls();
         }
         if let Some(certificate) = self.tls.root_certificate {
             builder = builder
@@ -441,7 +423,6 @@ impl Default for HttpClientBuilder {
             chatgpt_cloudflare_cookie_store: false,
             chatgpt_cookie_store: None,
             request_logging: RequestLogging::Enabled,
-            tls_backend: TlsBackend::TransportDefault,
             tls: HttpClientTlsConfig::default(),
             #[cfg(unix)]
             unix_socket: None,

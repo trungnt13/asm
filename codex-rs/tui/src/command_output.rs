@@ -19,7 +19,9 @@ pub(crate) fn wsl_command(executable: &std::path::Path) -> tokio::process::Comma
 
 /// Stop a clipboard helper launched with process_group(0), including adapter children.
 #[cfg(any(target_os = "linux", all(test, unix)))]
-pub(crate) async fn stop_wsl_helper(child: &mut tokio::process::Child) -> std::io::Result<()> {
+pub(crate) async fn stop_clipboard_helper(
+    child: &mut tokio::process::Child,
+) -> std::io::Result<()> {
     if let Some(pid) = child.id() {
         // SAFETY: process_group(0) assigned the owned, unreaped child its own group.
         unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
@@ -29,6 +31,64 @@ pub(crate) async fn stop_wsl_helper(child: &mut tokio::process::Child) -> std::i
     let _stdin = child.stdin.take();
     child.wait().await?;
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[tracing::instrument(skip_all)]
+pub(crate) async fn write_clipboard_command(
+    mut command: tokio::process::Command,
+    text: &str,
+    deadline: Instant,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> Result<std::process::ExitStatus, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    if Instant::now() >= deadline {
+        return Err("clipboard writer timed out".into());
+    }
+    let mut child = command
+        .process_group(/*pgroup*/ 0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        // Never print helper stderr, which can include clipboard contents.
+        .stderr(Stdio::null())
+        .kill_on_drop(/*kill_on_drop*/ true)
+        .spawn()
+        .map_err(|error| format!("failed to spawn clipboard writer: {error}"))?;
+    // WSL process spawn itself may stall. Do not write after a late spawn.
+    let write = async {
+        if Instant::now() >= deadline {
+            return Err("clipboard writer timed out".into());
+        }
+        child
+            .stdin
+            .as_mut()
+            .ok_or("failed to open clipboard writer stdin")?
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|error| format!("failed to write to clipboard writer: {error}"))?;
+        drop(child.stdin.take());
+        child
+            .wait()
+            .await
+            .map_err(|error| format!("failed to wait for clipboard writer: {error}"))
+    };
+    let result = tokio::select! {
+        biased;
+        () = cancelled => Err("clipboard writer cancelled".into()),
+        () = tokio::time::sleep_until(deadline.into()) => Err("clipboard writer timed out".into()),
+        result = write => result,
+    };
+    match result {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            stop_clipboard_helper(&mut child)
+                .await
+                .map_err(|error| format!("failed to reap clipboard writer: {error}"))?;
+            Err(error)
+        }
+    }
 }
 
 const POLL_INTERVAL: Duration = Duration::from_millis(/*millis*/ 10);

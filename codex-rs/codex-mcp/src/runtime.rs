@@ -1258,7 +1258,7 @@ impl McpRuntimeContext {
     pub fn new(environment_manager: Arc<EnvironmentManager>, local_process_cwd: PathBuf) -> Self {
         let local_http_client = Arc::new(
             RouteAwareHttpClient::new(environment_manager.http_client_factory().clone())
-                .with_tls_backend_fallback(),
+                .with_route_aware_redirects(),
         );
         Self {
             connection_pool: None,

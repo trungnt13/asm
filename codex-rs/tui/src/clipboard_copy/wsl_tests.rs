@@ -70,7 +70,7 @@ async fn installed_adapter_receives_compatible_command_and_never_copies_expired_
     let command = super::command(&executable, root.as_os_str());
     assert_eq!(
         write_command(command, "late", Instant::now()).await,
-        Err("Windows clipboard writer timed out".into())
+        Err("clipboard writer timed out".into())
     );
     assert_eq!(std::fs::read_to_string(output).unwrap(), text);
 }
@@ -99,7 +99,7 @@ async fn stalled_input_and_stalled_exit_are_reaped_before_returning() {
         let started = Instant::now();
         assert_eq!(
             write_command(command, &text, started + Duration::from_secs(/*secs*/ 1)).await,
-            Err("Windows clipboard writer timed out".into())
+            Err("clipboard writer timed out".into())
         );
         assert!(
             started.elapsed() < Duration::from_secs(/*secs*/ 10),

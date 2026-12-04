@@ -221,7 +221,7 @@ impl BlockedThreadNotice<'_> {
 impl ChatWidget {
     pub(crate) fn prepare_composer_images(
         &mut self,
-        protocol: Option<crate::pets::ImageProtocol>,
+        protocol: Option<crate::terminal_capabilities::images::ImageProtocol>,
         frames: &crate::tui::FrameRequester,
     ) {
         self.composer_images = protocol
@@ -289,7 +289,6 @@ impl ChatWidget {
             return self.bottom_pane_renderable(options);
         }
 
-        let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
         let active_cell_renderable = match &self.transcript.active_cell {
             Some(cell) => RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
                 bidi_layout: self.bidi_layout,
@@ -300,7 +299,7 @@ impl ChatWidget {
                 } else {
                     1
                 },
-                right: active_cell_right_reserve,
+                right: 0,
                 // Externally backed transcript cells can also change viewport height without an
                 // active-cell revision. Spinner cells remain safe because their indicator width
                 // is stable and their display lines are still rebuilt on every frame.
@@ -330,7 +329,7 @@ impl ChatWidget {
                     bidi_layout: self.bidi_layout,
                     child: cell.as_ref(),
                     top: 1,
-                    right: active_cell_right_reserve,
+                    right: 0,
                     persistent_layout: None,
                 })),
             );
@@ -343,7 +342,7 @@ impl ChatWidget {
                     bidi_layout: self.bidi_layout,
                     child: cell,
                     top: 1,
-                    right: active_cell_right_reserve,
+                    right: 0,
                     persistent_layout: None,
                 })),
             );
@@ -383,15 +382,6 @@ impl ChatWidget {
         {
             RenderableItem::Owned(Box::new(BlockedThreadNotice { widget: self, view }))
         } else {
-            let right_reserve = if self
-                .bottom_pane
-                .selected_index_for_active_view(crate::app::AGENTS_OVERVIEW_VIEW_ID)
-                .is_some()
-            {
-                0
-            } else {
-                self.ambient_pet_wrap_reserved_cols()
-            };
             options.rendered_selection = Some(&self.rendered_selection);
             options.image_previews = self.composer_images.as_ref();
             if self.turn_lifecycle.agent_turn_running
@@ -406,14 +396,6 @@ impl ChatWidget {
                     .primary_hint(KeymapContext::Chat, "interrupt_turn");
             }
             options.warning_count = self.warning_display_state.count;
-            options.textarea_right_reserve = right_reserve;
-            if let Some(pet) = &self.ambient_pet
-                && pet.image_protocol() == Some(crate::pets::ImageProtocol::Sixel)
-                && self.bottom_pane.no_modal_or_popup_active()
-            {
-                options.surface_right_reserve =
-                    right_reserve.saturating_sub(AMBIENT_PET_WRAP_GAP_COLUMNS);
-            }
             options.separate_status_line = options.command_popup_placement
                 != crate::bottom_pane::CommandPopupPlacement::AboveComposer;
             let bottom_pane = self.bottom_pane.backdrop_with_options(options);
@@ -631,5 +613,32 @@ impl Renderable for ChatWidget {
 
     fn cursor_style(&self, area: Rect) -> crossterm::cursor::SetCursorStyle {
         self.as_renderable().cursor_style(area)
+    }
+}
+
+impl ChatWidget {
+    pub(crate) fn history_wrap_width(&self, width: u16) -> u16 {
+        self.local_settings.conversation_width(width).max(1)
+    }
+
+    pub(crate) fn preview_image_support(
+        &self,
+    ) -> crate::terminal_capabilities::images::ImageSupport {
+        #[cfg(not(test))]
+        return crate::terminal_capabilities::images::detect_image_support();
+        #[cfg(test)]
+        self.image_support_override.unwrap_or(
+            crate::terminal_capabilities::images::ImageSupport::Unsupported(
+                crate::terminal_capabilities::images::UnsupportedImageReason::Terminal,
+            ),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_image_support_for_tests(
+        &mut self,
+        support: crate::terminal_capabilities::images::ImageSupport,
+    ) {
+        self.image_support_override = Some(support);
     }
 }

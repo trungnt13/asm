@@ -3,21 +3,13 @@
 mod attribution;
 mod authorization_path;
 mod aws_sigv4;
-mod body_budget;
-mod brokered_tunnel;
 mod certs;
 mod config;
-mod connect_policy;
-mod connection_lifecycle;
 mod credential_broker;
 mod domain_matcher;
 mod environment_policy;
-mod http_proxy;
 mod jwt_grant;
-mod jwt_presentation;
-mod mitm;
 mod mitm_hook;
-mod native_certs;
 mod network_policy;
 mod policy;
 mod process_log_metadata;
@@ -26,20 +18,11 @@ mod reasons;
 mod remote_config;
 mod request_cancellation;
 mod request_disconnect;
-mod responses;
 mod runtime;
 mod secret_substitution;
 mod socket_path;
-mod socks5;
 mod state;
-#[cfg(target_os = "macos")]
-mod system_dns;
 mod tcp_upstream;
-mod upstream;
-#[cfg(target_os = "windows")]
-mod windows_proxy_ingress;
-#[cfg(target_os = "windows")]
-mod windows_tcp_attribution;
 
 pub use attribution::PROXY_ATTRIBUTION_TOKEN_ENV_KEY;
 pub use attribution::write_attribution_frame;
@@ -123,6 +106,7 @@ pub use proxy::PreparedManagedNetwork;
 pub use proxy::PreparedNetworkRoute;
 pub use proxy::has_proxy_url_env_vars;
 pub use proxy::is_managed_proxy_env_var;
+pub use proxy::managed_proxy_unsupported;
 pub use proxy::proxy_url_env_value;
 pub use proxy::strip_managed_proxy_env;
 pub use remote_config::RemoteCredentialBrokerCache;

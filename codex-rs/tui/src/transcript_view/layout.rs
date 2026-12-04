@@ -147,7 +147,7 @@ pub(super) struct CellPresentation {
     pub(super) disclosure: bool,
     bidi_layout: bool,
     detailed: bool,
-    image_protocol: Option<crate::pets::ImageProtocol>,
+    image_protocol: Option<crate::terminal_capabilities::images::ImageProtocol>,
 }
 
 impl TranscriptView {
@@ -425,7 +425,8 @@ impl LayoutCache {
         if !presentation.summarized
             && let Some(protocol) = presentation.image_protocol
             && width > 2
-            && (protocol != crate::pets::ImageProtocol::Sixel || self.cell_size().is_some())
+            && (protocol != crate::terminal_capabilities::images::ImageProtocol::Sixel
+                || self.cell_size().is_some())
             && let Some(path) = cell.image_path()
         {
             use crate::transcript_image::PreviewKind;

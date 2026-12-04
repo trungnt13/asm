@@ -9,6 +9,8 @@ use crate::app::tests::make_test_app_with_channels;
 use crate::clipboard_copy::worker::PasteSource;
 use crate::history_cell::AgentMarkdownCell;
 use crate::keymap::KeymapContext;
+use crate::terminal_capabilities::images::ImageSupport;
+use crate::terminal_capabilities::images::UnsupportedImageReason;
 use codex_config::types::KeybindingSpec;
 use codex_config::types::KeybindingsSpec;
 use crossterm::event::MouseEvent;
@@ -594,9 +596,7 @@ async fn document_preview_scenario() -> Result<()> {
         }
     }
     app.chat_widget
-        .set_pet_image_support_for_tests(crate::pets::PetImageSupport::Unsupported(
-            crate::pets::PetImageUnsupportedReason::Terminal,
-        ));
+        .set_image_support_for_tests(ImageSupport::Unsupported(UnsupportedImageReason::Terminal));
     image::RgbImage::new(24, 16).save(dir.path().join("figure.png"))?;
     app.open_document(
         &mut tui,

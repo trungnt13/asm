@@ -1,14 +1,5 @@
-use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use codex_protocol::protocol::SessionSource;
-use codex_rollout_trace::ExecutionStatus;
-use codex_rollout_trace::ThreadStartedTraceMetadata;
-use codex_rollout_trace::ToolCallRequester;
-use pretty_assertions::assert_eq;
-use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use crate::function_tool::FunctionCallError;
@@ -125,18 +116,8 @@ impl codex_code_mode::CodeModeSession for WaitTestSession {
 }
 
 #[tokio::test]
-async fn dispatch_lifecycle_trace_records_direct_and_code_mode_requesters() -> anyhow::Result<()> {
-    let temp = TempDir::new()?;
-    let (mut session, turn) = make_session_and_context().await;
-    attach_test_trace(&mut session, &turn, temp.path())?;
-    let trace = session.services.rollout_thread_trace.clone();
-    session.services.rollout_thread_trace.start_code_cell_trace(
-        turn.sub_id.as_str(),
-        "cell-1",
-        "call-code",
-        "await tools.test_tool({})",
-    );
-
+async fn dispatch_accepts_calls_from_model_and_code_mode() -> anyhow::Result<()> {
+    let (session, turn) = make_session_and_context().await;
     let registry = ToolRegistry::with_handler_for_test(Arc::new(TestHandler {
         tool_name: codex_tools::ToolName::plain("test_tool"),
     }));
@@ -173,58 +154,12 @@ async fn dispatch_lifecycle_trace_records_direct_and_code_mode_requesters() -> a
         )
         .await?;
 
-    trace.flush()?;
-    let replayed = codex_rollout_trace::replay_bundle(single_bundle_dir(temp.path())?)?;
-    assert_eq!(
-        replayed.tool_calls["direct-call"].model_visible_call_id,
-        Some("direct-call".to_string()),
-    );
-    assert_eq!(
-        replayed.tool_calls["direct-call"].requester,
-        ToolCallRequester::Model,
-    );
-    assert!(
-        replayed.tool_calls["direct-call"]
-            .raw_invocation_payload_id
-            .is_some(),
-        "dispatch tracing should keep the tool invocation payload",
-    );
-    assert!(
-        replayed.tool_calls["direct-call"]
-            .raw_result_payload_id
-            .is_some(),
-        "direct calls should keep the model-facing result payload",
-    );
-    assert_eq!(
-        replayed.tool_calls["code-mode-call"].model_visible_call_id,
-        None,
-    );
-    assert_eq!(
-        replayed.tool_calls["code-mode-call"].code_mode_runtime_tool_id,
-        Some("tool-1".to_string()),
-    );
-    assert_eq!(
-        replayed.tool_calls["code-mode-call"].requester,
-        ToolCallRequester::CodeCell {
-            code_cell_id: "code_cell:call-code".to_string(),
-        },
-    );
-    assert!(
-        replayed.tool_calls["code-mode-call"]
-            .raw_result_payload_id
-            .is_some(),
-        "code-mode calls should keep the result returned to JavaScript",
-    );
-
     Ok(())
 }
 
 #[tokio::test]
-async fn dispatch_lifecycle_trace_records_unsupported_tool_failures() -> anyhow::Result<()> {
-    let temp = TempDir::new()?;
-    let (mut session, turn) = make_session_and_context().await;
-    attach_test_trace(&mut session, &turn, temp.path())?;
-    let trace = session.services.rollout_thread_trace.clone();
+async fn dispatch_reports_unsupported_tool_to_model() {
+    let (session, turn) = make_session_and_context().await;
 
     let registry = ToolRegistry::empty_for_test();
     let session = Arc::new(session);
@@ -245,21 +180,11 @@ async fn dispatch_lifecycle_trace_records_unsupported_tool_failures() -> anyhow:
         .await;
 
     assert!(matches!(result, Err(FunctionCallError::RespondToModel(_))));
-    trace.flush()?;
-    let replayed = codex_rollout_trace::replay_bundle(single_bundle_dir(temp.path())?)?;
-    let tool_call = &replayed.tool_calls["unsupported-call"];
-    assert_eq!(tool_call.execution.status, ExecutionStatus::Failed);
-    assert!(tool_call.raw_result_payload_id.is_some());
-
-    Ok(())
 }
 
 #[tokio::test]
-async fn dispatch_lifecycle_trace_records_incompatible_payload_failures() -> anyhow::Result<()> {
-    let temp = TempDir::new()?;
-    let (mut session, turn) = make_session_and_context().await;
-    attach_test_trace(&mut session, &turn, temp.path())?;
-    let trace = session.services.rollout_thread_trace.clone();
+async fn dispatch_rejects_incompatible_payload() {
+    let (session, turn) = make_session_and_context().await;
 
     let registry = ToolRegistry::with_handler_for_test(Arc::new(TestHandler {
         tool_name: codex_tools::ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME),
@@ -284,19 +209,10 @@ async fn dispatch_lifecycle_trace_records_incompatible_payload_failures() -> any
         .await;
 
     assert!(matches!(result, Err(FunctionCallError::Fatal(_))));
-    trace.flush()?;
-    let replayed = codex_rollout_trace::replay_bundle(single_bundle_dir(temp.path())?)?;
-    let tool_call = &replayed.tool_calls["incompatible-call"];
-    assert_eq!(tool_call.execution.status, ExecutionStatus::Failed);
-    assert!(tool_call.raw_result_payload_id.is_some());
-    assert!(replayed.code_cells.is_empty());
-
-    Ok(())
 }
 
 #[tokio::test]
-async fn wait_handler_records_only_host_confirmed_targets() -> anyhow::Result<()> {
-    let temp = TempDir::new()?;
+async fn wait_handler_rejects_invalid_cell_id() -> anyhow::Result<()> {
     let (mut session, turn) = make_session_and_context().await;
     session.services.code_mode_service = CodeModeService::new(
         session.thread_id,
@@ -304,8 +220,6 @@ async fn wait_handler_records_only_host_confirmed_targets() -> anyhow::Result<()
         &turn.config.code_mode,
         session.services.executed_tool_calls.clone(),
     );
-    attach_test_trace(&mut session, &turn, temp.path())?;
-    let trace = session.services.rollout_thread_trace.clone();
 
     let registry = ToolRegistry::with_handler_for_test(Arc::new(CodeModeWaitHandler::new(
         /*description_override*/ None, /*parameters_override*/ None,
@@ -323,12 +237,6 @@ async fn wait_handler_records_only_host_confirmed_targets() -> anyhow::Result<()
             arguments,
         );
         invocation.tool_name = invocation.tool_name.with_default_namespace();
-        assert!(
-            super::tool_dispatch_invocation(&invocation)
-                .expect("wait calls should produce a trace invocation")
-                .tool_namespace
-                .is_none()
-        );
         registry.dispatch_any_with_state(invocation, /*call_state*/ None)
     };
     dispatch("live-wait", r#"{"cell_id":"live"}"#).await?;
@@ -337,22 +245,6 @@ async fn wait_handler_records_only_host_confirmed_targets() -> anyhow::Result<()
         dispatch("invalid-wait", r#"{"cell_id":5}"#).await,
         Err(FunctionCallError::RespondToModel(_))
     ));
-
-    trace.flush()?;
-    let replayed = codex_rollout_trace::replay_bundle(single_bundle_dir(temp.path())?)?;
-    assert!(replayed.code_cells.is_empty());
-    assert_eq!(
-        ["live-wait", "missing-wait", "invalid-wait"].map(|id| replayed.tool_calls[id]
-            .resolved_wait_runtime_cell_id
-            .as_deref()),
-        [Some("live"), None, None]
-    );
-    assert!(
-        replayed
-            .tool_calls
-            .values()
-            .all(|call| call.raw_result_payload_id.is_some())
-    );
 
     Ok(())
 }
@@ -399,38 +291,4 @@ fn test_invocation_with_payload(
         native_call: None,
         environments: Default::default(),
     }
-}
-
-fn attach_test_trace(session: &mut Session, turn: &TurnContext, root: &Path) -> anyhow::Result<()> {
-    let thread_id = session.thread_id;
-    let rollout_thread_trace =
-        codex_rollout_trace::ThreadTraceContext::start_root_in_root_for_test(
-            root,
-            ThreadStartedTraceMetadata {
-                thread_id: thread_id.to_string(),
-                agent_path: "/root".to_string(),
-                task_name: None,
-                nickname: None,
-                agent_role: None,
-                session_source: SessionSource::Exec,
-                cwd: PathBuf::from("/workspace"),
-                rollout_path: None,
-                model: "gpt-test".to_string(),
-                provider_name: "test-provider".to_string(),
-                approval_policy: "never".to_string(),
-                permissions_profile: "danger-full-access".to_string(),
-            },
-        )?;
-    rollout_thread_trace.record_codex_turn_started(turn.sub_id.as_str());
-    session.services.rollout_thread_trace = rollout_thread_trace;
-    Ok(())
-}
-
-fn single_bundle_dir(root: &Path) -> anyhow::Result<PathBuf> {
-    let mut entries = fs::read_dir(root)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()?;
-    entries.sort();
-    assert_eq!(entries.len(), 1);
-    Ok(entries.remove(0))
 }

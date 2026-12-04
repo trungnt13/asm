@@ -12,10 +12,10 @@ use super::source_accepts_credential;
 use super::source_tracks_credential;
 use crate::policy::normalize_host;
 use base64::Engine;
-use rama_http::HeaderMap;
-use rama_http::HeaderName;
-use rama_http::HeaderValue;
-use rama_http::header::AUTHORIZATION;
+use http::HeaderMap;
+use http::HeaderName;
+use http::HeaderValue;
+use http::header::AUTHORIZATION;
 use std::collections::HashMap;
 use std::sync::Arc;
 use url::Url;
@@ -287,7 +287,7 @@ pub(super) fn select_credentials<'a>(
         )
     }) && let Some(request) = request.as_ref()
     {
-        let Ok(raw_request) = destination.parse::<rama_http::Uri>() else {
+        let Ok(raw_request) = destination.parse::<http::Uri>() else {
             return Vec::new();
         };
         let raw_path = raw_request.path();

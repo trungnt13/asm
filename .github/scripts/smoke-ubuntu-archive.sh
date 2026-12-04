@@ -15,7 +15,7 @@ esac
 # The caller validates all archive members before either container extracts them.
 # shellcheck disable=SC2016
 smoke='
-    target=$1 version=$2 expected_version=$3 image=$4 commit=$5
+    target=$1 version=$2 expected_version=$3 image=$4
     check_binary() {
       help_output=$("$1" --help)
       printf "%s\n" "$help_output" | grep -q "^Usage:"
@@ -32,20 +32,6 @@ smoke='
       if [ "$variant" = codex ]; then
         extract asm-package
         check_binary "$directory/bin/codex" "$expected_version"
-        voice="$directory/codex-resources/voice/bin/codex-voice-host"
-        if [ "$image" = ubuntu:22.04 ]; then
-          ldd "$voice"
-          [ "$("$voice" --build-commit)" = "$commit" ]
-          echo "voice=gnu-helper-started"
-        else
-          [ ! -e /lib64/ld-linux-x86-64.so.2 ]
-          [ -x "$voice" ]
-          if "$voice" --build-commit 2>/dev/null; then
-            echo "GNU voice unexpectedly ran without the glibc loader" >&2
-            exit 1
-          fi
-          echo "voice=unavailable-without-glibc"
-        fi
       else
         extract asm-app-server-package
         check_binary "$directory/bin/codex-app-server" "codex-app-server $version"
@@ -72,8 +58,7 @@ smoke='
     echo "image=$image version=$expected_version bundles=ok individual_binaries=ok resources=ok"
   '
 mount="type=bind,source=${dist},target=/dist,readonly"
-commit=$(git -C "$(dirname "$0")/../.." rev-parse HEAD)
 for image in ubuntu:22.04 alpine:3.22; do
   docker run --rm --platform linux/amd64 --network none --mount "$mount" \
-    "$image" sh -eu -c "$smoke" smoke-linux-archives "$target" "$version" "$expected_version" "$image" "$commit"
+    "$image" sh -eu -c "$smoke" smoke-linux-archives "$target" "$version" "$expected_version" "$image"
 done

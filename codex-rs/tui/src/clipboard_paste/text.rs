@@ -69,7 +69,15 @@ pub(crate) fn reader() -> impl FnMut(Instant) -> Result<String, String> {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| "clipboard read timed out")?;
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "linux")]
+        {
+            let text = crate::clipboard_copy::linux::read_text(
+                crate::clipboard_copy::worker::PasteSource::Clipboard,
+                deadline,
+            )?;
+            validate(text, deadline)
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
         {
             native_result(
                 arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()),
@@ -83,8 +91,8 @@ pub(crate) fn reader() -> impl FnMut(Instant) -> Result<String, String> {
     }
 }
 
-#[cfg(not(target_os = "android"))]
-pub(crate) fn native_result(
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn native_result(
     result: Result<String, arboard::Error>,
     deadline: Instant,
 ) -> Result<String, String> {
@@ -96,7 +104,7 @@ pub(crate) fn native_result(
     validate(text, deadline)
 }
 
-fn validate(text: String, deadline: Instant) -> Result<String, String> {
+pub(crate) fn validate(text: String, deadline: Instant) -> Result<String, String> {
     if Instant::now() >= deadline {
         Err("clipboard read timed out".into())
     } else if text.chars().count() > MAX_USER_INPUT_TEXT_CHARS {

@@ -628,7 +628,6 @@ async fn v2_child_idle_eviction_preserves_mail_and_followup_context() -> Result<
     let server = responses::start_mock_server().await;
     let (mcp_server, startup_control) = AppsTestServer::mount_with_startup_control(&server).await?;
     let codex_home = TempDir::new()?;
-    let traces = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
         .enable_feature(Feature::MultiAgentV2)
@@ -649,7 +648,6 @@ enabled_tools = []
     write_models_cache(codex_home.path()).await?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
-        .with_env_overrides(&[("CODEX_ROLLOUT_TRACE_ROOT", traces.path().to_str())])
         .build_initialized()
         .await?;
     let parent = mcp.start_thread(ThreadStartParams::default()).await?.thread;
@@ -784,7 +782,7 @@ enabled_tools = []
                     thread_id: child_id.clone()
                 }
             );
-            // Close the failed reload's trace before the follow-up reloads the child.
+            // Reject direct resume before follow-up reloads the child.
             startup_control.fail_next_initialize_attempts(/*attempts*/ 1);
             let resume_id = mcp
                 .send_thread_resume_request(ThreadResumeParams {
@@ -854,59 +852,6 @@ enabled_tools = []
             "resumed child must receive {message} exactly once",
         );
     }
-    // Reload must keep tracing both turns under the same logical child.
-    let expected_calls = child_requests
-        .iter()
-        .map(|request| {
-            request
-                .header("x-codex-inference-call-id")
-                .expect("child inference must remain traced after eviction")
-        })
-        .collect::<Vec<_>>();
     assert!(mcp.shutdown_gracefully().await?.success());
-    let bundles = std::fs::read_dir(traces.path())?.collect::<std::io::Result<Vec<_>>>()?;
-    assert_eq!(bundles.len(), 1);
-    let events = std::fs::read_to_string(bundles[0].path().join("trace.jsonl"))?
-        .lines()
-        .map(serde_json::from_str::<serde_json::Value>)
-        .collect::<serde_json::Result<Vec<_>>>()?;
-    let recorded_calls = events
-        .iter()
-        .map(|event| &event["payload"])
-        .filter(|event| event["type"] == "inference_started" && event["thread_id"] == child_id)
-        .map(|event| event["inference_call_id"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
-    assert_eq!(recorded_calls, expected_calls);
-    // Reloading the child replaces its Code Mode session, but must not reuse cell IDs.
-    let cells = events
-        .iter()
-        .filter(|event| {
-            event["thread_id"] == child_id && event["payload"]["type"] == "code_cell_started"
-        })
-        .map(|event| &event["payload"])
-        .collect::<Vec<_>>();
-    assert_eq!(cells.len(), 2);
-    assert_ne!(cells[0]["runtime_cell_id"], cells[1]["runtime_cell_id"]);
-    let lifecycle = events
-        .iter()
-        .map(|event| &event["payload"])
-        .filter(|event| event["thread_id"] == child_id)
-        .filter_map(|event| {
-            let kind = event["type"].as_str()?;
-            matches!(kind, "thread_started" | "thread_ended" | "thread_resumed")
-                .then(|| (kind, event["status"].as_str()))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        lifecycle,
-        vec![
-            ("thread_started", None),
-            ("thread_ended", Some("completed")),
-            ("thread_resumed", None),
-            ("thread_ended", Some("aborted")),
-            ("thread_resumed", None),
-            ("thread_ended", Some("completed")),
-        ]
-    );
     Ok(())
 }

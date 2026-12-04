@@ -1,19 +1,7 @@
-use crate::error::error_location_from_file_span;
+mod syntax;
+
 use codex_utils_absolute_path::AbsolutePathBuf;
 use multimap::MultiMap;
-use starlark::any::ProvidesStaticType;
-use starlark::environment::GlobalsBuilder;
-use starlark::environment::Module;
-use starlark::eval::Evaluator;
-use starlark::starlark_module;
-use starlark::syntax::AstModule;
-use starlark::syntax::Dialect;
-use starlark::values::Value;
-use starlark::values::list::ListRef;
-use starlark::values::list::UnpackList;
-use starlark::values::none::NoneType;
-use std::cell::RefCell;
-use std::cell::RefMut;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,127 +21,84 @@ use codex_execpolicy_rules::Result;
 use codex_execpolicy_rules::executable_lookup_key;
 use codex_execpolicy_rules::executable_path_lookup_key;
 
-pub struct PolicyParser {
-    builder: RefCell<PolicyBuilder>,
-}
+use syntax::Arguments;
+use syntax::Call;
+use syntax::Function;
+use syntax::Literal;
+use syntax::Reader;
 
-impl Default for PolicyParser {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct PolicyParser {
+    rules_by_program: MultiMap<String, RuleRef>,
+    network_rules: Vec<NetworkRule>,
+    host_executables_by_name: HashMap<String, Arc<[AbsolutePathBuf]>>,
 }
 
 impl PolicyParser {
     pub fn new() -> Self {
-        Self {
-            builder: RefCell::new(PolicyBuilder::new()),
-        }
+        Self::default()
     }
 
-    /// Parses a policy, tagging parser errors with `policy_identifier` so failures include the
-    /// identifier alongside line numbers.
+    /// Adds one file only after all declarations and their examples pass validation.
     pub fn parse(
         &mut self,
         policy_identifier: &str,
         policy_file_contents: &str,
     ) -> crate::Result<()> {
-        let pending_validation_count = self.builder.borrow().pending_example_validations.len();
-        let mut dialect = Dialect::Extended.clone();
-        dialect.enable_f_strings = true;
-        let ast = AstModule::parse(
-            policy_identifier,
-            policy_file_contents.to_string(),
-            &dialect,
-        )
-        .map_err(crate::Error::Starlark)?;
-        let globals = GlobalsBuilder::standard().with(policy_builtins).build();
-        Module::with_temp_heap(|module| {
-            let mut eval = Evaluator::new(&module);
-            eval.extra = Some(&self.builder);
-            eval.eval_module(ast, &globals)
-                .map(|_| ())
-                .map_err(crate::Error::Starlark)
-        })?;
-        self.builder
-            .borrow()
-            .validate_pending_examples_from(pending_validation_count)?;
+        let mut reader = Reader::new(policy_identifier, policy_file_contents);
+        let mut pending = Vec::new();
+        let mut networks = Vec::new();
+        let mut hosts = self.host_executables_by_name.clone();
+
+        while let Some(Call {
+            function,
+            mut args,
+            location,
+        }) = reader.next_call()?
+        {
+            let result = match function {
+                Function::PrefixRule => {
+                    prefix_rule(&mut args, &location).map(|rule| pending.push(rule))
+                }
+                Function::NetworkRule => network_rule(&mut args).map(|rule| networks.push(rule)),
+                Function::HostExecutable => host_executable(&mut args).map(|(name, paths)| {
+                    hosts.insert(name, paths);
+                }),
+            };
+            result.map_err(|error| crate::Error::Parse {
+                location,
+                message: error.to_string(),
+            })?;
+        }
+
+        // Examples can depend on host declarations later in the same file.
+        for prefix in &pending {
+            if prefix.matches.is_empty() && prefix.not_matches.is_empty() {
+                continue;
+            }
+            let rules = prefix
+                .rules
+                .iter()
+                .map(|rule| (rule.program().to_owned(), rule.clone()))
+                .collect();
+            let policy = crate::Policy::from_parts(rules, Vec::new(), hosts.clone());
+            validate_not_match_examples(&policy, &prefix.rules, &prefix.not_matches)
+                .and_then(|()| validate_match_examples(&policy, &prefix.rules, &prefix.matches))
+                .map_err(|error| error.with_location(prefix.location.clone()))?;
+        }
+
+        self.host_executables_by_name = hosts;
+        self.network_rules.extend(networks);
+        for prefix in pending {
+            for rule in prefix.rules {
+                self.rules_by_program
+                    .insert(rule.program().to_owned(), rule);
+            }
+        }
         Ok(())
     }
 
     pub fn build(self) -> crate::Policy {
-        self.builder.into_inner().build()
-    }
-}
-
-#[derive(Debug, ProvidesStaticType)]
-struct PolicyBuilder {
-    rules_by_program: MultiMap<String, RuleRef>,
-    network_rules: Vec<NetworkRule>,
-    host_executables_by_name: HashMap<String, Arc<[AbsolutePathBuf]>>,
-    pending_example_validations: Vec<PendingExampleValidation>,
-}
-
-impl PolicyBuilder {
-    fn new() -> Self {
-        Self {
-            rules_by_program: MultiMap::new(),
-            network_rules: Vec::new(),
-            host_executables_by_name: HashMap::new(),
-            pending_example_validations: Vec::new(),
-        }
-    }
-
-    fn add_rule(&mut self, rule: RuleRef) {
-        self.rules_by_program
-            .insert(rule.program().to_string(), rule);
-    }
-
-    fn add_network_rule(&mut self, rule: NetworkRule) {
-        self.network_rules.push(rule);
-    }
-
-    fn add_host_executable(&mut self, name: String, paths: Vec<AbsolutePathBuf>) {
-        self.host_executables_by_name.insert(name, paths.into());
-    }
-
-    fn add_pending_example_validation(
-        &mut self,
-        rules: Vec<RuleRef>,
-        matches: Vec<Vec<String>>,
-        not_matches: Vec<Vec<String>>,
-        location: Option<ErrorLocation>,
-    ) {
-        self.pending_example_validations
-            .push(PendingExampleValidation {
-                rules,
-                matches,
-                not_matches,
-                location,
-            });
-    }
-
-    fn validate_pending_examples_from(&self, start: usize) -> Result<()> {
-        for validation in &self.pending_example_validations[start..] {
-            let mut rules_by_program = MultiMap::new();
-            for rule in &validation.rules {
-                rules_by_program.insert(rule.program().to_string(), rule.clone());
-            }
-
-            let policy = crate::Policy::from_parts(
-                rules_by_program,
-                Vec::new(),
-                self.host_executables_by_name.clone(),
-            );
-            validate_not_match_examples(&policy, &validation.rules, &validation.not_matches)
-                .map_err(|error| attach_validation_location(error, validation.location.clone()))?;
-            validate_match_examples(&policy, &validation.rules, &validation.matches)
-                .map_err(|error| attach_validation_location(error, validation.location.clone()))?;
-        }
-
-        Ok(())
-    }
-
-    fn build(self) -> crate::Policy {
         crate::Policy::from_parts(
             self.rules_by_program,
             self.network_rules,
@@ -162,64 +107,172 @@ impl PolicyBuilder {
     }
 }
 
-#[derive(Debug)]
-struct PendingExampleValidation {
+struct PendingPrefix {
     rules: Vec<RuleRef>,
     matches: Vec<Vec<String>>,
     not_matches: Vec<Vec<String>>,
-    location: Option<ErrorLocation>,
+    location: ErrorLocation,
 }
 
-fn parse_pattern<'v>(pattern: UnpackList<Value<'v>>) -> Result<Vec<PatternToken>> {
-    let tokens: Vec<PatternToken> = pattern
-        .items
-        .into_iter()
-        .map(parse_pattern_token)
-        .collect::<Result<_>>()?;
-    if tokens.is_empty() {
-        Err(Error::InvalidPattern("pattern cannot be empty".to_string()))
-    } else {
-        Ok(tokens)
-    }
+fn required(args: &mut Arguments, name: &str) -> Result<Literal> {
+    args.remove(name)
+        .ok_or_else(|| Error::InvalidRule(format!("missing argument {name}")))
 }
 
-fn parse_pattern_token<'v>(value: Value<'v>) -> Result<PatternToken> {
-    if let Some(s) = value.unpack_str() {
-        Ok(PatternToken::Single(s.to_string()))
-    } else if let Some(list) = ListRef::from_value(value) {
-        let tokens: Vec<String> = list
-            .content()
-            .iter()
-            .map(|value| {
-                value
-                    .unpack_str()
-                    .ok_or_else(|| {
-                        Error::InvalidPattern(format!(
-                            "pattern alternative must be a string (got {})",
-                            value.get_type()
-                        ))
-                    })
-                    .map(str::to_string)
-            })
-            .collect::<Result<_>>()?;
-
-        match tokens.as_slice() {
-            [] => Err(Error::InvalidPattern(
-                "pattern alternatives cannot be empty".to_string(),
-            )),
-            [single] => Ok(PatternToken::Single(single.clone())),
-            _ => Ok(PatternToken::Alts(tokens)),
+impl Literal {
+    fn string(self) -> Result<String> {
+        match self {
+            Self::String(raw) => Ok(raw),
+            Self::List(_) | Self::Bool(_) => Err(Error::InvalidRule("expected a string".into())),
         }
-    } else {
-        Err(Error::InvalidPattern(format!(
-            "pattern element must be a string or list of strings (got {})",
-            value.get_type()
-        )))
+    }
+
+    fn list(self) -> Result<Vec<Self>> {
+        match self {
+            Self::List(items) => Ok(items),
+            Self::String(_) | Self::Bool(_) => Err(Error::InvalidRule("expected a list".into())),
+        }
     }
 }
 
-fn parse_examples<'v>(examples: UnpackList<Value<'v>>) -> Result<Vec<Vec<String>>> {
-    examples.items.into_iter().map(parse_example).collect()
+fn justification(args: &mut Arguments) -> Result<Option<String>> {
+    let value = args
+        .remove("justification")
+        .map(Literal::string)
+        .transpose()?;
+    if value.as_ref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(Error::InvalidRule("justification cannot be empty".into()));
+    }
+    Ok(value)
+}
+
+fn prefix_rule(args: &mut Arguments, location: &ErrorLocation) -> Result<PendingPrefix> {
+    let pattern = required(args, "pattern")?
+        .list()?
+        .into_iter()
+        .map(|value| match value {
+            Literal::String(raw) => Ok(PatternToken::Single(raw)),
+            Literal::List(items) => {
+                let alternatives = items
+                    .into_iter()
+                    .map(Literal::string)
+                    .collect::<Result<Vec<_>>>()?;
+                match alternatives.as_slice() {
+                    [] => Err(Error::InvalidPattern(
+                        "pattern alternatives cannot be empty".into(),
+                    )),
+                    [single] => Ok(PatternToken::Single(single.clone())),
+                    _ => Ok(PatternToken::Alts(alternatives)),
+                }
+            }
+            Literal::Bool(_) => Err(Error::InvalidPattern(
+                "expected string or list of strings".into(),
+            )),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (head, rest) = pattern
+        .split_first()
+        .ok_or_else(|| Error::InvalidPattern("pattern cannot be empty".into()))?;
+    let rest: Arc<[PatternToken]> = Arc::from(rest);
+    let canonical_matching = match args.remove("canonical_matching") {
+        None => false,
+        Some(Literal::Bool(value)) => value,
+        Some(_) => {
+            return Err(Error::InvalidRule(
+                "canonical_matching must be a boolean".into(),
+            ));
+        }
+    };
+    let decision = match args.remove("decision") {
+        Some(value) => Decision::parse(&value.string()?)?,
+        None => Decision::Allow,
+    };
+    let justification = justification(args)?;
+    let rules = head
+        .alternatives()
+        .iter()
+        .map(|head| {
+            Arc::new(PrefixRule {
+                pattern: PrefixPattern {
+                    canonical_matching,
+                    first: Arc::from(head.as_str()),
+                    rest: rest.clone(),
+                },
+                decision,
+                justification: justification.clone(),
+            }) as RuleRef
+        })
+        .collect();
+    Ok(PendingPrefix {
+        rules,
+        matches: examples(args.remove("match"))?,
+        not_matches: examples(args.remove("not_match"))?,
+        location: location.clone(),
+    })
+}
+
+fn examples(value: Option<Literal>) -> Result<Vec<Vec<String>>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    value
+        .list()?
+        .into_iter()
+        .map(|value| {
+            let tokens = match value {
+                Literal::String(raw) => shlex::split(&raw).ok_or_else(|| {
+                    Error::InvalidExample("example string has invalid shell syntax".into())
+                })?,
+                Literal::List(items) => items
+                    .into_iter()
+                    .map(Literal::string)
+                    .collect::<Result<_>>()?,
+                Literal::Bool(_) => {
+                    return Err(Error::InvalidExample("expected a string or list".into()));
+                }
+            };
+            if tokens.is_empty() {
+                Err(Error::InvalidExample("example cannot be empty".into()))
+            } else {
+                Ok(tokens)
+            }
+        })
+        .collect()
+}
+
+fn network_rule(args: &mut Arguments) -> Result<NetworkRule> {
+    let host = crate::rule::normalize_network_rule_host(&required(args, "host")?.string()?)?;
+    let protocol = NetworkRuleProtocol::parse(&required(args, "protocol")?.string()?)?;
+    let decision = match required(args, "decision")?.string()?.as_str() {
+        "deny" => Decision::Forbidden,
+        raw => Decision::parse(raw)?,
+    };
+    Ok(NetworkRule {
+        host,
+        protocol,
+        decision,
+        justification: justification(args)?,
+    })
+}
+
+fn host_executable(args: &mut Arguments) -> Result<(String, Arc<[AbsolutePathBuf]>)> {
+    let name = required(args, "name")?.string()?;
+    validate_host_executable_name(&name)?;
+    let key = executable_lookup_key(&name);
+    let mut paths = Vec::new();
+    for value in required(args, "paths")?.list()? {
+        let raw = value.string()?;
+        let path = parse_literal_absolute_path(&raw)?;
+        if executable_path_lookup_key(path.as_path()).as_ref() != Some(&key) {
+            return Err(Error::InvalidRule(format!(
+                "host_executable path {raw:?} must have basename `{name}`"
+            )));
+        }
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    Ok((key, paths.into()))
 }
 
 fn parse_literal_absolute_path(raw: &str) -> Result<AbsolutePathBuf> {
@@ -250,212 +303,4 @@ fn validate_host_executable_name(name: &str) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn parse_network_rule_decision(raw: &str) -> Result<Decision> {
-    match raw {
-        "deny" => Ok(Decision::Forbidden),
-        other => Decision::parse(other),
-    }
-}
-
-fn attach_validation_location(error: Error, location: Option<ErrorLocation>) -> Error {
-    match location {
-        Some(location) => error.with_location(location),
-        None => error,
-    }
-}
-
-fn parse_example<'v>(value: Value<'v>) -> Result<Vec<String>> {
-    if let Some(raw) = value.unpack_str() {
-        parse_string_example(raw)
-    } else if let Some(list) = ListRef::from_value(value) {
-        parse_list_example(list)
-    } else {
-        Err(Error::InvalidExample(format!(
-            "example must be a string or list of strings (got {})",
-            value.get_type()
-        )))
-    }
-}
-
-fn parse_string_example(raw: &str) -> Result<Vec<String>> {
-    let tokens = shlex::split(raw).ok_or_else(|| {
-        Error::InvalidExample("example string has invalid shell syntax".to_string())
-    })?;
-
-    if tokens.is_empty() {
-        Err(Error::InvalidExample(
-            "example cannot be an empty string".to_string(),
-        ))
-    } else {
-        Ok(tokens)
-    }
-}
-
-fn parse_list_example(list: &ListRef) -> Result<Vec<String>> {
-    let tokens: Vec<String> = list
-        .content()
-        .iter()
-        .map(|value| {
-            value
-                .unpack_str()
-                .ok_or_else(|| {
-                    Error::InvalidExample(format!(
-                        "example tokens must be strings (got {})",
-                        value.get_type()
-                    ))
-                })
-                .map(str::to_string)
-        })
-        .collect::<Result<_>>()?;
-
-    if tokens.is_empty() {
-        Err(Error::InvalidExample(
-            "example cannot be an empty list".to_string(),
-        ))
-    } else {
-        Ok(tokens)
-    }
-}
-
-fn policy_builder<'v, 'a>(eval: &Evaluator<'v, 'a, '_>) -> RefMut<'a, PolicyBuilder> {
-    #[expect(clippy::expect_used)]
-    eval.extra
-        .as_ref()
-        .expect("policy_builder requires Evaluator.extra to be populated")
-        .downcast_ref::<RefCell<PolicyBuilder>>()
-        .expect("Evaluator.extra must contain a PolicyBuilder")
-        .borrow_mut()
-}
-
-#[starlark_module]
-fn policy_builtins(builder: &mut GlobalsBuilder) {
-    fn prefix_rule<'v>(
-        pattern: UnpackList<Value<'v>>,
-        decision: Option<&'v str>,
-        r#match: Option<UnpackList<Value<'v>>>,
-        not_match: Option<UnpackList<Value<'v>>>,
-        justification: Option<&'v str>,
-        canonical_matching: Option<bool>,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<NoneType> {
-        let decision = match decision {
-            Some(raw) => Decision::parse(raw)?,
-            None => Decision::Allow,
-        };
-
-        let justification = match justification {
-            Some(raw) if raw.trim().is_empty() => {
-                return Err(Error::InvalidRule("justification cannot be empty".to_string()).into());
-            }
-            Some(raw) => Some(raw.to_string()),
-            None => None,
-        };
-
-        let pattern_tokens = parse_pattern(pattern)?;
-
-        let matches: Vec<Vec<String>> =
-            r#match.map(parse_examples).transpose()?.unwrap_or_default();
-        let not_matches: Vec<Vec<String>> = not_match
-            .map(parse_examples)
-            .transpose()?
-            .unwrap_or_default();
-        let location = eval
-            .call_stack_top_location()
-            .as_ref()
-            .map(error_location_from_file_span);
-
-        let mut builder = policy_builder(eval);
-
-        let (first_token, remaining_tokens) = pattern_tokens
-            .split_first()
-            .ok_or_else(|| Error::InvalidPattern("pattern cannot be empty".to_string()))?;
-
-        let rest: Arc<[PatternToken]> = remaining_tokens.to_vec().into();
-
-        let rules: Vec<RuleRef> = first_token
-            .alternatives()
-            .iter()
-            .map(|head| {
-                Arc::new(PrefixRule {
-                    pattern: PrefixPattern {
-                        canonical_matching: canonical_matching.unwrap_or(false),
-                        first: Arc::from(head.as_str()),
-                        rest: rest.clone(),
-                    },
-                    decision,
-                    justification: justification.clone(),
-                }) as RuleRef
-            })
-            .collect();
-
-        builder.add_pending_example_validation(rules.clone(), matches, not_matches, location);
-        rules.into_iter().for_each(|rule| builder.add_rule(rule));
-        Ok(NoneType)
-    }
-
-    fn network_rule<'v>(
-        host: &'v str,
-        protocol: &'v str,
-        decision: &'v str,
-        justification: Option<&'v str>,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<NoneType> {
-        let protocol = NetworkRuleProtocol::parse(protocol)?;
-        let decision = parse_network_rule_decision(decision)?;
-        let justification = match justification {
-            Some(raw) if raw.trim().is_empty() => {
-                return Err(Error::InvalidRule("justification cannot be empty".to_string()).into());
-            }
-            Some(raw) => Some(raw.to_string()),
-            None => None,
-        };
-
-        let mut builder = policy_builder(eval);
-        builder.add_network_rule(NetworkRule {
-            host: crate::rule::normalize_network_rule_host(host)?,
-            protocol,
-            decision,
-            justification,
-        });
-        Ok(NoneType)
-    }
-
-    fn host_executable<'v>(
-        name: &'v str,
-        paths: UnpackList<Value<'v>>,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<NoneType> {
-        validate_host_executable_name(name)?;
-
-        let mut parsed_paths = Vec::new();
-        for value in paths.items {
-            let raw = value.unpack_str().ok_or_else(|| {
-                Error::InvalidRule(format!(
-                    "host_executable paths must be strings (got {})",
-                    value.get_type()
-                ))
-            })?;
-            let path = parse_literal_absolute_path(raw)?;
-            let Some(path_name) = executable_path_lookup_key(path.as_path()) else {
-                return Err(Error::InvalidRule(format!(
-                    "host_executable path `{raw}` must have basename `{name}`"
-                ))
-                .into());
-            };
-            if path_name != executable_lookup_key(name) {
-                return Err(Error::InvalidRule(format!(
-                    "host_executable path `{raw}` must have basename `{name}`"
-                ))
-                .into());
-            }
-            if !parsed_paths.iter().any(|existing| existing == &path) {
-                parsed_paths.push(path);
-            }
-        }
-
-        policy_builder(eval).add_host_executable(executable_lookup_key(name), parsed_paths);
-        Ok(NoneType)
-    }
 }

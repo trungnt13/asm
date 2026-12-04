@@ -142,40 +142,50 @@ async fn detect() -> bool {
 
 #[cfg(target_os = "linux")]
 async fn detect() -> bool {
-    let Ok(connection) = zbus::Connection::session().await else {
-        return false;
-    };
-    let atspi = async {
-        let proxy = zbus::Proxy::new(
-            &connection,
+    let get_property = |name| async move {
+        let value = crate::desktop_dbus::call(
             "org.a11y.Bus",
             "/org/a11y/bus",
-            "org.a11y.Status",
+            "org.freedesktop.DBus.Properties.Get",
+            &["org.a11y.Status", name],
         )
-        .await
-        .ok()?;
-        // Prefer the reader-specific signal. Newer AT-SPI only exposes IsEnabled, which can
-        // also indicate other assistive tools, so err on the side of reducing motion.
-        match proxy.get_property::<bool>("ScreenReaderEnabled").await {
-            Ok(enabled) => Some(enabled),
-            Err(_) => proxy.get_property::<bool>("IsEnabled").await.ok(),
+        .await?;
+        value
+            .strip_prefix("(<")?
+            .strip_suffix(">,)")?
+            .parse::<bool>()
+            .ok()
+    };
+    let atspi = async {
+        // Newer AT-SPI only exposes IsEnabled, which can include other assistive tools.
+        match get_property("ScreenReaderEnabled").await {
+            Some(enabled) => enabled,
+            None => get_property("IsEnabled").await.unwrap_or(false),
         }
     };
+    let has_owner = |name| async move {
+        crate::desktop_dbus::call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            &[name],
+        )
+        .await
+        .as_deref()
+            == Some("(true,)")
+    };
     let orca = async {
-        let proxy = zbus::fdo::DBusProxy::new(&connection).await.ok()?;
-        let names = proxy.list_names().await.ok()?;
-        Some(names.iter().any(|name| {
-            matches!(
-                name.as_str(),
-                "org.gnome.Orca.Service" | "org.gnome.Orca1.Service"
-            )
-        }))
+        let (legacy, current) = tokio::join!(
+            has_owner("org.gnome.Orca.Service"),
+            has_owner("org.gnome.Orca1.Service")
+        );
+        legacy || current
     };
     tokio::pin!(atspi, orca);
     // A positive probe wins immediately, even if the other probe is unresponsive.
     tokio::select! {
-        result = &mut atspi => result == Some(true) || orca.await == Some(true),
-        result = &mut orca => result == Some(true) || atspi.await == Some(true),
+        result = &mut atspi => result || orca.await,
+        result = &mut orca => result || atspi.await,
     }
 }
 

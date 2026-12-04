@@ -120,10 +120,6 @@ use codex_protocol::turn_input::TurnInput as SubmittedTurnInput;
 use codex_protocol::turn_input::TurnInputMode;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
-use codex_rollout_trace::RolloutStatus;
-use codex_rollout_trace::ThreadStartedTraceMetadata;
-use codex_rollout_trace::ThreadTraceContext;
-use codex_rollout_trace::replay_bundle;
 use codex_tools::ToolSpec;
 use codex_utils_path_uri::PathUri;
 use std::collections::BTreeMap;
@@ -6211,23 +6207,6 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         .await;
     let input = session.clone_history().await;
     let input_goal_ids = crate::context::UserGoalUpdate::message_ids(input.raw_items());
-    let bundle = tempfile::tempdir().unwrap();
-    let thread = session.thread_id().to_string();
-    let writer = codex_rollout_trace::TraceWriter::create(
-        bundle.path(),
-        "trace".into(),
-        "rollout".into(),
-        thread.clone(),
-    )
-    .unwrap();
-    let trace = codex_rollout_trace::CompactionTraceContext::enabled(
-        Arc::new(writer),
-        thread,
-        turn_context.sub_id.clone(),
-        "reset".into(),
-        "test".into(),
-        "test".into(),
-    );
     // The goal edit is accepted after the compaction input was captured.
     session
         .record_user_goal_update(crate::context::UserGoalUpdate::Clear)
@@ -6259,7 +6238,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
                     compaction_model_hash: None,
                     reviewer_compaction_hash: None,
                 },
-                Some((&trace, &input)),
+                /*trace*/ None,
             ),
         )
         .await;
@@ -6286,37 +6265,11 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     else {
         panic!("unexpected compaction records: {compaction_items:#?}");
     };
-    // A goal edit accepted after installation must not appear in either checkpoint history.
+    // A goal edit accepted after installation must not change the saved checkpoint.
     session
         .record_user_goal_update(crate::context::UserGoalUpdate::Clear)
         .await
         .unwrap();
-    drop(trace); // Drain the writer before reading the checkpoint shard.
-    let events = std::fs::read_to_string(bundle.path().join("trace.jsonl")).unwrap();
-    let checkpoint_payload = events
-        .lines()
-        .find_map(|line| {
-            let event: codex_rollout_trace::RawTraceEvent = serde_json::from_str(line).unwrap();
-            match event.payload {
-                codex_rollout_trace::RawTraceEventPayload::CompactionInstalled {
-                    checkpoint_payload,
-                    ..
-                } => Some(checkpoint_payload),
-                _ => None,
-            }
-        })
-        .unwrap();
-    let checkpoint = codex_rollout_trace::PayloadReader::new(bundle.path())
-        .read_json(&checkpoint_payload)
-        .unwrap();
-    let replacement: Vec<_> = live_history.iter().map(|entry| &entry.item).collect();
-    assert_eq!(
-        checkpoint,
-        json!({
-            "input_history": input.raw_items().collect::<Vec<_>>(),
-            "replacement_history": replacement,
-        })
-    );
     assert_ne!(
         session.clone_history().await.annotated_items(),
         live_history
@@ -8769,7 +8722,7 @@ async fn shutdown_complete_does_not_append_to_thread_store_after_shutdown() {
 }
 
 #[tokio::test]
-async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Result<()> {
+async fn submission_loop_channel_close_runs_full_thread_teardown() {
     struct SessionStopMarker;
     struct ThreadStopMarker;
 
@@ -8799,24 +8752,6 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Re
     let store = Arc::new(codex_thread_store::InMemoryThreadStore::default());
     let thread_store: Arc<dyn codex_thread_store::ThreadStore> = store.clone();
     let config = session.get_config().await;
-    let traces = tempfile::tempdir()?;
-    session.services.rollout_thread_trace = ThreadTraceContext::start_root_in_root_for_test(
-        traces.path(),
-        ThreadStartedTraceMetadata {
-            thread_id: session.thread_id.to_string(),
-            agent_path: "/root".to_string(),
-            task_name: None,
-            nickname: None,
-            agent_role: None,
-            session_source: SessionSource::Exec,
-            cwd: config.cwd.to_path_buf(),
-            rollout_path: None,
-            model: turn_context.model_info().slug.clone(),
-            provider_name: config.model_provider_id.clone(),
-            approval_policy: "never".to_string(),
-            permissions_profile: "danger-full-access".to_string(),
-        },
-    )?;
     let live_thread = LiveThread::create(
         Arc::clone(&thread_store),
         CreateThreadParams {
@@ -8879,16 +8814,6 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Re
     let session = Arc::new(session);
     submission_loop(session, Arc::clone(&turn_context.config), rx_sub).await;
 
-    // Channel closure aborts the rollout, but releasing the session still
-    // closes its recording normally, so the resulting bundle is complete.
-    let bundle = std::fs::read_dir(traces.path())?.next().unwrap()?.path();
-    let rollout = replay_bundle(bundle)?;
-    assert_eq!(rollout.status, RolloutStatus::Aborted);
-    assert_eq!(
-        rollout.recording_status,
-        codex_rollout_trace::RecordingStatus::Complete
-    );
-
     assert_eq!(1, calls.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(
         codex_thread_store::InMemoryThreadStoreCalls {
@@ -8898,7 +8823,6 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Re
         },
         store.calls().await
     );
-    Ok(())
 }
 
 #[tokio::test]

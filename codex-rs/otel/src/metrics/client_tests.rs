@@ -15,10 +15,17 @@ use pretty_assertions::assert_eq;
 fn counter_consent_uses_the_active_exporter() -> Result<()> {
     let mut config =
         MetricsConfig::otlp("test", "test", "1", OtelExporter::Statsig).with_runtime_reader();
-    config.exporter = MetricsExporter::InMemory(Default::default());
+    config.exporter =
+        MetricsExporter::in_memory(opentelemetry_sdk::metrics::InMemoryMetricExporter::default());
     let builtin = MetricsClient::new(config)?;
     let custom = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?;
     let active = Arc::new(ArcSwapOption::from(Some(Arc::clone(&builtin.inner))));
     let metrics = MetricsClient {

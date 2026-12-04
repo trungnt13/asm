@@ -1,4 +1,4 @@
-//! One session-lived worker owns blocking clipboard operations and native leases.
+//! One session-lived worker owns blocking clipboard operations.
 //! Setup has a five-second budget, but abandoning it cannot interrupt an OS call.
 //! There is no general backlog: the worker stays busy until that call returns. Only the
 //! latest selection publication and one PRIMARY read can wait, with publication ordered
@@ -6,7 +6,6 @@
 //! finish. Text reads have the same budget for the whole operation; late results are
 //! discarded. Terminal escape sequences are emitted by the UI.
 
-use super::ClipboardLease;
 use super::CopyFormat;
 use super::CopyStatus;
 use crate::tui::FrameRequester;
@@ -18,6 +17,7 @@ use std::sync::Weak;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 const SETUP_TIMEOUT_MESSAGE: &str = "clipboard setup timed out; copy abandoned";
@@ -38,14 +38,18 @@ impl Setup {
 }
 
 /// The UI deadline and worker delivery decision share one short, non-I/O critical section.
-struct CopySetup {
+pub(super) struct CopySetup {
+    pub(super) cancel: CancellationToken,
     phase: Mutex<Setup>,
     frames: FrameRequester,
     owner: Option<Weak<()>>,
 }
 
 impl CopySetup {
-    fn begin_delivery(&self) -> Result<(), String> {
+    pub(super) fn begin_delivery(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("clipboard worker stopped".into());
+        }
         let mut setup = self
             .phase
             .lock()
@@ -235,6 +239,7 @@ impl ClipboardWorker {
         self.next_id += 1;
         let id = self.next_id;
         let setup = Arc::new(CopySetup {
+            cancel: CancellationToken::new(),
             phase: Mutex::new(Setup::Pending(Instant::now() + SETUP_TIMEOUT)),
             frames: frames.clone(),
             owner,
@@ -268,16 +273,11 @@ impl ClipboardWorker {
                 frames,
                 |text, format, setup| {
                     let terminal_sequence = Cell::new(/*value*/ None);
-                    let result = super::copy_to_clipboard(
-                        text,
-                        format,
-                        || setup.begin_delivery(),
-                        |text| {
-                            let target = super::Osc52Target::detect();
-                            terminal_sequence.set(Some(super::osc52_sequence(text, target)?));
-                            Ok(())
-                        },
-                    );
+                    let result = super::copy_to_clipboard(text, format, setup, |text| {
+                        let target = super::Osc52Target::detect();
+                        terminal_sequence.set(Some(super::osc52_sequence(text, target)?));
+                        Ok(())
+                    });
                     (result, terminal_sequence.into_inner())
                 },
                 crate::clipboard_paste::text::reader,
@@ -413,9 +413,6 @@ impl ClipboardWorker {
             .name("clipboard-copy".into())
             .spawn(move || {
                 let mut read = LazyCell::new(make_reader);
-                let mut lease: Option<ClipboardLease> = None;
-                // An ordinary copy must not relinquish PRIMARY, or vice versa.
-                let mut primary_lease: Option<ClipboardLease> = None;
                 while let Ok(request) = incoming.recv() {
                     let (outcome, terminal_sequence) = match request {
                         Request::WarmTextReader => {
@@ -428,13 +425,12 @@ impl ClipboardWorker {
                             destination,
                             setup,
                         } => {
-                            let primary = destination.primary_text(&text).map(|text| {
-                                super::primary::copy(text, || setup.begin_delivery())
-                                    .map(|outcome| outcome.store(&mut primary_lease))
-                            });
+                            let primary = destination
+                                .primary_text(&text)
+                                .map(|text| super::primary::copy(text, &setup));
                             match primary {
                                 Some(result) if destination == CopyDestination::Primary => {
-                                    (result.map(|_| super::CopyOutcome::Unconfirmed(None)), None)
+                                    (result.map(|_| super::CopyOutcome::Unconfirmed), None)
                                 }
                                 // Unavailable PRIMARY must not break configured CLIPBOARD copy.
                                 _ => copy(&text, format, &setup),
@@ -454,7 +450,7 @@ impl ClipboardWorker {
                             continue;
                         }
                     };
-                    let result = outcome.map(|outcome| outcome.store(&mut lease));
+                    let result = outcome.map(CopyStatus::from);
                     if outgoing
                         .send(Response {
                             result,
@@ -466,10 +462,6 @@ impl ClipboardWorker {
                     }
                     frames.schedule_frame();
                 }
-                // Finish Linux clipboard-manager handoff before disconnecting the response channel.
-                #[cfg(target_os = "linux")]
-                drop((lease, primary_lease));
-                drop(outgoing);
             })
             .map_err(|error| format!("could not start clipboard worker: {error}"))?;
         self.backend = Backend::Thread(requests);
@@ -558,13 +550,13 @@ impl ClipboardWorker {
 
 impl Drop for ClipboardWorker {
     fn drop(&mut self) {
+        if let Some((_, setup)) = &self.pending {
+            setup.cancel.cancel();
+        }
         self.backend = Backend::NotStarted;
-        // A confirmed Linux copy needs time to hand ownership to the clipboard manager.
-        // Keep this bounded: even dropping a native clipboard can stall on an X11 server.
+        // Give in-flight requests a short grace period for helper cleanup.
         if let Some(responses) = &self.responses {
             let deadline = Instant::now() + Duration::from_millis(/*millis*/ 250);
-            // A queued result does not mean the lease has finished handing off. Only
-            // channel disconnection follows that cleanup, including unpolled copies.
             while responses
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .is_ok()

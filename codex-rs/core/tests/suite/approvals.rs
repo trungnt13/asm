@@ -3009,7 +3009,13 @@ ZDOTDIR = "{}"
     let metrics = if login {
         // Keep the collector local to this thread so parallel tests cannot affect counts.
         let metrics = MetricsClient::new(
-            MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+            MetricsConfig::in_memory(
+                "test",
+                "test",
+                "1",
+                opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+            )
+            .with_runtime_reader(),
         )?;
         let mut options = test.start_thread_options().await;
         options.thread_extension_init.insert(metrics.clone());

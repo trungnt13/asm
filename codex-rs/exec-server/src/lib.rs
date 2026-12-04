@@ -54,6 +54,7 @@ mod shell_snapshot;
 mod shell_snapshot_file;
 #[cfg(unix)]
 mod shell_snapshot_process;
+pub mod startup_telemetry;
 mod telemetry;
 mod trace_context;
 mod websocket_pong_watchdog;

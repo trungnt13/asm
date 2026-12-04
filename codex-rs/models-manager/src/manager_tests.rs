@@ -656,8 +656,13 @@ async fn etag_hint_counts_one_outcome_per_comparison() -> Result<(), Box<dyn std
         return Ok(());
     }
     let metrics = codex_otel::install_global_metrics(codex_otel::MetricsClient::new(
-        codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
-            .with_runtime_reader(),
+        codex_otel::MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?);
     let endpoint = Arc::new(TestModelsEndpoint {
         uses_codex_backend: true,

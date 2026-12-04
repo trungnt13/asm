@@ -55,14 +55,29 @@ impl ImageWorker {
         std::thread::Builder::new()
             .name("clipboard-image".into())
             .spawn(move || {
-                let native = super::paste_image_as_png();
                 #[cfg(target_os = "linux")]
-                let native =
-                    native.or_else(|err| super::try_wsl_clipboard_fallback(err, deadline, &cancel));
+                let native = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(PasteImageError::from)
+                    .and_then(|runtime| {
+                        runtime
+                            .block_on(crate::clipboard_copy::linux::read_image(deadline, &cancel))
+                    })
+                    .and_then(super::encode_image_as_png)
+                    .or_else(|err| super::try_wsl_clipboard_fallback(err, deadline, &cancel));
+                #[cfg(not(target_os = "linux"))]
+                let native = super::paste_image_as_png();
                 if cancel.is_cancelled() || Instant::now() >= deadline {
                     return;
                 }
-                let result = native.and_then(|(png, _)| {
+                let result = native.and_then(|(png, info)| {
+                    tracing::debug!(
+                        "pasted image size={}x{} format={}",
+                        info.width,
+                        info.height,
+                        info.encoded_format.label()
+                    );
                     PastedImages::stage(png.as_slice(), ".png", |path| {
                         sender
                             .send(Progress::Writing(path))

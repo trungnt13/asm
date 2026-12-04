@@ -140,12 +140,8 @@ mod tests {
         assert_eq!(round_trip, config);
         let direct: StaticNetworkProxyConfig = serde_json::from_slice(&bytes).unwrap();
         assert!(!direct.network.mitm);
-        let dir = tempfile::tempdir().unwrap();
-        let ca = crate::certs::ManagedMitmCa::for_test(dir.path()).unwrap();
-        let state = crate::certs::TEST_MITM_CA
-            .sync_scope(ca, || direct.build_state(Platform::Linux))
-            .unwrap();
-        assert!(state.mitm.is_some());
+        let state = direct.build_state(Platform::Linux).unwrap();
+        assert!(state.config.mitm);
         assert_eq!(state.config, config.network);
         assert_eq!(state.constraints, config.constraints);
 

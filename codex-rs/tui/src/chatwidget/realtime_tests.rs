@@ -7,7 +7,6 @@ mod recording_controls_tests;
 mod session_metrics_tests;
 
 use super::RealtimeConversationPhase;
-use super::RealtimeFailureCause;
 use crate::app_command::AppCommand;
 use crate::app_event::AppEvent;
 use crate::chatwidget::ChatWidget;
@@ -32,7 +31,6 @@ use codex_app_server_protocol::UserInput;
 use codex_protocol::ThreadId;
 use codex_protocol::items::AsyncUserInputQuestion;
 use codex_protocol::models::MessagePhase;
-use futures::future::AbortHandle;
 use std::collections::VecDeque;
 
 // Model the app's atomic handoff before inspecting its ordinary history events.
@@ -60,16 +58,6 @@ fn activate_voice(chat: &mut ChatWidget) -> ThreadId {
     let thread_id = ThreadId::new();
     activate_voice_for_thread(chat, thread_id);
     thread_id
-}
-
-pub(crate) fn start_voice_attempt_for_test(
-    chat: &mut ChatWidget,
-    thread_id: ThreadId,
-    attempt_id: u64,
-) {
-    chat.realtime_conversation.thread_id = Some(thread_id);
-    chat.realtime_conversation.attempt_id = attempt_id;
-    chat.realtime_conversation.phase = RealtimeConversationPhase::Starting;
 }
 
 pub(crate) fn activate_voice_for_thread(chat: &mut ChatWidget, thread_id: ThreadId) {

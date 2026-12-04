@@ -23,14 +23,6 @@ pub(super) fn classify(error: &CredentialStoreError) -> ErrorKind {
                 _ => ErrorKind::Other,
             };
         }
-        #[cfg(target_os = "linux")]
-        if let Some(error) = error.downcast_ref::<secret_service::Error>() {
-            match error {
-                secret_service::Error::Locked => return ErrorKind::WouldBlock,
-                secret_service::Error::Unavailable => return ErrorKind::NotConnected,
-                _ => {}
-            }
-        }
         #[cfg(target_os = "windows")]
         if let Some(error) = error.downcast_ref::<keyring::windows::Error>() {
             return match error.0 {

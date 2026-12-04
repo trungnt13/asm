@@ -7,9 +7,10 @@ mod registry;
 mod replacement;
 
 use crate::config::NetworkProxyConfig;
+#[cfg(test)]
 use crate::policy::normalize_host;
 use environment::update_brokered_credentials_marker;
-use rama_http::HeaderMap;
+use http::HeaderMap;
 use registry::ActiveCredentialSource;
 use registry::BrokeredCredentialProvider;
 use registry::active_credential_sources;
@@ -23,6 +24,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::RwLock;
+#[cfg(test)]
 use url::Url;
 
 pub use codex_network_policy_types::CredentialAuthMethod;
@@ -132,6 +134,13 @@ impl ShellStartupCredentials {
 #[derive(Clone)]
 pub(crate) struct CredentialBroker {
     state: Arc<RwLock<CredentialBrokerState>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct BrokeredProtocols {
+    tls: bool,
+    http: bool,
 }
 
 #[derive(Default)]
@@ -310,6 +319,7 @@ struct CredentialAlias {
 
 enum CredentialEnvironment {
     Child,
+    #[cfg(test)]
     Snapshot,
 }
 
@@ -623,7 +633,8 @@ impl CredentialBroker {
         self.virtualize_env(env, environment_id, CredentialEnvironment::Child);
     }
 
-    pub(crate) fn virtualize_snapshot_env(
+    #[cfg(test)]
+    fn virtualize_snapshot_env(
         &self,
         env: &mut HashMap<String, String>,
         environment_id: Option<&str>,
@@ -1170,15 +1181,16 @@ impl CredentialBroker {
             .tls
     }
 
-    pub(crate) fn host_protocols_for_environment(
+    #[cfg(test)]
+    fn host_protocols_for_environment(
         &self,
         host: &str,
         port: u16,
         environment_id: Option<&str>,
-    ) -> crate::brokered_tunnel::BrokeredProtocols {
+    ) -> BrokeredProtocols {
         let normalized_host = normalize_host(host);
         let state = self.read_state();
-        let mut protocols = crate::brokered_tunnel::BrokeredProtocols::default();
+        let mut protocols = BrokeredProtocols::default();
         if state.enabled {
             for credential in state
                 .credentials
@@ -1431,7 +1443,8 @@ impl CredentialBroker {
         }
     }
 
-    pub(crate) fn request_matches_hooked_host_alias(
+    #[cfg(test)]
+    fn request_matches_hooked_host_alias(
         &self,
         destination: &str,
         headers: &HeaderMap,

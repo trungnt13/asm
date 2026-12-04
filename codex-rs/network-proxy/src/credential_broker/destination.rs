@@ -128,10 +128,12 @@ impl CredentialDestination {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn requires_mitm(&self, host: &str, port: u16) -> bool {
         self.scheme == CredentialDestinationScheme::Https && self.matches_host(host, port)
     }
 
+    #[cfg(test)]
     pub(super) fn requires_http_interception(&self, host: &str, port: u16) -> bool {
         self.scheme == CredentialDestinationScheme::Http && self.matches_host(host, port)
     }

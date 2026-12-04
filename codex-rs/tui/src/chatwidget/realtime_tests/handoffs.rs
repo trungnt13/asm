@@ -118,58 +118,6 @@ async fn delegated_voice_work_speaks_only_the_completed_final_answer_once() {
 }
 
 #[tokio::test]
-async fn delegation_started_before_peer_connection_keeps_its_voice_origin() {
-    let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
-    let thread_id = activate_voice(&mut chat);
-    chat.realtime_conversation.phase = RealtimeConversationPhase::Starting;
-    chat.realtime_conversation.backend_started = true;
-    chat.realtime_conversation.webrtc_connected = false;
-    let turn_id = "startup-delegation";
-    chat.turn_lifecycle.agent_turn_running = true;
-    chat.turn_lifecycle.last_turn_id = Some(turn_id.to_string());
-    let delegation =
-        user_item("<realtime_delegation><input>spoken question</input></realtime_delegation>");
-    start_item(&mut chat, thread_id, turn_id, delegation.clone());
-    complete_item(&mut chat, thread_id, turn_id, delegation);
-
-    chat.on_realtime_webrtc_connected(chat.realtime_conversation.attempt_id, Ok(()));
-    let final_answer = agent_item(
-        "startup-final",
-        "[FINAL] Spoken answer",
-        /*phase*/ None,
-    );
-    start_item(&mut chat, thread_id, turn_id, final_answer.clone());
-    complete_item(&mut chat, thread_id, turn_id, final_answer.clone());
-    finish_turn(
-        &mut chat,
-        thread_id,
-        turn_id,
-        vec![final_answer],
-        TurnStatus::Completed,
-    );
-
-    assert!(matches!(
-        ops.try_recv(),
-        Ok(AppCommand::RealtimeConversationSpeech { text, .. }) if text.as_str() == "Spoken answer"
-    ));
-    assert!(ops.try_recv().is_err());
-    commit_realtime_history_events(&mut chat, &mut events);
-    while let Ok(event) = events.try_recv() {
-        if let AppEvent::InsertHistoryCell(cell) = event
-            && !cell.as_any().is::<FinalMessageSeparator>()
-        {
-            let rendered = cell
-                .transcript_lines(/*width*/ 80)
-                .iter()
-                .map(ToString::to_string)
-                .collect::<String>();
-            assert!(!rendered.contains("Spoken answer"));
-            assert!(!rendered.contains("<realtime_delegation>"));
-        }
-    }
-}
-
-#[tokio::test]
 async fn delegated_async_question_stays_local_and_expires_when_its_turn_ends() {
     let (mut chat, _sender, _events, mut ops) = make_chatwidget_manual_with_sender().await;
     let thread_id = activate_voice(&mut chat);
@@ -220,26 +168,6 @@ async fn delegated_async_question_stays_local_and_expires_when_its_turn_ends() {
         ops.try_recv().is_err(),
         "question-bearing answer stays in the TUI"
     );
-}
-
-#[tokio::test]
-async fn typed_turn_running_during_peer_connection_stays_typed() {
-    let (mut chat, _sender, _events, _ops) = make_chatwidget_manual_with_sender().await;
-    let thread_id = activate_voice(&mut chat);
-    chat.realtime_conversation.phase = RealtimeConversationPhase::Starting;
-    chat.realtime_conversation.backend_started = true;
-    chat.realtime_conversation.webrtc_connected = false;
-    chat.turn_lifecycle.agent_turn_running = true;
-    chat.turn_lifecycle.last_turn_id = Some("typed-startup".to_string());
-
-    chat.on_realtime_webrtc_connected(chat.realtime_conversation.attempt_id, Ok(()));
-
-    assert!(!chat.realtime_conversation.latest_input_was_voice);
-    assert!(matches!(
-        chat.realtime_conversation.turn_origins.get("typed-startup"),
-        Some(super::super::RealtimeTurnOrigin::Typed { .. })
-    ));
-    assert_eq!(chat.thread_id(), Some(thread_id));
 }
 
 #[tokio::test]

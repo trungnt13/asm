@@ -11,10 +11,9 @@ futures = { workspace = true }
 http = { workspace = true }
 http-body = "1.0.1"
 httpdate = { workspace = true }
-native-tls = "0.2"
 opentelemetry = { workspace = true }
 ref-cast = "1.0.25"
-reqwest = { workspace = true, features = ["gzip", "json", "rustls-tls", "rustls-tls-native-roots", "stream", "zstd"] }
+reqwest = { workspace = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
@@ -49,7 +48,7 @@ workspace = true
 
 [dev-dependencies]
 codex-utils-cargo-bin = { workspace = true }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["trace"] }
 pretty_assertions = { workspace = true }
 rcgen = { workspace = true }
 tempfile = { workspace = true }

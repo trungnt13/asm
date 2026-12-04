@@ -103,7 +103,8 @@ impl ConfigReloader for StaticNetworkProxyReloader {
 }
 
 impl NetworkProxySpec {
-    pub(crate) fn enabled(&self) -> bool {
+    /// Returns whether the effective policy calls for a local proxy.
+    pub fn enabled(&self) -> bool {
         self.config.enabled
     }
 
@@ -257,7 +258,8 @@ impl NetworkProxySpec {
         Ok(StartedNetworkProxy::new(proxy, handle, policy_decider))
     }
 
-    pub(crate) fn recompute_for_permission_profile(
+    /// Reapplies managed requirements for the profile selected at execution.
+    pub fn recompute_for_permission_profile(
         &self,
         permission_profile: &PermissionProfile,
     ) -> std::io::Result<Self> {

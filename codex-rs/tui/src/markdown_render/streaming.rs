@@ -139,10 +139,8 @@ where
             }
         }
         if let Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info))) = &event
-            && (super::preferences::current().mermaid
-                && info.split([',', ' ', '\t']).next() == Some("mermaid")
-                || !super::preferences::current().tables
-                    && crate::table_detect::is_markdown_fence_info(info, /*marker_len*/ 0))
+            && !super::preferences::current().tables
+            && crate::table_detect::is_markdown_fence_info(info, /*marker_len*/ 0)
         {
             self.mutable_fence_start.get_or_insert(self.last_start);
         }

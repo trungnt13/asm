@@ -2774,6 +2774,30 @@ impl Session {
                 != updated.permission_profile()
                 || current.original_config_do_not_use.permissions.network
                     != updated.original_config_do_not_use.permissions.network;
+            if refresh_network_proxy
+                && let Some(spec) = updated
+                    .original_config_do_not_use
+                    .permissions
+                    .network
+                    .as_ref()
+            {
+                let network_error =
+                    |err: std::io::Error| crate::config::ConstraintError::InvalidValue {
+                        field_name: "network.enabled",
+                        candidate: "true".to_string(),
+                        allowed: format!("false ({err})"),
+                        requirement_source: codex_config::RequirementSource::Unknown,
+                    };
+                if spec
+                    .recompute_for_permission_profile(&updated.permission_profile())
+                    .map_err(network_error)?
+                    .enabled()
+                {
+                    return Err(network_error(
+                        codex_network_proxy::managed_proxy_unsupported(),
+                    ));
+                }
+            }
             let root_service_tier_changed = updated.parent_thread_id.is_none()
                 && state.session_configuration.step_settings.service_tier
                     != updated.step_settings.service_tier;

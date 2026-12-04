@@ -2,8 +2,8 @@ mod github;
 mod openai;
 
 use super::destination::CredentialDestination;
-use rama_http::HeaderMap;
-use rama_http::HeaderValue;
+use http::HeaderMap;
+use http::HeaderValue;
 use rand::Rng as _;
 use std::collections::HashMap;
 use url::Url;
@@ -114,6 +114,7 @@ impl CredentialHostBinding {
     }
 
     // Hooks apply to the host regardless of each credential destination's port or path.
+    #[cfg(test)]
     pub(super) fn matches_hostname(&self, host: &str) -> bool {
         match self {
             Self::ConfiguredHosts(destinations) => destinations
@@ -125,6 +126,7 @@ impl CredentialHostBinding {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn requires_mitm(&self, host: &str, port: u16) -> bool {
         match self {
             Self::ConfiguredHosts(destinations) => destinations

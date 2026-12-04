@@ -381,7 +381,7 @@ async fn run_add(config: &Config, add_args: AddArgs) -> Result<()> {
     // Discover once before saving so a new registered client keeps the exact
     // callback its provider expects, including issuer-bound stable callbacks.
     let http_client: Arc<dyn HttpClient> = Arc::new(
-        RouteAwareHttpClient::new(config.http_client_factory()).with_tls_backend_fallback(),
+        RouteAwareHttpClient::new(config.http_client_factory()).with_route_aware_redirects(),
     );
     let login_support = oauth_login_support(
         &transport,
@@ -565,7 +565,7 @@ async fn run_login(config: &Config, login_args: LoginArgs) -> Result<()> {
     // Standalone `mcp login` runs OAuth from the local CLI process; execution
     // environment routing belongs to app-server and session MCP flows.
     let http_client: Arc<dyn HttpClient> = Arc::new(
-        RouteAwareHttpClient::new(config.http_client_factory()).with_tls_backend_fallback(),
+        RouteAwareHttpClient::new(config.http_client_factory()).with_route_aware_redirects(),
     );
     let http_client = apply_http_headers_helper(http_client, server, config.cwd.to_path_buf())
         .map_err(anyhow::Error::msg)?;

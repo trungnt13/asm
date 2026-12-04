@@ -11,6 +11,7 @@ voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreame
 voice_files="bin/codex-voice-host manifest.json runtime.json NOTICE.md sources.json
 licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt
 licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
+package_layout_receipt=".asm-package-layout"
 
 BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
 BIN_PATH="$BIN_DIR/codex"
@@ -881,8 +882,20 @@ package_files_are_complete() {
       [ ! -L "$package_dir/$directory" ] || return 1
   done
   executable_paths="bin/codex bin/codex-code-mode-host bin/codex-exec-server codex-path/rg"
+  linux_layout=legacy
   if [ "$os" = linux ]; then
-    executable_paths="$executable_paths codex-resources/bwrap $voice_root/bin/codex-voice-host"
+    executable_paths="$executable_paths codex-resources/bwrap"
+    # Unmarked Linux installs predate voice-free packages and still need voice.
+    layout_receipt="$package_dir/$package_layout_receipt"
+    if [ -e "$layout_receipt" ] || [ -L "$layout_receipt" ]; then
+      [ -f "$layout_receipt" ] && [ ! -L "$layout_receipt" ] &&
+        printf 'voice-free\n' | cmp -s "$layout_receipt" - || return 1
+      [ ! -e "$package_dir/$voice_root" ] && [ ! -L "$package_dir/$voice_root" ] || return 1
+      linux_layout=voice-free
+    fi
+  fi
+  if [ "$os" = linux ] && [ "$linux_layout" = legacy ]; then
+    executable_paths="$executable_paths $voice_root/bin/codex-voice-host"
     for directory in $voice_dirs; do
       [ -d "$package_dir/$directory" ] && [ ! -L "$package_dir/$directory" ] || return 1
     done
@@ -916,9 +929,10 @@ install_fork_release() {
   # otherwise be a link or device that writes outside the staging directory.
   tar -tzf "$archive_path" >"$tmp_dir/archive-members" || return 1
   tar -tvzf "$archive_path" >"$tmp_dir/archive-types" || return 1
-  if ! LC_ALL=C awk -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
+  if ! archive_layout=$(LC_ALL=C awk -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
     function member_type(name) {
       if (name in required) return required[name]
+      if (name in legacy_voice) return legacy_voice[name]
       if (os == "linux" && name ~ /^codex-resources\/voice\/lib\/(gstreamer-1\.0\/)?[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$/) return "-"
       return ""
     }
@@ -934,13 +948,14 @@ install_fork_release() {
       if (os == "linux") {
         required["codex-resources/bwrap"] = "-"
         count = split(voice_dirs, dirs)
-        for (i = 1; i <= count; i++) required[dirs[i] "/"] = "d"
+        for (i = 1; i <= count; i++) legacy_voice[dirs[i] "/"] = "d"
         count = split(voice_files, files)
-        for (i = 1; i <= count; i++) required[voice "/" files[i]] = "-"
+        for (i = 1; i <= count; i++) legacy_voice[voice "/" files[i]] = "-"
       }
     }
     NR == FNR {
       if (member_type($0) == "" || members[$0]++) invalid = 1
+      if (index($0, voice "/") == 1) has_voice = 1
       next
     }
     {
@@ -949,11 +964,16 @@ install_fork_release() {
     }
     END {
       for (name in required) if (members[name] != 1 || types[name] != 1) invalid = 1
+      # Older Linux packages are accepted only with their complete voice bundle.
+      if (has_voice) {
+        for (name in legacy_voice) if (members[name] != 1 || types[name] != 1) invalid = 1
+      }
       for (name in members) if (members[name] != types[name]) invalid = 1
       for (name in types) if (members[name] != types[name]) invalid = 1
-      exit invalid
+      if (invalid) exit 1
+      print has_voice ? "legacy" : "voice-free"
     }
-  ' "$tmp_dir/archive-members" "$tmp_dir/archive-types"; then
+  ' "$tmp_dir/archive-members" "$tmp_dir/archive-types"); then
     echo "ASM archive must contain a complete canonical package with regular files only." >&2
     return 1
   fi
@@ -961,6 +981,9 @@ install_fork_release() {
   rm -rf "$stage_release"
   mkdir "$stage_release"
   tar -xzf "$archive_path" -C "$stage_release"
+  if [ "$os" = linux ] && [ "$archive_layout" = voice-free ]; then
+    printf '%s\n' "$archive_layout" >"$stage_release/$package_layout_receipt"
+  fi
   if ! package_files_are_complete "$stage_release" "$resolved_version" "$vendor_target"; then
     echo "Invalid ASM package metadata or required executables." >&2
     rm -rf "$stage_release"
@@ -1133,7 +1156,7 @@ print_launch_instructions
 printf 'ASM CLI %s installed successfully.\n' "$resolved_version"
 step "Use this ASM installer for manual updates; the inherited in-app updater targets OpenAI."
 step "The package includes rg and required platform resources; use a system shell."
-if [ "$os" = linux ]; then
+if [ "$os" = linux ] && [ -d "$release_dir/$voice_root" ]; then
   step "Voice requires glibc 2.35+ and host audio support; the core CLI does not require glibc."
 fi
 maybe_launch_codex_now

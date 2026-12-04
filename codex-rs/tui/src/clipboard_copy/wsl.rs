@@ -1,6 +1,6 @@
 //! WSL text copies with Windows interop use the Windows clipboard without contacting the display.
 //! Use the lightweight Windows clip writer for single-line ASCII; PowerShell preserves other text.
-//! Bound discovery, input, and exit; give fallback native setup its own short deadline.
+//! Bound discovery, input, and exit.
 //! Never release the worker while a writer can still run.
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
@@ -150,18 +150,7 @@ pub(super) fn copy(_text: &str, _deadline: std::time::Instant) -> Result<(), Str
     Err("Windows clipboard unavailable on this platform".into())
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn native_clipboard() -> Result<arboard::Clipboard, String> {
-    static NATIVE: Pending<arboard::Clipboard> = Mutex::new(None);
-    // Windows discovery may have exhausted its budget. Do not starve a healthy WSLg.
-    let deadline = Instant::now() + std::time::Duration::from_secs(/*secs*/ 1);
-    read_only_setup(&NATIVE, deadline, || {
-        arboard::Clipboard::new().map_err(|error| format!("clipboard unavailable: {error}"))
-    })
-}
-
-// Discovery and WSLg setup may block forever. Keep at most one outstanding task of each
-// kind and reuse its result after a timeout. Neither task may capture text or write a clipboard.
+// Discovery may block. Keep one task of each kind; neither may hold clipboard data.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn read_only_setup<T: Send + 'static>(
     pending: &Pending<T>,
@@ -192,61 +181,14 @@ fn read_only_setup<T: Send + 'static>(
     result.map_err(|error| format!("clipboard setup: {error}"))?
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(super) fn native_clipboard() -> Result<arboard::Clipboard, String> {
-    Err("WSL native clipboard unavailable on this platform".into())
-}
-
 #[cfg(any(target_os = "linux", all(test, unix)))]
 async fn write_command(
-    mut command: tokio::process::Command,
+    command: tokio::process::Command,
     text: &str,
     deadline: Instant,
 ) -> Result<std::process::ExitStatus, String> {
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
-
-    if Instant::now() >= deadline {
-        return Err("Windows clipboard writer timed out".into());
-    }
-    let mut child = command
-        .process_group(/*pgroup*/ 0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        // Do not expose clipboard contents from PowerShell errors or let its stderr block input.
-        .stderr(Stdio::null())
-        .kill_on_drop(/*kill_on_drop*/ true)
-        .spawn()
-        .map_err(|error| format!("failed to spawn Windows clipboard writer: {error}"))?;
-    // WSL process spawn itself may stall. Do not write after a late spawn.
-    let result = tokio::time::timeout_at(deadline.into(), async {
-        if Instant::now() >= deadline {
-            return Err("Windows clipboard writer timed out".into());
-        }
-        child
-            .stdin
-            .as_mut()
-            .ok_or("failed to open Windows clipboard writer stdin")?
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|error| format!("failed to write to Windows clipboard writer: {error}"))?;
-        drop(child.stdin.take());
-        child
-            .wait()
-            .await
-            .map_err(|error| format!("failed to wait for Windows clipboard writer: {error}"))
-    })
-    .await
-    .unwrap_or_else(|_| Err("Windows clipboard writer timed out".into()));
-    match result {
-        Ok(status) => Ok(status),
-        Err(error) => {
-            crate::command_output::stop_wsl_helper(&mut child)
-                .await
-                .map_err(|error| format!("failed to reap Windows clipboard writer: {error}"))?;
-            Err(error)
-        }
-    }
+    crate::command_output::write_clipboard_command(command, text, deadline, std::future::pending())
+        .await
 }
 
 #[cfg(all(test, unix))]

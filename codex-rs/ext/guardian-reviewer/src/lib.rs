@@ -1,6 +1,5 @@
-//! Owns Guardian conversation bookkeeping and synchronous review policy independently
-//! of the host session runtime.
-//! The host supplies review attempts and enforces the resulting decision on the bound action.
+//! Keeps Guardian's approval routing and shared context types.
+//! Synchronous model review is not available in ASM.
 
 mod approval_request;
 mod approval_request_json;

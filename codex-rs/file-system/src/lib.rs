@@ -4,6 +4,7 @@ mod find_up;
 mod local_logs;
 mod metadata_batch;
 mod nfs;
+mod windows_deny_read;
 
 use bytes::Bytes;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -44,6 +45,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
+pub use windows_deny_read::expand_windows_deny_read_paths;
 
 /// Maximum chunk size returned by [`ExecutorFileSystem::read_file_stream`].
 pub const FILE_READ_CHUNK_SIZE: usize = 1024 * 1024;

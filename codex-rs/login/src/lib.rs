@@ -16,6 +16,7 @@ pub use credential_export::run_credential_export;
 mod outbound_proxy;
 mod pkce;
 mod server;
+pub mod startup;
 mod success_page;
 
 pub use callback_params::LoginCallbackResult;

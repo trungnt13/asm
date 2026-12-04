@@ -63,13 +63,6 @@ uuid = { workspace = true, features = ["serde", "v7"] }
 libc = { workspace = true }
 signal-hook = { workspace = true }
 
-# Build OpenSSL from source for standalone musl builds.
-[target.x86_64-unknown-linux-musl.dependencies]
-openssl-sys = { workspace = true, features = ["vendored"] }
-
-[target.aarch64-unknown-linux-musl.dependencies]
-openssl-sys = { workspace = true, features = ["vendored"] }
-
 [dev-dependencies]
 anyhow = { workspace = true }
 core_test_support = { workspace = true }

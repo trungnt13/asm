@@ -2,6 +2,7 @@
 //! Pending feedback belongs to this widget, so switching conversations discards it.
 
 use super::*;
+use crate::bottom_pane::ClipboardPasteTarget;
 use crate::clipboard_copy::worker::CopyResult;
 use crate::clipboard_paste::PasteImageError;
 use crate::clipboard_paste::image_job::ImageJob;
@@ -13,6 +14,11 @@ const IMAGE_PASTE_REPEAT_WINDOW: Duration = Duration::from_millis(/*millis*/ 250
 pub(crate) enum ClipboardPasteContext {
     Composer,
     DraftHandoff,
+}
+
+pub(crate) struct ClipboardTextFallback {
+    pub(crate) key: KeyCode,
+    pub(crate) target: (Option<ThreadId>, ClipboardPasteTarget),
 }
 
 /// Per-modal clipboard results prevent a late completion from updating a new view.
@@ -28,6 +34,7 @@ pub(super) struct PendingImagePaste {
     job: ImageJob,
     thread: Option<ThreadId>,
     context: ClipboardPasteContext,
+    text_fallback: Option<ClipboardTextFallback>,
 }
 
 impl ChatWidget {
@@ -40,11 +47,12 @@ impl ChatWidget {
     pub(crate) fn start_image_paste(
         &mut self,
         context: ClipboardPasteContext,
+        text_fallback: Option<ClipboardTextFallback>,
         read: impl FnOnce(FrameRequester) -> Result<ImageJob, PasteImageError>,
     ) {
         if self.pending_image_paste.is_some()
             || self.has_active_view()
-            || !self.can_attach_clipboard_image(context)
+            || (text_fallback.is_none() && !self.can_attach_clipboard_image(context))
         {
             return;
         }
@@ -58,6 +66,7 @@ impl ChatWidget {
                     job,
                     thread: self.thread_id,
                     context,
+                    text_fallback,
                 });
                 self.request_redraw();
             }
@@ -65,35 +74,44 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn finish_image_paste(&mut self, event: &TuiEvent, visible: bool) {
-        let Some(pending) = self.pending_image_paste.as_mut() else {
-            return;
-        };
+    pub(crate) fn finish_image_paste(
+        &mut self,
+        event: &TuiEvent,
+        visible: bool,
+    ) -> Option<(ClipboardTextFallback, PasteImageError)> {
+        let pending = self.pending_image_paste.as_mut()?;
         if !visible
             || matches!(event, TuiEvent::FocusLost | TuiEvent::Resume)
             || pending.thread != self.thread_id
             || !self.bottom_pane.image_paste_is_current()
         {
             self.cancel_image_paste();
-            return;
+            return None;
         }
         if !matches!(event, TuiEvent::Draw) {
-            return;
+            return None;
         }
-        let Some(result) = pending.job.poll(&self.frame_requester) else {
-            return;
-        };
+        let result = pending.job.poll(&self.frame_requester)?;
         let context = pending.context;
-        match result {
+        let text_fallback = pending.text_fallback.take();
+        let fallback = match result {
             Ok(path) => {
                 if self.can_attach_clipboard_image(context) {
                     self.bottom_pane.finish_image_paste(path);
                     self.refresh_startup_recovery();
                 }
+                None
             }
-            Err(error) => self.add_error_message(format!("Failed to paste image: {error}")),
-        }
+            Err(error) if text_fallback.is_some() && error.allows_text_fallback() => {
+                text_fallback.map(|fallback| (fallback, error))
+            }
+            Err(error) => {
+                self.add_error_message(format!("Failed to paste image: {error}"));
+                None
+            }
+        };
         self.cancel_image_paste();
+        fallback
     }
 
     pub(crate) fn handoff_image_deadline(&self) -> Option<Instant> {
@@ -138,7 +156,16 @@ impl ChatWidget {
         let text_fallback = (shift_insert
             || (key.modifiers == KeyModifiers::CONTROL && (cfg!(windows) || local_linux)))
             .then_some(key.code);
-        if text_fallback.is_some() && context == ClipboardPasteContext::Composer {
+        if text_fallback.is_some()
+            && cfg!(target_os = "linux")
+            && context == ClipboardPasteContext::DraftHandoff
+        {
+            // Capture the fallback target after committing held typing, without entering shell mode.
+            self.bottom_pane.settle_before_handoff_image();
+        }
+        if text_fallback.is_some()
+            && (context == ClipboardPasteContext::Composer || cfg!(target_os = "linux"))
+        {
             self.bottom_pane.prepare_composer_clipboard_paste();
         }
         Some(KeyEventAction::PasteImage {
@@ -147,6 +174,7 @@ impl ChatWidget {
         })
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn paste_image(
         &mut self,
         context: ClipboardPasteContext,

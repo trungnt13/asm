@@ -170,7 +170,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
 #[tokio::test]
 async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     use crate::history_cell::AgentMarkdownCell;
-    use crate::pets::ImageProtocol;
+    use crate::terminal_capabilities::images::ImageProtocol;
     use crate::transcript_view::tests::text;
     use crate::tui::FrameRequester;
     use crossterm::event::KeyModifiers;
@@ -276,7 +276,7 @@ async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
 #[tokio::test]
 async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_namesake() {
     use crate::history_cell::new_view_image_tool_call;
-    use crate::pets::ImageProtocol;
+    use crate::terminal_capabilities::images::ImageProtocol;
     use codex_utils_path_uri::LegacyAppPathString;
 
     let dir = tempfile::tempdir().unwrap();
@@ -309,7 +309,7 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
 async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     use crate::history_cell::new_image_generation_call;
     use crate::history_cell::new_view_image_tool_call;
-    use crate::pets::ImageProtocol;
+    use crate::terminal_capabilities::images::ImageProtocol;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_path_uri::LegacyAppPathString;
 

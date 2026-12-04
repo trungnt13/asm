@@ -14,7 +14,7 @@ use ratatui::widgets::Widget;
 
 use crate::image_decode;
 use crate::image_decode::MAX_PREVIEW_EDGE;
-use crate::pets::ImageProtocol;
+use crate::terminal_capabilities::images::ImageProtocol;
 use crate::transcript_image::ImagePlacement;
 use crate::transcript_image::TranscriptImage;
 use crate::transcript_image::terminal_cell_size;

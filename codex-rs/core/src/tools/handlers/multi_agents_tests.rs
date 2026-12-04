@@ -3333,7 +3333,8 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
         .expect("root thread should start");
     let session = root.thread.session.clone();
     let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "core", "1", Default::default()).with_runtime_reader(),
+        MetricsConfig::in_memory("test", "core", "1", InMemoryMetricExporter::default())
+            .with_runtime_reader(),
     )
     .unwrap();
     let attach_metrics = |mut turn: Arc<TurnContext>| {

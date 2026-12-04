@@ -10,9 +10,11 @@ use ratatui::style::Modifier;
 fn thread_colors_and_selection_contrast_in_both_picker_layouts() {
     let original_theme = crate::render::highlight::current_syntax_theme();
     crate::render::highlight::set_syntax_theme(
-        two_face::theme::extra()
-            .get(two_face::theme::EmbeddedThemeName::CatppuccinMocha)
-            .clone(),
+        crate::render::highlight::resolve_theme_by_name(
+            "catppuccin-mocha",
+            /*codex_home*/ None,
+        )
+        .unwrap(),
     );
     let row = Row {
         backend_id: None,

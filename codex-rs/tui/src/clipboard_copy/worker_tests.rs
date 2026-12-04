@@ -106,7 +106,7 @@ async fn blocked_copy_allows_overlay_exit_rejects_backlog_and_wakes_completion()
                 setup.begin_delivery().unwrap();
                 started.send((text.to_owned(), format)).unwrap();
                 released.recv().unwrap();
-                (Ok(CopyOutcome::Copied(Some(ClipboardLease::test()))), None)
+                (Ok(CopyOutcome::Copied), None)
             },
             || |_| unreachable!("copy-only backend"),
         )
@@ -257,7 +257,7 @@ async fn expired_setup_discards_delivery_and_keeps_worker_busy_until_it_returns(
                     released.recv().unwrap();
                     let outcome = setup.begin_delivery().map(|()| {
                         writes.send(text.to_owned()).unwrap();
-                        CopyOutcome::Copied(None)
+                        CopyOutcome::Copied
                     });
                     (outcome, None)
                 },
@@ -347,6 +347,7 @@ fn drop_waits_for_response_channel_disconnect() {
 #[test]
 fn delivery_claim_cannot_be_abandoned() {
     let setup = CopySetup {
+        cancel: CancellationToken::new(),
         phase: Mutex::new(Setup::Pending(Instant::now() + SETUP_TIMEOUT)),
         frames: FrameRequester::test_dummy(),
         owner: None,

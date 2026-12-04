@@ -196,7 +196,7 @@ fn login_status_reports_auth_storage_errors() -> Result<()> {
 }
 
 #[test]
-fn login_status_validates_configured_workload_identity() -> Result<()> {
+fn login_status_rejects_configured_workload_identity() -> Result<()> {
     let codex_home = TempDir::new()?;
     write_file_auth_config(codex_home.path())?;
     let missing_assertion = codex_home.path().join("missing-identity-token");
@@ -213,10 +213,9 @@ fn login_status_validates_configured_workload_identity() -> Result<()> {
                 "login",
                 "status",
             ]);
-        command
-            .assert()
-            .failure()
-            .stderr(contains("could not read workload identity assertion file"));
+        command.assert().failure().stderr(contains(
+            "Workload identity authentication is unsupported in ASM",
+        ));
     }
 
     Ok(())

@@ -8,6 +8,9 @@ use crate::chatwidget::tests::helpers::normalize_snapshot_paths;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::UserHistoryCell;
 use crate::session_state::ThreadSessionState;
+use crate::terminal_capabilities::images::ImageProtocol;
+use crate::terminal_capabilities::images::ImageSupport;
+use crate::terminal_capabilities::images::UnsupportedImageReason;
 use crate::test_support::test_path_buf;
 use codex_app_server_protocol::AskForApproval;
 use codex_config::types::ApprovalsReviewer;
@@ -656,7 +659,7 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("preview.png");
     image::RgbaImage::from_pixel(8, 16, image::Rgba([80, 30, 20, 255])).save(&path)?;
-    let protocol = crate::pets::ImageProtocol::KittyLocalFile;
+    let protocol = ImageProtocol::KittyLocalFile;
     let image = crate::transcript_image::PreparedImage::load_for_cells(
         &crate::transcript_image::local::ImageFile::at(&path).unwrap(),
         area.width.saturating_sub(2),
@@ -777,7 +780,7 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
     app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into()))
         .await?;
     app.chat_widget
-        .set_pet_image_support_for_tests(crate::pets::PetImageSupport::Supported(protocol));
+        .set_image_support_for_tests(ImageSupport::Supported(protocol));
     app.transcript_cells
         .push(Arc::new(history_cell::new_image_generation_call(
             "image-call".to_string(),
@@ -844,76 +847,14 @@ async fn owned_details_keep_the_composer_cursor_and_screen() -> Result<()> {
 }
 
 #[tokio::test]
-async fn owned_transcript_keeps_text_out_of_the_pet_columns() -> Result<()> {
+async fn owned_screen_draws_fork_progress_in_narrow_frame() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
-    app.transcript_cells = vec![Arc::new(crate::history_cell::PlainHistoryCell::new(vec![
-        "x".repeat(/*n*/ 150).into(),
-    ]))];
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
-    let size = Size::new(/*width*/ 80, /*height*/ 24);
-    app.render_owned_transcript(&mut tui, size)?;
-    app.chat_widget
-        .set_pet_image_support_for_tests(crate::pets::PetImageSupport::Supported(
-            crate::pets::ImageProtocol::Kitty,
-        ));
-    app.chat_widget
-        .install_test_ambient_pet_for_tests(/*animations_enabled*/ false);
-    let width = app.chat_widget.history_wrap_width(size.width);
-    assert!(width < size.width);
-    let bottom = app.render_owned_transcript(&mut tui, size)?;
-    let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    assert!(buffer_text(buffer).contains(&"x".repeat(/*n*/ 60)));
-    for y in 0..bottom.y {
-        for x in width..size.width {
-            assert_eq!(buffer[(x, y)].symbol(), " ");
-        }
-    }
-    let text = buffer_text(buffer);
-    tui.terminal.virtual_image_base = Some(0x80_0000);
-    app.render_owned_transcript(&mut tui, size)?;
-    let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    assert_eq!(buffer_text(buffer), text);
-    let reserved = buffer
-        .content
-        .chunks(usize::from(size.width))
-        .map(|row| {
-            row[usize::from(width)..]
-                .iter()
-                .map(|cell| {
-                    if cell.diff_option == ratatui::buffer::CellDiffOption::Skip {
-                        '█'
-                    } else {
-                        ' '
-                    }
-                })
-                .collect::<String>()
-        })
-        .filter(|row| row.contains('█'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!("virtual_pet_columns", reserved);
-    // The fork progress frame paints text without a subsequent pet image pass.
     app.chat_widget.fork_in_progress = true;
-    app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 28, size.height))?;
+    app.render_chat_widget_frame(&mut tui, Size::new(/*width*/ 28, /*height*/ 24))?;
     let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    let visible: String = buffer
-        .content
-        .iter()
-        .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
-        .map(ratatui::buffer::Cell::symbol)
-        .collect();
-    assert!(visible.contains("Forking conversation…"));
-    app.chat_widget.fork_in_progress = false;
-    app.chat_widget.disable_ambient_pet_for_session();
-    app.render_owned_transcript(&mut tui, size)?;
-    let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
-    assert!(
-        buffer
-            .content
-            .iter()
-            .all(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
-    );
+    assert!(buffer_text(buffer).contains("Forking conversation…"));
     tui.set_owned_screen(/*owned*/ false)?;
     Ok(())
 }
@@ -2305,9 +2246,6 @@ async fn fullscreen_composer_scrolls_without_moving_caret_or_transcript() -> Res
 #[tokio::test]
 async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
     use crate::custom_terminal::test_support::last_rendered_buffer;
-    use crate::pets::ImageProtocol;
-    use crate::pets::PetImageSupport;
-    use crate::pets::PetImageUnsupportedReason;
 
     let dir = tempfile::tempdir()?;
     let banner = dir.path().join("banner.png");
@@ -2324,7 +2262,7 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
         let mut tui = crate::tui::test_support::make_test_tui()?;
         tui.set_owned_screen(owned)?;
         app.chat_widget
-            .set_pet_image_support_for_tests(PetImageSupport::Supported(ImageProtocol::Kitty));
+            .set_image_support_for_tests(ImageSupport::Supported(ImageProtocol::Kitty));
         app.chat_widget
             .attach_image(portrait.clone(), ClipboardPasteContext::Composer);
         app.chat_widget.handle_key_event(KeyCode::Home.into());
@@ -2411,13 +2349,13 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
         assert_eq!(tui.retained_images.len(), 1);
         // Both insufficient height and an unsupported terminal leave the references editable.
         for (height, support) in [
-            (5, PetImageSupport::Supported(ImageProtocol::Kitty)),
+            (5, ImageSupport::Supported(ImageProtocol::Kitty)),
             (
                 24,
-                PetImageSupport::Unsupported(PetImageUnsupportedReason::Terminal),
+                ImageSupport::Unsupported(UnsupportedImageReason::Terminal),
             ),
         ] {
-            app.chat_widget.set_pet_image_support_for_tests(support);
+            app.chat_widget.set_image_support_for_tests(support);
             app.render_chat_widget_frame(&mut tui, Size::new(wide.width, height))?;
             assert!(tui.retained_images.is_empty());
             assert!(

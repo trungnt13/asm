@@ -650,7 +650,7 @@ async fn enterprise_public_api_storage_and_privacy() -> Result<()> {
 }
 
 #[derive(Clone, Default)]
-struct TestKeyring {
+pub(crate) struct TestKeyring {
     values: Arc<Mutex<HashMap<String, Arc<MockCredential>>>>,
     fail: Arc<AtomicBool>,
     accesses: Arc<AtomicUsize>,

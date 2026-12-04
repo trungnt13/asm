@@ -1,11 +1,4 @@
-//! Hot-path helpers for recording canonical tool dispatch boundaries.
-//!
-//! Core owns tool routing and result conversion. The trace crate owns the raw
-//! event schema, payload shape, and no-op behavior, so core only adapts its
-//! domain objects into the small request/result structs defined here.
-
 use std::fmt::Display;
-use std::sync::Arc;
 
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::ResponseInputItem;
@@ -13,35 +6,18 @@ use codex_protocol::models::SandboxPermissions;
 use codex_protocol::models::SearchToolCallParams;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
-use serde_json::json;
 
-use crate::model::AgentThreadId;
-use crate::model::CodeModeRuntimeToolId;
-use crate::model::CodexTurnId;
-use crate::model::ExecutionStatus;
-use crate::model::ModelVisibleCallId;
-use crate::model::ToolCallId;
-use crate::model::ToolCallKind;
-use crate::model::ToolCallSummary;
-use crate::payload::RawPayloadKind;
-use crate::raw_event::RawToolCallRequester;
-use crate::raw_event::RawTraceEventContext;
-use crate::raw_event::RawTraceEventPayload;
-use crate::writer::TraceWriter;
+use crate::AgentThreadId;
+use crate::CodeModeRuntimeToolId;
+use crate::CodexTurnId;
+use crate::ExecutionStatus;
+use crate::ModelVisibleCallId;
+use crate::ToolCallId;
 
-/// Records one tool dispatch, closing it as aborted if dropped before a result.
+/// Tool dispatch trace handle that records nothing in ASM.
 #[derive(Debug)]
-pub struct ToolDispatchTraceContext {
-    active: Option<EnabledToolDispatchTraceContext>,
-}
-
-#[derive(Debug)]
-struct EnabledToolDispatchTraceContext {
-    writer: Arc<TraceWriter>,
-    thread_id: AgentThreadId,
-    codex_turn_id: CodexTurnId,
-    tool_call_id: ToolCallId,
-}
+#[non_exhaustive]
+pub struct ToolDispatchTraceContext;
 
 /// Core-facing request data for the canonical Codex tool boundary.
 pub struct ToolDispatchInvocation {
@@ -95,272 +71,12 @@ pub enum ToolDispatchResult {
     CodeModeResponse { value: JsonValue },
 }
 
-/// Raw invocation payload for the canonical Codex tool boundary.
-#[derive(Serialize)]
-struct DispatchedToolTraceRequest<'a> {
-    tool_name: &'a str,
-    tool_namespace: Option<&'a str>,
-    payload: &'a JsonValue,
-}
-
 impl ToolDispatchTraceContext {
-    /// Builds a context that accepts trace calls and records nothing.
-    pub(crate) fn disabled() -> Self {
-        Self { active: None }
-    }
-
-    /// Returns whether caller-side result conversion would be recorded.
-    ///
-    /// Core uses this to avoid formatting or cloning tool outputs when the
-    /// dispatch lifecycle is disabled.
     pub fn is_enabled(&self) -> bool {
-        self.active.is_some()
+        false
     }
 
-    /// Starts one dispatch-level lifecycle and returns the handle for its result.
-    pub(crate) fn start(writer: Arc<TraceWriter>, invocation: ToolDispatchInvocation) -> Self {
-        // An exec request can fail before a CodeCellStarted event. Record the
-        // dispatch independently so its caller-facing error survives in that case.
-        let context = EnabledToolDispatchTraceContext {
-            writer,
-            thread_id: invocation.thread_id.clone(),
-            codex_turn_id: invocation.codex_turn_id.clone(),
-            tool_call_id: invocation.tool_call_id.clone(),
-        };
-        record_started(&context, invocation);
-        Self {
-            active: Some(context),
-        }
-    }
+    pub fn record_completed(self, _status: ExecutionStatus, _result: ToolDispatchResult) {}
 
-    /// Records the caller-facing successful or failed tool result.
-    pub fn record_completed(mut self, status: ExecutionStatus, result: ToolDispatchResult) {
-        let Some(context) = self.active.take() else {
-            return;
-        };
-        append_tool_call_ended(&context, status, &result);
-    }
-
-    /// Records a dispatch failure before the tool produced a normal result payload.
-    pub fn record_failed(mut self, error: impl Display) {
-        let Some(context) = self.active.take() else {
-            return;
-        };
-        append_tool_call_ended(
-            &context,
-            ExecutionStatus::Failed,
-            &json!({"type": "error", "error": error.to_string()}),
-        );
-    }
-}
-
-impl Drop for ToolDispatchTraceContext {
-    fn drop(&mut self) {
-        if let Some(context) = self.active.take() {
-            let _ = context.writer.enqueue_event(
-                RawTraceEventContext::turn(&context.thread_id, &context.codex_turn_id),
-                RawTraceEventPayload::ToolCallEnded {
-                    tool_call_id: context.tool_call_id,
-                    status: ExecutionStatus::Aborted,
-                    result_payload: None,
-                },
-            );
-        }
-    }
-}
-
-fn record_started(context: &EnabledToolDispatchTraceContext, invocation: ToolDispatchInvocation) {
-    let tool_name = invocation.tool_name;
-    let tool_namespace = invocation.tool_namespace;
-    let kind = dispatched_tool_kind(&tool_name, &invocation.payload);
-    let label = dispatched_tool_label(&tool_name, tool_namespace.as_deref(), &invocation.payload);
-    let input_preview = Some(invocation.payload.log_payload_preview());
-    let payload = invocation.payload.into_json_payload();
-    let request = DispatchedToolTraceRequest {
-        tool_name: tool_name.as_str(),
-        tool_namespace: tool_namespace.as_deref(),
-        payload: &payload,
-    };
-    let (model_visible_call_id, code_mode_runtime_tool_id, requester) =
-        requester_fields(invocation.requester);
-
-    let tool_call_id = context.tool_call_id.clone();
-    let _ = context.writer.event_with_payload(
-        RawTraceEventContext::turn(&context.thread_id, &context.codex_turn_id),
-        RawPayloadKind::ToolInvocation,
-        &request,
-        move |reference| RawTraceEventPayload::ToolCallStarted {
-            tool_call_id,
-            model_visible_call_id,
-            code_mode_runtime_tool_id,
-            requester,
-            kind,
-            summary: ToolCallSummary::Generic {
-                label,
-                input_preview,
-                output_preview: None,
-            },
-            invocation_payload: Some(reference),
-        },
-    );
-}
-
-fn requester_fields(
-    requester: ToolDispatchRequester,
-) -> (
-    Option<ModelVisibleCallId>,
-    Option<CodeModeRuntimeToolId>,
-    RawToolCallRequester,
-) {
-    match requester {
-        ToolDispatchRequester::Model {
-            model_visible_call_id,
-        } => (
-            Some(model_visible_call_id),
-            None,
-            RawToolCallRequester::Model,
-        ),
-        ToolDispatchRequester::CodeCell {
-            runtime_cell_id,
-            runtime_tool_call_id,
-        } => (
-            None,
-            Some(runtime_tool_call_id),
-            RawToolCallRequester::CodeCell { runtime_cell_id },
-        ),
-    }
-}
-
-fn dispatched_tool_kind(tool_name: &str, _payload: &ToolDispatchPayload) -> ToolCallKind {
-    match tool_name {
-        "exec_command" | "local_shell" | "shell" | "shell_command" => ToolCallKind::ExecCommand,
-        "write_stdin" => ToolCallKind::WriteStdin,
-        "apply_patch" => ToolCallKind::ApplyPatch,
-        "web_search" | "web_search_preview" => ToolCallKind::Web,
-        "image_generation" | "image_query" | "imagegen" => ToolCallKind::ImageGeneration,
-        "spawn_agent" => ToolCallKind::SpawnAgent,
-        "send_message" => ToolCallKind::SendMessage,
-        "followup_task" | "assign_task" => ToolCallKind::AssignAgentTask,
-        "wait_agent" => ToolCallKind::WaitAgent,
-        "close_agent" | "interrupt_agent" | "stop_agent" => ToolCallKind::CloseAgent,
-        other => ToolCallKind::Other {
-            name: other.to_string(),
-        },
-    }
-}
-
-fn dispatched_tool_label(
-    tool_name: &str,
-    tool_namespace: Option<&str>,
-    _payload: &ToolDispatchPayload,
-) -> String {
-    match tool_namespace {
-        Some(namespace) => format!("{namespace}.{tool_name}"),
-        None => tool_name.to_string(),
-    }
-}
-
-impl ToolDispatchPayload {
-    fn log_payload_preview(&self) -> String {
-        match self {
-            ToolDispatchPayload::Function { arguments } => truncate_preview(arguments),
-            ToolDispatchPayload::ToolSearch { arguments } => truncate_preview(&arguments.query),
-            ToolDispatchPayload::Custom { input } => truncate_preview(input),
-            ToolDispatchPayload::LocalShell { command, .. } => truncate_preview(&command.join(" ")),
-        }
-    }
-
-    fn into_json_payload(self) -> JsonValue {
-        match self {
-            ToolDispatchPayload::Function { arguments } => json!({
-                "type": "function",
-                "arguments": arguments,
-            }),
-            ToolDispatchPayload::ToolSearch { arguments } => json!({
-                "type": "tool_search",
-                "arguments": arguments,
-            }),
-            ToolDispatchPayload::Custom { input } => json!({
-                "type": "custom",
-                "input": input,
-            }),
-            ToolDispatchPayload::LocalShell {
-                command,
-                workdir,
-                timeout_ms,
-                sandbox_permissions,
-                prefix_rule,
-                additional_permissions,
-                justification,
-            } => json!({
-                "type": "local_shell",
-                "command": command,
-                "workdir": workdir,
-                "timeout_ms": timeout_ms,
-                "sandbox_permissions": sandbox_permissions,
-                "prefix_rule": prefix_rule,
-                "additional_permissions": additional_permissions,
-                "justification": justification,
-            }),
-        }
-    }
-}
-
-fn truncate_preview(value: &str) -> String {
-    const MAX_PREVIEW_CHARS: usize = 160;
-    let mut chars = value.chars();
-    let mut preview = chars.by_ref().take(MAX_PREVIEW_CHARS).collect::<String>();
-    if chars.next().is_some() {
-        preview.push_str("...");
-    }
-    preview
-}
-
-fn append_tool_call_ended(
-    context: &EnabledToolDispatchTraceContext,
-    status: ExecutionStatus,
-    response: &impl Serialize,
-) {
-    let tool_call_id = context.tool_call_id.clone();
-    let _ = context.writer.event_with_payload(
-        RawTraceEventContext::turn(&context.thread_id, &context.codex_turn_id),
-        RawPayloadKind::ToolResult,
-        response,
-        move |reference| RawTraceEventPayload::ToolCallEnded {
-            tool_call_id,
-            status,
-            result_payload: Some(reference),
-        },
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_interrupt_agent_as_close_agent() {
-        assert_eq!(
-            dispatched_tool_kind(
-                "interrupt_agent",
-                &ToolDispatchPayload::Function {
-                    arguments: r#"{"target":"/root/child"}"#.to_string(),
-                },
-            ),
-            ToolCallKind::CloseAgent
-        );
-    }
-
-    #[test]
-    fn classifies_imagegen_as_image_generation() {
-        assert_eq!(
-            dispatched_tool_kind(
-                "imagegen",
-                &ToolDispatchPayload::Function {
-                    arguments: String::new(),
-                },
-            ),
-            ToolCallKind::ImageGeneration
-        );
-    }
+    pub fn record_failed(self, _error: impl Display) {}
 }

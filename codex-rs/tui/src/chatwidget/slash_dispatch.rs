@@ -687,7 +687,7 @@ impl ChatWidget {
                 self.open_theme_picker();
             }
             SlashCommand::Pets => {
-                self.open_pets_picker();
+                self.add_error_message("Work Pets are not supported in ASM.".to_string());
             }
             SlashCommand::Ps => {
                 self.add_ps_output();
@@ -949,7 +949,7 @@ impl ChatWidget {
                 }
             }
             SlashCommand::Voice => match trimmed.to_ascii_lowercase().as_str() {
-                "settings" => self.app_event_tx.send(AppEvent::OpenRealtimeSettings),
+                "settings" => self.show_voice_unavailable(),
                 "mute" => self.app_event_tx.send(AppEvent::VoiceControl {
                     thread_id: self.thread_id(),
                     control: crate::app_event::VoiceControl::Mute,
@@ -1281,17 +1281,6 @@ impl ChatWidget {
                 self.app_event_tx
                     .send(AppEvent::ResumeSessionByIdOrName(args));
             }
-            SlashCommand::Pets
-                if matches!(
-                    args.trim().to_ascii_lowercase().as_str(),
-                    "disable" | "disabled" | "hide" | "hidden" | "off" | "none"
-                ) =>
-            {
-                self.app_event_tx.send(AppEvent::PetDisabled);
-            }
-            SlashCommand::Pets if !trimmed.is_empty() => {
-                self.select_pet_by_id(args);
-            }
             _ => self.dispatch_command_from_source(cmd, source),
         }
         if source == SlashCommandDispatchSource::Live && cmd != SlashCommand::Goal {
@@ -1426,7 +1415,7 @@ impl ChatWidget {
             goal_command_enabled: self.config.features.enabled(Feature::Goals),
             service_tier_commands_enabled: !self.current_model_service_tier_commands().is_empty(),
             daybreak_command_description: self.daybreak_command_description(),
-            voice_command_enabled: self.realtime_conversation_available_for_thread,
+            voice_command_enabled: false,
             worktrees_enabled: self.local_worktree_operations,
             allow_elevate_sandbox,
             side_conversation_active: self.active_side_conversation,
@@ -1542,10 +1531,14 @@ impl ChatWidget {
         if !self.active_side_conversation || cmd.available_in_side_conversation() {
             return true;
         }
-        self.add_error_message(format!(
-            "'/{}' is unavailable in side conversations. {SIDE_SLASH_COMMAND_UNAVAILABLE_HINT}",
-            cmd.command()
-        ));
+        if cmd == SlashCommand::Voice {
+            self.show_voice_unavailable();
+        } else {
+            self.add_error_message(format!(
+                "'/{}' is unavailable in side conversations. {SIDE_SLASH_COMMAND_UNAVAILABLE_HINT}",
+                cmd.command()
+            ));
+        }
         if !cmd.requires_dispatch_validation() {
             self.bottom_pane.drain_pending_submission_state();
         }

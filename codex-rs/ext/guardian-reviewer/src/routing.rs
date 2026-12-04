@@ -97,7 +97,7 @@ impl<H: ReviewHost> ReviewRequest<'_, H> {
         let _cancel_on_drop = cancellation.clone().drop_guard();
         self.cancellation = cancellation.clone();
         let decision = async {
-            if self.full_access {
+            if self.full_access && !self.require_guardian {
                 return Some(match self.host.validate_action() {
                     Ok(_) => ReviewDecision::Approved,
                     Err(decision) => decision,
@@ -122,8 +122,9 @@ impl<H: ReviewHost> ReviewRequest<'_, H> {
                 approval_policy: self.approval_policy,
                 approvals_reviewer: self.approvals_reviewer,
                 require_guardian: self.require_guardian,
-                require_fresh_review: self.require_synchronous_review
-                    || self.model_requires_review && !self.async_enabled
+                // No Guardian scorer is installed to back cached approval for required review.
+                require_fresh_review: self.require_guardian
+                    || self.require_synchronous_review
                     || self.cancellation.is_cancelled()
                     || self.retried
                     || self.escalated_exec,

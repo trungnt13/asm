@@ -6,6 +6,7 @@ use crate::activation_key_guard::ActivationKeySuppression;
 use crate::bottom_pane::BottomPaneView;
 use crate::clipboard_copy::CopyStatus;
 use crate::clipboard_copy::worker::CopyResult;
+#[cfg(any(not(target_os = "linux"), test))]
 use crate::clipboard_paste::PasteImageError;
 
 /// An input action the app must finish before processing the next key.
@@ -463,6 +464,7 @@ impl ChatWidget {
     ///
     /// Ordinary paste still checks the active model. Handoff only retains the attachment locally;
     /// submission validates the destination model and backend before admission.
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(super) fn attach_clipboard_image(
         &mut self,
         png: &[u8],
@@ -480,6 +482,7 @@ impl ChatWidget {
         Ok(())
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(crate) fn attach_image(&mut self, path: PathBuf, context: ClipboardPasteContext) {
         tracing::info!("attach_image path={path:?}");
         if context == ClipboardPasteContext::DraftHandoff && !self.has_active_view() {

@@ -25,7 +25,6 @@ codex-core = { workspace = true }
 codex-extension-api = { workspace = true }
 codex-exec-server = { workspace = true }
 codex-guardian-context = { workspace = true }
-codex-guardian-v2 = { workspace = true }
 codex-home = { workspace = true }
 codex-features = { workspace = true }
 codex-hooks = { workspace = true }
@@ -44,7 +43,7 @@ ctor = { workspace = true }
 futures = { workspace = true }
 notify = { workspace = true }
 opentelemetry = { workspace = true }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["trace"] }
 rcgen = { workspace = true }
 regex-lite = { workspace = true }
 serde_json = { workspace = true }

@@ -266,13 +266,11 @@ mod native_history;
 mod owned_transcript;
 mod pending_interactive_replay;
 mod permission_shortcuts;
-mod pets;
 mod platform_actions;
 mod plugin_mentions;
 pub(crate) mod provider;
 mod rate_limit_refresh;
 mod realtime_delivery;
-mod realtime_settings;
 mod reasoning_replay;
 mod recap;
 mod reconnect;
@@ -580,7 +578,6 @@ pub(crate) struct App {
     statusline_metrics: crate::statusline_metrics::StatuslineMetrics,
     provider_writes: HashMap<crate::backend_id::BackendId, crate::model_catalog::ProviderWrite>,
     feature_write_lock: Arc<tokio::sync::Mutex<()>>,
-    voice_settings_pending: bool,
     config_notification_test_generation: u64,
     config_notification_test_pending: Option<u64>,
     model_catalog: Arc<ModelCatalog>,
@@ -593,7 +590,6 @@ pub(crate) struct App {
     workspace_command_runner: Option<WorkspaceCommandRunner>,
     /// Legacy bootstrap and server-setting inputs; local preferences live in `local_settings`.
     pub(crate) config: Config,
-    realtime_call_client: Arc<crate::realtime_call::Client>,
     pub(crate) local_settings: crate::local_settings::LocalSettings,
     backend_preference_context: backend_selection::BackendPreferenceContext,
     launch_cwd: PathBuf,
@@ -1316,7 +1312,7 @@ impl App {
             }
         }
         if let TuiEvent::Key(key_event) = &event
-            && self.handle_voice_toggle_key(tui, *key_event).await
+            && self.handle_voice_toggle_key(tui, *key_event)
         {
             return Ok(AppRunControl::Continue);
         }
@@ -1328,8 +1324,7 @@ impl App {
             && self.keymap.chat.toggle_voice_mute.is_pressed(*key_event)
         {
             if !self.chat_widget.handle_startup_submission_key(*key_event) {
-                self.control_voice(crate::app_event::VoiceControl::Mute)
-                    .await;
+                self.control_voice(crate::app_event::VoiceControl::Mute);
             }
             return Ok(AppRunControl::Continue);
         }
@@ -1470,13 +1465,9 @@ impl App {
                     }
                     // Allow widgets to process any pending timers before rendering.
                     let had_active_modal = self.chat_widget.has_active_modal();
-                    if let Some(owner) = self.background_voice.as_mut() {
-                        owner.refresh_realtime_microphone_level();
-                    }
                     self.chat_widget.pre_draw_tick();
                     self.refresh_agents_overview_usage(app_server, tui.frame_requester());
-                    let rendered_area =
-                        self.render_chat_frame(tui, screen_size, /*preserve_pet*/ true)?;
+                    self.render_chat_widget_frame(tui, screen_size)?;
                     if tui.is_owned_screen()
                         && self.transcript_view.history
                             != crate::pager_overlay::TranscriptHistoryState::Failed
@@ -1489,7 +1480,6 @@ impl App {
                     {
                         self.discard_startup_modal_input(tui)?;
                     }
-                    self.draw_pet_images(tui, screen_size, rendered_area)?;
                     if self.chat_widget.external_editor_state() == ExternalEditorState::Requested {
                         self.chat_widget
                             .set_external_editor_state(ExternalEditorState::Active);
@@ -1553,7 +1543,6 @@ impl App {
     }
 
     pub(super) fn show_shutdown_feedback(&mut self, tui: &mut tui::Tui) -> Result<()> {
-        self.disable_ambient_pet_before_shutdown(tui)?;
         self.chat_widget.show_shutdown_in_progress();
         let screen_size = tui.prepare_draw_size()?;
         self.handle_draw_pre_render(tui, screen_size)?;
@@ -1562,15 +1551,21 @@ impl App {
         Ok(())
     }
 
-    fn preview_image_protocol(&self, tui: &tui::Tui) -> Option<crate::pets::ImageProtocol> {
+    fn preview_image_protocol(
+        &self,
+        tui: &tui::Tui,
+    ) -> Option<crate::terminal_capabilities::images::ImageProtocol> {
         match tui.probed_kitty_graphics {
-            Some(true) => Some(crate::pets::ImageProtocol::Kitty),
+            Some(true) => Some(crate::terminal_capabilities::images::ImageProtocol::Kitty),
             Some(false) => None,
-            None => self.chat_widget.pet_image_support().protocol(),
+            None => self.chat_widget.preview_image_support().protocol(),
         }
     }
 
-    fn prepare_frame_images(&mut self, tui: &tui::Tui) -> Option<crate::pets::ImageProtocol> {
+    fn prepare_frame_images(
+        &mut self,
+        tui: &tui::Tui,
+    ) -> Option<crate::terminal_capabilities::images::ImageProtocol> {
         let protocol = self.preview_image_protocol(tui).filter(|_| {
             !self.app_server_target.uses_remote_workspace()
                 && crate::projectless::has_only_local_environments(&self.environment_manager)
@@ -1581,20 +1576,11 @@ impl App {
     }
 
     fn render_chat_widget_frame(&mut self, tui: &mut tui::Tui, screen_size: Size) -> Result<Rect> {
-        self.render_chat_frame(tui, screen_size, /*preserve_pet*/ false)
-    }
-
-    fn render_chat_frame(
-        &mut self,
-        tui: &mut tui::Tui,
-        screen_size: Size,
-        preserve_pet: bool,
-    ) -> Result<Rect> {
         self.chat_widget.bidi_layout = tui.terminal.bidi_layout;
         self.chat_widget
             .set_sparkle_terminal_focus(tui.is_terminal_focused());
         if tui.is_owned_screen() {
-            return self.render_owned_frame(tui, screen_size, preserve_pet);
+            return self.render_owned_frame(tui, screen_size);
         }
         self.prepare_frame_images(tui);
         self.chat_widget

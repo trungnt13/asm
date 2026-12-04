@@ -58,7 +58,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           CODEX_MUSL_RELEASE_LINK_FLAGS: '1'
           # musl-gcc otherwise adds a dynamic interpreter to the static PIE.
-          RUSTFLAGS: -Clink-arg=-Wl,--no-dynamic-linker
+          # Omit optional Rust unwind tables only for these panic-abort builds.
+          RUSTFLAGS: -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no
         run: bash "${GITHUB_WORKSPACE}/.github/scripts/install-musl-build-tools.sh"
 
       - if: ${{ contains(matrix.target, 'linux-musl') }}
@@ -114,12 +115,6 @@ jobs:
           fi
           cargo build --locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
-      - name: Prepare Bazel for Linux voice
-        if: ${{ contains(matrix.target, 'linux-musl') }}
-        uses: ./.github/actions/prepare-bazel-ci
-        with:
-          target: x86_64-unknown-linux-gnu
-          cache-scope: fork-release-voice
       - name: Create ASM release archives
         working-directory: .
         env:

@@ -644,8 +644,7 @@ impl App {
                 self.chat_widget
                     .restore_undelivered_realtime_speech(*delivery_id);
             }
-            if let AppCommand::RealtimeConversationStart { thread_id, .. }
-            | AppCommand::RealtimeConversationStop { thread_id } = &op
+            if let AppCommand::RealtimeConversationStop { thread_id } = &op
                 && self.chat_widget.thread_id() == Some(*thread_id)
             {
                 self.chat_widget
@@ -673,8 +672,7 @@ impl App {
                 self.chat_widget
                     .restore_undelivered_realtime_speech(*delivery_id);
             }
-            if let AppCommand::RealtimeConversationStart { thread_id, .. }
-            | AppCommand::RealtimeConversationStop { thread_id } = &op
+            if let AppCommand::RealtimeConversationStop { thread_id } = &op
                 && self.chat_widget.thread_id() == Some(*thread_id)
             {
                 self.chat_widget
@@ -972,43 +970,6 @@ impl App {
                 app_server
                     .thread_background_terminals_clean(thread_id)
                     .await?;
-                Ok(true)
-            }
-            AppCommand::RealtimeConversationStart {
-                thread_id: realtime_thread_id,
-                attempt_id,
-                offer_sdp,
-            } => {
-                let attempt_id = *attempt_id;
-                if *realtime_thread_id != thread_id
-                    || !self
-                        .chat_widget
-                        .is_starting_realtime_attempt(thread_id, attempt_id)
-                {
-                    return Ok(true);
-                }
-                let registration = self.chat_widget.begin_call_negotiation();
-                let mut server = app_server.request_view();
-                let config = self.config.clone();
-                let offer = String::from(offer_sdp.clone());
-                let call_client = Arc::clone(&self.realtime_call_client);
-                let tx = self.app_event_tx.clone();
-                tokio::spawn(async move {
-                    let create = async {
-                        let thread = server
-                            .thread_read(thread_id, /*include_turns*/ false)
-                            .await?;
-                        call_client.create(&config, &thread, offer).await
-                    };
-                    if let Ok(result) = futures::future::Abortable::new(create, registration).await
-                    {
-                        tx.send(AppEvent::RealtimeCallCreated {
-                            thread_id,
-                            attempt_id,
-                            result,
-                        });
-                    }
-                });
                 Ok(true)
             }
             AppCommand::RealtimeConversationStop {

@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use clap::Parser;
 use codex_arg0::Arg0DispatchPaths;
-use codex_core::config::Config;
 use codex_exec_server::ExecServerRuntimeOptions;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::NetworkPolicyController;
 use codex_http_client::OutboundProxyPolicy;
 use codex_utils_cli::CliConfigOverrides;
 use codex_websocket_auth::WebsocketAuthArgs;
@@ -238,7 +238,7 @@ impl ExecServerCommand {
                 provider
             } else if let Some(auth) = stdin_auth {
                 anyhow::ensure!(
-                    config.auth_config().allows_auth(&auth),
+                    config.auth.allows_auth(&auth),
                     "ChatGPT authentication is not permitted for this account"
                 );
                 codex_model_provider::auth_provider_from_auth(&auth)
@@ -265,7 +265,7 @@ impl ExecServerCommand {
                     codex_exec_server::RemoteEnvironmentTransport::Noise
                 },
                 auth_provider,
-                config.http_client_factory(),
+                config.http_client_factory.clone(),
             )?;
             if self.executor_credential_stdin || self.registration_bearer_stdin {
                 remote_config = remote_config.with_executor_credential_auth()?;
@@ -277,24 +277,10 @@ impl ExecServerCommand {
             }
             remote_config.request_dispatch_mode = self.request_dispatch_mode;
             let remote_config = remote_config.with_telemetry(telemetry);
-            let statsig = if self.command.is_none() {
-                config
-                    .start_statsig(
-                        codex_core::statsig::StatsigSurface::RemoteExecutor,
-                        codex_core::statsig::HostIdentity::Installation,
-                    )
-                    .await
-            } else {
-                None
-            };
             let (shutdown_sender, shutdown_receiver) = tokio::sync::oneshot::channel();
             #[cfg(target_os = "macos")]
-            let runtime_paths = runtime_paths.with_allowed_symlinked_codex_home(
-                codex_config::allowed_symlinked_codex_home(
-                    &config.config_layer_stack,
-                    &config.codex_home,
-                ),
-            );
+            let runtime_paths = runtime_paths
+                .with_allowed_symlinked_codex_home(config.allowed_symlinked_codex_home);
             let result = exec_server_telemetry::run_until_shutdown(
                 async move {
                     let shutdown = async move {
@@ -324,7 +310,6 @@ impl ExecServerCommand {
                 exec_server_telemetry::ShutdownBehavior::Graceful(shutdown_sender),
             )
             .await;
-            codex_core::statsig::StatsigRuntime::finish(statsig).await;
             if let Some(provider) = credential_provider {
                 provider.check_pipe_failure()?;
             }
@@ -343,30 +328,22 @@ impl ExecServerCommand {
                 config_result.ok()
             };
             let (_otel, telemetry) = exec_server_telemetry::init(config.as_ref());
-            let statsig = match &config {
-                Some(config) => {
-                    config
-                        .start_statsig(
-                            codex_core::statsig::StatsigSurface::ExecServer,
-                            codex_core::statsig::HostIdentity::LocalAccount,
-                        )
-                        .await
-                }
-                None => None,
-            };
             #[cfg(target_os = "macos")]
             let runtime_paths = runtime_paths.with_allowed_symlinked_codex_home(
-                config.as_ref().and_then(|config| {
-                    codex_config::allowed_symlinked_codex_home(
-                        &config.config_layer_stack,
-                        &config.codex_home,
-                    )
-                }),
+                config
+                    .as_ref()
+                    .and_then(|config| config.allowed_symlinked_codex_home.clone()),
             );
             let http_client_factory = config
                 .as_ref()
-                .map(Config::http_client_factory)
-                .unwrap_or_else(|| HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault));
+                .map(|config| config.http_client_factory.clone())
+                .unwrap_or_else(|| {
+                    // Local processes can still run, but their HTTP policy could not be loaded.
+                    let policy = NetworkPolicyController::default();
+                    policy.unavailable(policy.policy().revision());
+                    HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+                        .with_network_policy(policy.policy())
+                });
             let listen_url = self
                 .listen
                 .unwrap_or_else(|| codex_exec_server::DEFAULT_LISTEN_URL.to_string());
@@ -382,9 +359,7 @@ impl ExecServerCommand {
                 ParentLifetime::Independent,
                 exec_server_telemetry::ShutdownBehavior::Immediate,
             );
-            let result = run.await.map_err(anyhow::Error::from_boxed);
-            codex_core::statsig::StatsigRuntime::finish(statsig).await;
-            result
+            run.await.map_err(anyhow::Error::from_boxed)
         }
     }
 

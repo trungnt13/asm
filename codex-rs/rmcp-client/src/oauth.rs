@@ -699,6 +699,26 @@ fn delete_oauth_tokens_from_keyring_and_file<K: KeyringStore + Clone + 'static>(
             delete_oauth_tokens_from_keyring(keyring_store, keyring_backend_kind, server_name, url);
         let keyring_removed = match keyring_result {
             Ok(removed) => removed,
+            #[cfg(target_os = "linux")]
+            Err(error)
+                if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::Unsupported) =>
+            {
+                match store_mode {
+                    OAuthCredentialsStoreMode::Auto => {
+                        delete_oauth_tokens_from_file(server_name, url, &key)?;
+                        return Err(error).context(
+                            "file storage cleared, but existing Linux keyring credentials may remain; remove them using your system keyring manager",
+                        );
+                    }
+                    OAuthCredentialsStoreMode::File => {
+                        warn!("cleaning up file storage only; existing Linux keyring credentials may remain");
+                        false
+                    }
+                    OAuthCredentialsStoreMode::Keyring => return Err(error),
+                }
+            }
             Err(error) => {
                 warn!("failed to delete OAuth tokens from keyring");
                 match store_mode {

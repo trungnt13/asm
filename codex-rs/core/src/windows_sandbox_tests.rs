@@ -116,10 +116,7 @@ fn provisioning_settings_omit_the_disabled_socks_proxy() {
 
     assert_eq!(
         provisioning_settings(Some(&spec)).expect("provisioning settings should resolve"),
-        codex_windows_sandbox::WindowsSandboxProvisioningSettings {
-            proxy_ports: vec![43128],
-            allow_local_binding: true,
-        }
+        (vec![43128], /*allow_local_binding*/ true)
     );
 }
 
@@ -134,6 +131,6 @@ fn provisioning_settings_are_empty_when_managed_network_is_disabled() {
 
     assert_eq!(
         provisioning_settings(Some(&spec)).expect("provisioning settings should resolve"),
-        codex_windows_sandbox::WindowsSandboxProvisioningSettings::default()
+        (Vec::new(), /*allow_local_binding*/ false)
     );
 }

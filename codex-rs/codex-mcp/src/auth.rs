@@ -164,7 +164,7 @@ impl McpAuthProvider {
                 let selected = auth.resolve(&HeaderMap::new()).await?;
                 let factory = selected.bind_http_client_factory(context.http_client_factory())?;
                 context.set_local_http_client(Arc::new(
-                    RouteAwareHttpClient::new(factory.clone()).with_tls_backend_fallback(),
+                    RouteAwareHttpClient::new(factory.clone()).with_route_aware_redirects(),
                 ));
                 Ok((
                     Arc::new(RuntimeMcpRequestAuth {

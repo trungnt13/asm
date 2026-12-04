@@ -299,6 +299,45 @@ impl AuthStorageBackend for FileAuthStorage {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct LinuxAutoAuthStorage(FileAuthStorage);
+
+#[cfg(target_os = "linux")]
+impl AuthStorageBackend for LinuxAutoAuthStorage {
+    fn persistent_home(&self) -> Option<&Path> {
+        self.0.persistent_home()
+    }
+
+    fn load(&self) -> std::io::Result<Option<AuthDotJson>> {
+        self.0.load()
+    }
+
+    fn load_account_grant(&self) -> std::io::Result<Option<AuthDotJson>> {
+        // The build cannot check whether a legacy Linux keyring supersedes the fallback.
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "auto storage cannot verify account credentials against the Linux keyring; choose file storage explicitly to use auth.json",
+        ))
+    }
+
+    fn save(&self, auth: &AuthDotJson) -> std::io::Result<()> {
+        self.0.save(auth)
+    }
+
+    fn compare_and_save(&self, expected: &AuthDotJson, auth: &AuthDotJson) -> std::io::Result<()> {
+        self.0.compare_and_save(expected, auth)
+    }
+
+    fn delete(&self) -> std::io::Result<bool> {
+        let removed = self.0.delete()?;
+        warn!(
+            "Linux keyring credentials, if any, were not removed; remove them using your system keyring manager"
+        );
+        Ok(removed)
+    }
+}
+
 static CODEX_AUTH_SECRET_NAME: Lazy<SecretName> =
     Lazy::new(|| match SecretName::new("CODEX_AUTH") {
         Ok(name) => name,
@@ -702,6 +741,17 @@ pub(super) fn create_auth_storage(
     mode: AuthCredentialsStoreMode,
     keyring_backend_kind: AuthKeyringBackendKind,
 ) -> Arc<dyn AuthStorageBackend> {
+    #[cfg(target_os = "linux")]
+    if mode == AuthCredentialsStoreMode::Auto {
+        let storage = Arc::new(LinuxAutoAuthStorage(FileAuthStorage::new(
+            codex_home.clone(),
+        )));
+        return storage_commit::wrap(
+            storage_telemetry::observe(storage, mode, keyring_backend_kind),
+            codex_home,
+            mode,
+        );
+    }
     let keyring_store: Arc<dyn KeyringStore> = Arc::new(DefaultKeyringStore);
     create_auth_storage_with_store(codex_home, mode, keyring_store, keyring_backend_kind)
 }

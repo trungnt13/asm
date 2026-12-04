@@ -492,8 +492,13 @@ fn aggregate_store_readers_share_access_while_writers_remain_exclusive() -> Resu
     }
     let env = TempCodexHome::new();
     let metrics = codex_otel::install_global_metrics(codex_otel::MetricsClient::new(
-        codex_otel::MetricsConfig::in_memory("test", "test", "1", Default::default())
-            .with_runtime_reader(),
+        codex_otel::MetricsConfig::in_memory(
+            "test",
+            "test",
+            "1",
+            opentelemetry_sdk::metrics::InMemoryMetricExporter::default(),
+        )
+        .with_runtime_reader(),
     )?);
 
     for store in [OAuthStore::File, OAuthStore::Secrets] {

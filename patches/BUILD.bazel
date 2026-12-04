@@ -6,7 +6,6 @@ exports_files([
     "rules_rust_declared_msvc_linker.patch",
     "rules_rs_bindgen_v0_0_4.patch",
     "abseil_windows_gnullvm_thread_identity.patch",
-    "bzip2_windows_stack_args.patch",
     "mxc-sdk_utf8_resources.patch",
     "rules_rust_compiler_thp.patch",
     "rules_rust_process_wrapper_param_file.patch",

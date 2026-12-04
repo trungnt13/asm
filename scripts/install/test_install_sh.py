@@ -26,6 +26,7 @@ def write_release(
     bad_checksum=False,
     wrong_version=False,
     invalid_digest=False,
+    include_voice=False,
 ):
     source = root / f"source-{version}"
     if source.exists():
@@ -53,32 +54,33 @@ def write_release(
         "pathDir": "codex-path",
         "execServer": "bin/codex-exec-server",
     }
-    voice = source / "codex-resources/voice"
-    for name in (
-        "bin/codex-voice-host",
-        "manifest.json",
-        "runtime.json",
-        "NOTICE.md",
-        "sources.json",
-        "licenses/LGPL-2.1.txt",
-        "licenses/Opus.txt",
-        "licenses/PCRE2.md",
-        "licenses/libffi.txt",
-        "licenses/proxy-libintl.txt",
-        "licenses/sljit.txt",
-        "licenses/zlib.txt",
-        VOICE_LIBRARY,
-    ):
-        path = voice / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("voice resource\n")
-        if name == "bin/codex-voice-host":
-            path.chmod(0o755)
-    (voice / "runtime.json").write_text(
-        json.dumps(
-            {"libraries": [{"path": VOICE_LIBRARY, "sha256": "0" * 64}]}, indent=2
+    if include_voice:
+        voice = source / "codex-resources/voice"
+        for name in (
+            "bin/codex-voice-host",
+            "manifest.json",
+            "runtime.json",
+            "NOTICE.md",
+            "sources.json",
+            "licenses/LGPL-2.1.txt",
+            "licenses/Opus.txt",
+            "licenses/PCRE2.md",
+            "licenses/libffi.txt",
+            "licenses/proxy-libintl.txt",
+            "licenses/sljit.txt",
+            "licenses/zlib.txt",
+            VOICE_LIBRARY,
+        ):
+            path = voice / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("voice resource\n")
+            if name == "bin/codex-voice-host":
+                path.chmod(0o755)
+        (voice / "runtime.json").write_text(
+            json.dumps(
+                {"libraries": [{"path": VOICE_LIBRARY, "sha256": "0" * 64}]}, indent=2
+            )
         )
-    )
     (source / "codex-package.json").write_text(json.dumps(package_metadata))
     asset = f"asm-package-{TARGET}.tar.gz"
     archive = root / f"{version}-{asset}"
@@ -180,7 +182,7 @@ class InstallShTest(unittest.TestCase):
     def test_latest_installs_pair_and_reinstall_reuses_it(self):
         with tempfile.TemporaryDirectory(prefix="asm ' $value `value` ! ") as directory:
             root = Path(directory)
-            files = write_release(root, VERSION)
+            files = write_release(root, VERSION, include_voice=True)
             marker = root / "codex-home/packages/standalone/auto-update-version"
             marker.parent.mkdir(parents=True)
             marker.write_text("upstream-release")
@@ -189,13 +191,16 @@ class InstallShTest(unittest.TestCase):
                 ("latest", VERSION, 3),
                 (VERSION, VERSION, 1),
                 (NEXT_VERSION, NEXT_VERSION, 3),
+                (NEXT_VERSION, NEXT_VERSION, 1),
             ):
-                if version == NEXT_VERSION:
+                if version == NEXT_VERSION and expected_downloads == 3:
                     files = write_release(root, version)
                 result, requests = run_installer(root, release, files)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(requests), expected_downloads)
                 self.assertEqual(current.resolve().name, f"{version}-{TARGET}")
+                voice = current / "codex-resources/voice"
+                self.assertEqual(voice.is_dir(), version == VERSION)
                 for name in ("codex", "codex-code-mode-host"):
                     self.assertEqual(
                         (root / "install-bin" / name).resolve(),
@@ -203,13 +208,17 @@ class InstallShTest(unittest.TestCase):
                     )
                 self.assertEqual(marker.read_text(), "upstream-release")
                 self.assertFalse((current.parent / "auto-update-version").exists())
-                if expected_downloads == 1:
-                    library = current / "codex-resources/voice" / VOICE_LIBRARY
-                    library.unlink()
-                    repaired, requests = run_installer(root, release, files)
-                    self.assertEqual(repaired.returncode, 0, repaired.stderr)
-                    self.assertEqual(len(requests), 3)
-                    self.assertTrue(library.is_file())
+                if version == VERSION and expected_downloads == 1:
+                    library = voice / VOICE_LIBRARY
+                    for missing in (library, voice):
+                        if missing.is_dir():
+                            shutil.rmtree(missing)
+                        else:
+                            missing.unlink()
+                        repaired, requests = run_installer(root, release, files)
+                        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+                        self.assertEqual(len(requests), 3)
+                        self.assertTrue(library.is_file())
 
     def test_bad_checksum_and_missing_helper_keep_current_selection(self):
         with tempfile.TemporaryDirectory() as directory:

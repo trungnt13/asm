@@ -1,14 +1,12 @@
 use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
+use crate::error_code::method_not_found;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
-use codex_app_server_protocol::ThreadGuardianAssessment;
 use codex_app_server_protocol::ThreadGuardianReviewParams;
-use codex_app_server_protocol::ThreadGuardianReviewResponse;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanResponse;
-use codex_core::guardian_review::RecordedReviewMode;
 use codex_protocol::AgentPath;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::models::AgentMessageInputContent;
@@ -92,16 +90,10 @@ fn validate_response_item_image_urls(items: &[ResponseItem]) -> Result<(), JSONR
 #[derive(Clone)]
 pub(crate) struct TurnRequestProcessor {
     thread_manager: Arc<ThreadManager>,
-    thread_store: Arc<dyn ThreadStore>,
     outgoing: Arc<OutgoingMessageSender>,
     analytics_events_client: AnalyticsEventsClient,
-    config: Arc<Config>,
     config_manager: ConfigManager,
-    pending_thread_unloads: PendingThreadUnloads,
     thread_state_manager: ThreadStateManager,
-    thread_watch_manager: ThreadWatchManager,
-    skills_watcher: Arc<SkillsWatcher>,
-    turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
 }
 
 fn map_additional_context(
@@ -147,32 +139,19 @@ struct ThreadSettingsBuildParams {
 }
 
 impl TurnRequestProcessor {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         thread_manager: Arc<ThreadManager>,
-        thread_store: Arc<dyn ThreadStore>,
         outgoing: Arc<OutgoingMessageSender>,
         analytics_events_client: AnalyticsEventsClient,
-        config: Arc<Config>,
         config_manager: ConfigManager,
-        pending_thread_unloads: PendingThreadUnloads,
         thread_state_manager: ThreadStateManager,
-        thread_watch_manager: ThreadWatchManager,
-        skills_watcher: Arc<SkillsWatcher>,
-        turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
     ) -> Self {
         Self {
             thread_manager,
-            thread_store,
             outgoing,
             analytics_events_client,
-            config,
             config_manager,
-            pending_thread_unloads,
             thread_state_manager,
-            thread_watch_manager,
-            skills_watcher,
-            turn_cost_worker,
         }
     }
 
@@ -198,64 +177,16 @@ impl TurnRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         params: ThreadGuardianReviewParams,
-        cancellation: &CancellationToken,
+        _cancellation: &CancellationToken,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         self.config_manager
             .check_thread_model_provider_for_input(&thread)
             .await
             .map_err(|error| config_load_error(&error))?;
-        match self
-            .ensure_conversation_listener(
-                thread_id,
-                request_id.connection_id,
-                /*raw_events_enabled*/ false,
-            )
-            .await?
-        {
-            EnsureConversationListenerResult::Attached => {}
-            EnsureConversationListenerResult::ConnectionClosed => return Ok(None),
-        }
-        // Older servers silently ignore rootEvidence. Acknowledge it on success so clients
-        // can distinguish a worker review from one that used only the injected history.
-        let used_root_evidence = params.root_evidence.is_some();
-        // The startup flag installs the reviewer. A thread override cannot change it.
-        let mode = if self.config.features.enabled(Feature::GuardianV3) {
-            if used_root_evidence {
-                return Err(invalid_request(
-                    "Guardian V3 recorded review does not support rootEvidence",
-                ));
-            }
-            RecordedReviewMode::Attached(Box::pin(codex_guardian_v3::route_pending_history(
-                Arc::clone(&thread),
-            )))
-        } else {
-            RecordedReviewMode::Transcript {
-                root_evidence: params.root_evidence,
-            }
-        };
-        let result = thread
-            .review_recorded_call(&params.tool_call, mode, cancellation)
-            .await
-            .map_err(|err| match err.details() {
-                CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
-                _ => internal_error(format!("Guardian review failed: {err}")),
-            })?;
-        Ok(Some(
-            ThreadGuardianReviewResponse {
-                used_root_evidence,
-                call_id: result.call_id,
-                assessment: ThreadGuardianAssessment {
-                    outcome: result.assessment.outcome,
-                    risk_level: result.assessment.risk_level.into(),
-                    user_authorization: result.assessment.user_authorization.into(),
-                    rationale: result.assessment.rationale,
-                },
-            }
-            .into(),
-        ))
+        Err(method_not_found("Guardian review is not supported in ASM"))
     }
 
     pub(crate) async fn thread_inject_items(
@@ -378,68 +309,6 @@ impl TurnRequestProcessor {
             self.track_error_response(request_id, error, /*error_type*/ None);
         }
         result.map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_start(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeStartParams,
-        sideband_base_url: Option<String>,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_realtime_start_inner(request_id, params, sideband_base_url)
-            .await
-            .map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_append_audio(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendAudioParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_realtime_append_audio_inner(request_id, params)
-            .await
-            .map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_append_text(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendTextParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_realtime_append_text_inner(request_id, params)
-            .await
-            .map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_append_speech(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendSpeechParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_realtime_append_speech_inner(request_id, params)
-            .await
-            .map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_stop(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeStopParams,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_realtime_stop_inner(request_id, params)
-            .await
-            .map(|response| response.map(Into::into))
-    }
-
-    pub(crate) async fn thread_realtime_list_voices(
-        &self,
-    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        Ok(Some(
-            ThreadRealtimeListVoicesResponse {
-                voices: RealtimeVoicesList::builtin(),
-            }
-            .into(),
-        ))
     }
 
     pub(crate) async fn review_start(
@@ -1540,235 +1409,6 @@ impl TurnRequestProcessor {
         Ok(TurnSteerResponse { turn_id })
     }
 
-    async fn prepare_realtime_conversation_thread(
-        &self,
-        request_id: &ConnectionRequestId,
-        thread_id: &str,
-    ) -> Result<Option<(ThreadId, Arc<CodexThread>)>, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(thread_id).await?;
-        self.ensure_direct_input_allowed(request_id, thread.as_ref())
-            .await?;
-
-        match self
-            .ensure_conversation_listener(
-                thread_id,
-                request_id.connection_id,
-                /*raw_events_enabled*/ false,
-            )
-            .await
-        {
-            Ok(EnsureConversationListenerResult::Attached) => {}
-            Ok(EnsureConversationListenerResult::ConnectionClosed) => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        }
-
-        Ok(Some((thread_id, thread)))
-    }
-
-    async fn thread_realtime_start_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeStartParams,
-        sideband_base_url: Option<String>,
-    ) -> Result<Option<ThreadRealtimeStartResponse>, JSONRPCErrorError> {
-        let attaches_existing_call = matches!(
-            &params.transport,
-            Some(ThreadRealtimeStartTransport::ExistingCall { .. })
-        );
-        if attaches_existing_call {
-            let unsupported_option = if params.include_startup_context == Some(true) {
-                Some("includeStartupContext")
-            } else if params.prompt.is_some() {
-                Some("prompt")
-            } else if params
-                .initial_items
-                .as_ref()
-                .is_some_and(|items| !items.is_empty())
-            {
-                Some("initialItems")
-            } else if params.model.is_some() {
-                Some("model")
-            } else if params.delegation_ack_filler.is_some() {
-                Some("delegationAckFiller")
-            } else {
-                None
-            };
-            if let Some(option) = unsupported_option {
-                return Err(invalid_request(format!(
-                    "existingCall transport does not support {option}"
-                )));
-            }
-        }
-        let Some((_, thread)) = self
-            .prepare_realtime_conversation_thread(request_id, &params.thread_id)
-            .await?
-        else {
-            return Ok(None);
-        };
-        if codex_protocol::openai_models::is_native_runtime_model(
-            &thread.config_snapshot().await.model,
-        ) {
-            return Err(invalid_request(
-                "Native runtimes do not support realtime conversations",
-            ));
-        }
-        self.submit_core_op(
-            request_id,
-            thread.as_ref(),
-            Op::RealtimeConversationStart(ConversationStartParams {
-                client_managed_handoffs: params.client_managed_handoffs.unwrap_or(false),
-                delegation_ack_filler: params.delegation_ack_filler,
-                flush_transcript_tail_on_session_end: params
-                    .flush_transcript_tail_on_session_end
-                    .unwrap_or(false),
-                codex_responses_as_items: params.codex_responses_as_items.unwrap_or(false),
-                codex_response_item_prefix: params.codex_response_item_prefix,
-                codex_response_handoff_mode: params.codex_response_handoff_mode.unwrap_or_default(),
-                backend_reasoning_status: params.backend_reasoning_status,
-                codex_response_handoff_channel_prefixes: params
-                    .codex_response_handoff_channel_prefixes,
-                model: params.model,
-                output_modality: params.output_modality,
-                include_startup_context: params
-                    .include_startup_context
-                    .unwrap_or(!attaches_existing_call),
-                initial_items: params
-                    .initial_items
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|item| ConversationTextParams {
-                        text: item.text,
-                        role: item.role,
-                    })
-                    .collect(),
-                realtime_start_instructions: params.realtime_start_instructions,
-                realtime_end_instructions: params.realtime_end_instructions,
-                prompt: params.prompt,
-                realtime_session_id: params.realtime_session_id,
-                voice_session_id: params.voice_session_id,
-                transport: params.transport.map(|transport| match transport {
-                    ThreadRealtimeStartTransport::Websocket => {
-                        ConversationStartTransport::Websocket
-                    }
-                    ThreadRealtimeStartTransport::Webrtc { sdp } => {
-                        ConversationStartTransport::Webrtc { sdp }
-                    }
-                    ThreadRealtimeStartTransport::ExistingCall { call_id, .. } => {
-                        ConversationStartTransport::ExistingCall {
-                            call_id,
-                            sideband_base_url,
-                        }
-                    }
-                }),
-                version: params.version,
-            }),
-        )
-        .await
-        .map_err(|err| internal_error(format!("failed to start realtime conversation: {err}")))?;
-        Ok(Some(ThreadRealtimeStartResponse::default()))
-    }
-
-    async fn thread_realtime_append_audio_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendAudioParams,
-    ) -> Result<Option<ThreadRealtimeAppendAudioResponse>, JSONRPCErrorError> {
-        let Some((_, thread)) = self
-            .prepare_realtime_conversation_thread(request_id, &params.thread_id)
-            .await?
-        else {
-            return Ok(None);
-        };
-        self.submit_core_op(
-            request_id,
-            thread.as_ref(),
-            Op::RealtimeConversationAudio(ConversationAudioParams {
-                frame: params.audio.into(),
-            }),
-        )
-        .await
-        .map_err(|err| {
-            internal_error(format!(
-                "failed to append realtime conversation audio: {err}"
-            ))
-        })?;
-        Ok(Some(ThreadRealtimeAppendAudioResponse::default()))
-    }
-
-    async fn thread_realtime_append_text_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendTextParams,
-    ) -> Result<Option<ThreadRealtimeAppendTextResponse>, JSONRPCErrorError> {
-        let Some((_, thread)) = self
-            .prepare_realtime_conversation_thread(request_id, &params.thread_id)
-            .await?
-        else {
-            return Ok(None);
-        };
-        self.submit_core_op(
-            request_id,
-            thread.as_ref(),
-            Op::RealtimeConversationText(ConversationTextParams {
-                text: params.text,
-                role: params.role,
-            }),
-        )
-        .await
-        .map_err(|err| {
-            internal_error(format!(
-                "failed to append realtime conversation text: {err}"
-            ))
-        })?;
-        Ok(Some(ThreadRealtimeAppendTextResponse::default()))
-    }
-
-    async fn thread_realtime_append_speech_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeAppendSpeechParams,
-    ) -> Result<Option<ThreadRealtimeAppendSpeechResponse>, JSONRPCErrorError> {
-        let Some((_, thread)) = self
-            .prepare_realtime_conversation_thread(request_id, &params.thread_id)
-            .await?
-        else {
-            return Ok(None);
-        };
-        self.submit_core_op(
-            request_id,
-            thread.as_ref(),
-            Op::RealtimeConversationSpeech(ConversationSpeechParams { text: params.text }),
-        )
-        .await
-        .map_err(|err| {
-            internal_error(format!(
-                "failed to append realtime conversation speech: {err}"
-            ))
-        })?;
-        Ok(Some(ThreadRealtimeAppendSpeechResponse::default()))
-    }
-
-    async fn thread_realtime_stop_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadRealtimeStopParams,
-    ) -> Result<Option<ThreadRealtimeStopResponse>, JSONRPCErrorError> {
-        let Some((_, thread)) = self
-            .prepare_realtime_conversation_thread(request_id, &params.thread_id)
-            .await?
-        else {
-            return Ok(None);
-        };
-        self.submit_core_op(request_id, thread.as_ref(), Op::RealtimeConversationClose)
-            .await
-            .map_err(|err| {
-                internal_error(format!("failed to stop realtime conversation: {err}"))
-            })?;
-        Ok(Some(ThreadRealtimeStopResponse::default()))
-    }
-
     fn build_review_turn(turn_id: String, display_text: String) -> Turn {
         let item = ThreadItem::untimed(ThreadItemPayload::UserMessage {
             id: turn_id.clone(),
@@ -1897,35 +1537,6 @@ impl TurnRequestProcessor {
                 Err(internal_error(format!("failed to interrupt turn: {err}")))
             }
         }
-    }
-
-    fn listener_task_context(&self) -> ListenerTaskContext {
-        ListenerTaskContext {
-            thread_manager: Arc::clone(&self.thread_manager),
-            thread_store: Arc::clone(&self.thread_store),
-            thread_state_manager: self.thread_state_manager.clone(),
-            outgoing: Arc::clone(&self.outgoing),
-            pending_thread_unloads: Arc::clone(&self.pending_thread_unloads),
-            thread_watch_manager: self.thread_watch_manager.clone(),
-            codex_home: self.config.codex_home.to_path_buf(),
-            skills_watcher: Arc::clone(&self.skills_watcher),
-            turn_cost_worker: self.turn_cost_worker.clone(),
-        }
-    }
-
-    async fn ensure_conversation_listener(
-        &self,
-        conversation_id: ThreadId,
-        connection_id: ConnectionId,
-        raw_events_enabled: bool,
-    ) -> Result<EnsureConversationListenerResult, JSONRPCErrorError> {
-        super::thread_lifecycle::ensure_conversation_listener(
-            self.listener_task_context(),
-            conversation_id,
-            connection_id,
-            raw_events_enabled,
-        )
-        .await
     }
 }
 

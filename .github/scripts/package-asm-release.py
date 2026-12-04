@@ -1,7 +1,6 @@
 import argparse
 import gzip
 import os
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -16,7 +15,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from codex_package.archive import write_archive
 from codex_package.cli import assemble_package, create_parser
-from codex_package.version import read_workspace_version
 
 
 def main():
@@ -73,21 +71,7 @@ def main():
             if variant == "codex":
                 common.extend(("--rg-bin", str(packages[variant] / "codex-path/rg")))
         for variant, prefix in PACKAGE_PREFIXES.items():
-            if variant == "codex" and base_target == LINUX_MUSL:
-                subprocess.run(
-                    [
-                        "bash",
-                        ROOT / ".github/scripts/package-asm-linux-voice.sh",
-                        packages[variant],
-                        read_workspace_version(),
-                        outputs[prefix],
-                    ],
-                    cwd=ROOT,
-                    env={**os.environ, "PYTHON": sys.executable},
-                    check=True,
-                )
-            else:
-                write_archive(packages[variant], outputs[prefix], force=False)
+            write_archive(packages[variant], outputs[prefix], force=False)
         for prefix, (binary, member) in SINGLE_BINARIES.items():
             variant = "codex-app-server" if binary == "codex-app-server" else "codex"
             write_binary_archive(

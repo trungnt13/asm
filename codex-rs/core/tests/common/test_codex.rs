@@ -922,11 +922,6 @@ impl TestCodexBuilder {
                 &mut extensions,
                 manager.clone(),
             );
-            if config.features.enabled(Feature::GuardianV2) {
-                codex_guardian_v2::install(&mut extensions, auth_manager.clone(), manager.clone());
-            } else {
-                codex_guardian_v2::install_reviewer(&mut extensions, manager.clone());
-            }
             let thread_manager = ThreadManager::new(
                 &config,
                 startup,

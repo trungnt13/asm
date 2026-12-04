@@ -22,9 +22,9 @@
 
 mod cloud;
 pub mod cloud_backend;
-pub use codex_cloud_client::EnvironmentSelection;
-pub use codex_cloud_client::ProjectEnvironment;
-pub use codex_cloud_client::SavedEnvironment;
+pub use cloud::EnvironmentSelection;
+pub use cloud::ProjectEnvironment;
+pub use cloud::SavedEnvironment;
 mod path;
 use codex_app_server_remote_client as remote;
 mod remote_addr;
@@ -649,7 +649,7 @@ impl AppServerRequestHandle {
         &self,
         request_id: RequestId,
         params: codex_app_server_protocol::ThreadStartParams,
-        environment: codex_cloud_client::EnvironmentSelection,
+        environment: EnvironmentSelection,
     ) -> Result<codex_app_server_protocol::ThreadStartResponse, TypedRequestError> {
         let response = match self {
             Self::Cloud(handle) => {

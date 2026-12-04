@@ -262,7 +262,18 @@ async fn thread_start_warns_for_exec_policy_parse_failure_after_initialize() -> 
     std::fs::write(&rules_path, "prefix_rule(")?;
     let rules_path = std::fs::canonicalize(rules_path)?;
 
-    mcp.start_thread(ThreadStartParams::default()).await?;
+    let request_id = mcp
+        .send_thread_start_request_with_auto_env(ThreadStartParams::default())
+        .await?;
+    let error = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
+    )
+    .await??;
+    assert!(
+        error.error.message.contains("failed to load rules"),
+        "{error:?}"
+    );
 
     let notification = timeout(
         DEFAULT_READ_TIMEOUT,
@@ -309,7 +320,7 @@ async fn thread_start_warns_for_exec_policy_parse_failure_after_initialize() -> 
         "unexpected warning details: {details}"
     );
     assert!(
-        details.contains("Parse error"),
+        details.contains("expected string, boolean, or list literal"),
         "unexpected warning details: {details}"
     );
 
@@ -336,7 +347,18 @@ async fn thread_start_does_not_repeat_initialize_exec_policy_warning() -> Result
     )
     .await??;
 
-    mcp.start_thread(ThreadStartParams::default()).await?;
+    let request_id = mcp
+        .send_thread_start_request_with_auto_env(ThreadStartParams::default())
+        .await?;
+    let error = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
+    )
+    .await??;
+    assert!(
+        error.error.message.contains("failed to load rules"),
+        "{error:?}"
+    );
 
     let duplicate_warning = timeout(
         std::time::Duration::from_millis(250),

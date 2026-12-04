@@ -57,7 +57,11 @@ else
   exit 1
 fi
 
-OPENSSL_CC="${musl_linker}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh"
+# Only workspace test dependencies still need target OpenSSL.
+case "${CODEX_MUSL_RELEASE_LINK_FLAGS:-}" in
+  1 | relr) ;;
+  *) OPENSSL_CC="${musl_linker}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh" ;;
+esac
 
 zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
 runner_temp="${RUNNER_TEMP:-/tmp}"

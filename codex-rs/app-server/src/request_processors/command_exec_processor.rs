@@ -248,10 +248,19 @@ impl CommandExecRequestProcessor {
             permissions
                 .set_legacy_sandbox_policy(policy, &sandbox_cwd)
                 .map_err(|err| invalid_request(format!("invalid sandbox policy: {err}")))?;
+            let network_proxy_spec = self
+                .config
+                .permissions
+                .network
+                .as_ref()
+                .filter(|spec| spec.enabled())
+                .map(|spec| spec.recompute_for_permission_profile(permissions.permission_profile()))
+                .transpose()
+                .map_err(|err| invalid_request(format!("invalid managed network policy: {err}")))?;
             (
                 permissions.effective_permission_profile(),
-                self.config.permissions.network.clone(),
-                self.config.permissions.permission_profile().clone(),
+                network_proxy_spec,
+                permissions.permission_profile().clone(),
                 self.config.managed_network_requirements_enabled(),
                 self.config.effective_workspace_roots(),
             )
@@ -264,7 +273,8 @@ impl CommandExecRequestProcessor {
                 self.config.effective_workspace_roots(),
             )
         };
-        let started_network_proxy = match network_proxy_spec.as_ref() {
+        let started_network_proxy = match network_proxy_spec.as_ref().filter(|spec| spec.enabled())
+        {
             Some(spec) => match spec
                 .start_proxy(
                     &network_proxy_permission_profile,

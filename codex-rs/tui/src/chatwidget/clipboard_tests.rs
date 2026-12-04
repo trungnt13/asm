@@ -10,7 +10,11 @@ use pretty_assertions::assert_eq;
 
 fn pending(chat: &mut ChatWidget, deadline: Instant) -> std::sync::mpsc::Sender<Progress> {
     let (job, complete) = ImageJob::new(deadline);
-    chat.start_image_paste(ClipboardPasteContext::Composer, |_| Ok(job));
+    chat.start_image_paste(
+        ClipboardPasteContext::Composer,
+        /*text_fallback*/ None,
+        |_| Ok(job),
+    );
     complete
 }
 
@@ -34,7 +38,10 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
     let accepted_path = staged.to_path_buf();
     complete.send(Progress::Writing(staged)).unwrap();
     complete.send(Progress::Done(Ok(()))).unwrap();
-    chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
+    assert!(
+        chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true)
+            .is_none()
+    );
     assert!(!hint(&chat).contains("Paste pending"));
     assert_eq!(chat.composer_text_with_pending(), "before [Image #1]after");
     chat.handle_paste("!".into());
@@ -49,14 +56,17 @@ async fn image_job_typing_submission_timeout_and_stale_completion() {
         if matches!(event, TuiEvent::Draw) {
             chat.apply_external_edit("new draft".into());
         }
-        chat.finish_image_paste(&event, /*visible*/ true);
+        assert!(chat.finish_image_paste(&event, /*visible*/ true).is_none());
         assert!(complete.send(Progress::Done(Ok(()))).is_err());
         assert!(!hint(&chat).contains("Paste pending"));
         assert!(!discarded_path.exists());
     }
 
     let _complete = pending(&mut chat, Instant::now());
-    chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true);
+    assert!(
+        chat.finish_image_paste(&TuiEvent::Draw, /*visible*/ true)
+            .is_none()
+    );
     assert!(!hint(&chat).contains("Paste pending"));
     let messages = drain_insert_history(&mut events);
     insta::assert_snapshot!(messages.iter().flatten().join("\n"), @"■ Failed to paste image: clipboard image read timed out");

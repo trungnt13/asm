@@ -1,19 +1,16 @@
 use super::*;
+use crate::render::highlight::resolve_theme_by_name;
 use pretty_assertions::assert_eq;
 use std::collections::HashSet;
 use syntect::highlighting::Color as ThemeColor;
 use syntect::highlighting::StyleModifier;
 use syntect::highlighting::ThemeItem;
-use two_face::theme::EmbeddedThemeName;
 
 #[test]
 fn assignments_reach_all_fourteen_default_accents() {
-    let themes = two_face::theme::extra();
-    for name in [
-        EmbeddedThemeName::CatppuccinLatte,
-        EmbeddedThemeName::CatppuccinMocha,
-    ] {
-        let colors = theme_accents(themes.get(name));
+    for name in ["catppuccin-latte", "catppuccin-mocha"] {
+        let theme = resolve_theme_by_name(name, /*codex_home*/ None).unwrap();
+        let colors = theme_accents(&theme);
         let assigned: HashSet<_> = (0..512)
             .map(|id| color_for_id(ThreadId::from_u128(id), &colors))
             .collect();
