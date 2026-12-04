@@ -1260,7 +1260,7 @@ impl MessageProcessor {
             ClientRequest::AsmTranscriptEnable { params, .. } => {
                 if params.version != 1 {
                     Err(invalid_params(
-                        "unsupported ASM transcript version; expected 1",
+                        "unsupported asmTranscript version; expected 1",
                     ))
                 } else {
                     session
@@ -1946,7 +1946,7 @@ impl MessageProcessor {
             | ClientRequest::ThreadRealtimeStop { .. }
             | ClientRequest::ThreadRealtimeList { .. }
             | ClientRequest::ThreadRealtimeListVoices { .. } => Err(method_not_found(
-                "Realtime conversations are not supported in ASM",
+                "Realtime conversations are not supported in SEN",
             )),
             ClientRequest::ThreadTimelineList { params, .. } => {
                 self.thread_processor
@@ -2011,10 +2011,10 @@ impl MessageProcessor {
                     .await
             }
             ClientRequest::BedrockDiscover { .. } | ClientRequest::BedrockSetup { .. } => {
-                Err(invalid_request("Amazon Bedrock is not supported in ASM."))
+                Err(invalid_request("Amazon Bedrock is not supported in SEN."))
             }
             ClientRequest::GcpSetup { .. } => Err(invalid_request(
-                "Google Cloud Vertex AI is not supported in ASM.",
+                "Google Cloud Vertex AI is not supported in SEN.",
             )),
             ClientRequest::BedrockCheckGovCloudRequirements { .. } => {
                 self.account_processor

@@ -125,7 +125,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     terminal.wait_for_startup()?;
     terminal.wait_for_screen("STACK_SAVED_HISTORY")?;
     terminal.wait_for_screen("Worked for")?;
-    terminal.wait_for_screen("Ask ASM to do anything")?;
+    terminal.wait_for_screen("Ask SEN to do anything")?;
 
     // A second rewind gesture is already buffered when the first is confirmed.
     // A trailing bare Escape must not consume the first character of the fresh edit.
@@ -159,7 +159,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
         terminal.write_input(b"\x1b[47;5u")?;
         terminal.wait_for_composer_label("Main")?;
         terminal.wait_for_screen("STACK_SAVED_HISTORY")?;
-        terminal.wait_for_screen("Ask ASM to do anything")?;
+        terminal.wait_for_screen("Ask SEN to do anything")?;
         terminal.ensure_running()?;
         terminal.write_input(b"\x1b[47;5u")?;
         terminal.wait_for_screen("Side from main thread")?;
@@ -167,7 +167,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
         terminal.ensure_running()?;
         terminal.write_input(b"\x03")?;
         terminal.wait_for_screen("STACK_SAVED_HISTORY")?;
-        terminal.wait_for_screen("Ask ASM to do anything")?;
+        terminal.wait_for_screen("Ask SEN to do anything")?;
         terminal.wait_for_composer_label("Main")?;
         terminal.ensure_running()?;
 
@@ -175,14 +175,14 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
         terminal.write_input(draft.as_bytes())?;
         terminal.wait_for_screen(&draft)?;
         terminal.write_input(b"\x15")?;
-        terminal.wait_for_screen("Ask ASM to do anything")?;
+        terminal.wait_for_screen("Ask SEN to do anything")?;
     }
 
     submit(&mut terminal, "/resume")?;
     terminal.wait_for_screen("Resume a previous session")?;
     terminal.ensure_running()?;
     terminal.write_input(b"\x1b")?;
-    terminal.wait_for_screen("Ask ASM to do anything")?;
+    terminal.wait_for_screen("Ask SEN to do anything")?;
 
     submit(&mut terminal, "/worktree")?;
     terminal.wait_for_screen("Continue current conversation")?;

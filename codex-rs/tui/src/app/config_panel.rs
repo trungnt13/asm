@@ -258,7 +258,7 @@ impl App {
             return;
         }
         self.config_notification_test_pending = None;
-        let notice = if !tui.notify_test("ASM notification test") {
+        let notice = if !tui.notify_test("SEN notification test") {
             "Could not send test · check terminal connection"
         } else if tui.is_terminal_focused()
             && let Some(notice) =

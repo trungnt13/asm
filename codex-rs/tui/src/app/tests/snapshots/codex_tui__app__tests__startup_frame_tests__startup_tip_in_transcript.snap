@@ -4,7 +4,7 @@ expression: "normalize_snapshot_paths(normalize_agent_center_snapshot(snapshots.
 ---
 80 columns
 
-  >_ ASM (v0.161.1-alpha.6)
+  >_ SEN (v0.161.1-alpha.6)
      /tmp/project
 
 • Conversation continues here.
@@ -19,14 +19,14 @@ expression: "normalize_snapshot_paths(normalize_agent_center_snapshot(snapshots.
 
 
                                                                            Main
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   sol56 def·/tmp/project
   ? for shortcuts
 
 32 columns
 
-  >_ ASM (v0.161.1-alpha.6)
+  >_ SEN (v0.161.1-alpha.6)
      /tmp/project
 
 • Conversation continues here.
@@ -41,7 +41,7 @@ expression: "normalize_snapshot_paths(normalize_agent_center_snapshot(snapshots.
 
 
                            Main
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   sol56 def·/tmp/project
   ? for shortcuts

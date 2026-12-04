@@ -9,15 +9,23 @@ import time
 import tomllib
 from pathlib import Path
 
-from asm_release_archives import LINUX_MUSL, LINUX_MUSL_V3, MACOS_ARM64, archive_names
+from sen_release_archives import (
+    FORK_REPOSITORY_ID,
+    LINUX_MUSL,
+    LINUX_MUSL_V3,
+    MACOS_ARM64,
+    archive_names,
+    candidate_archive_prefix,
+    fork_repository,
+)
 
 MANIFEST = "codex-rs/Cargo.toml"
 LOCKFILE = "codex-rs/Cargo.lock"
-REPOSITORY = os.environ["GITHUB_REPOSITORY"]
+REPOSITORY = fork_repository()
 AUTHOR = "Trung Ngo"
 EMAIL = "1390402+trungnt13@users.noreply.github.com"
 RELEASE_WORKFLOW = ".github/workflows/fork-rust-release.yml"
-CANDIDATE_SUBJECT = "Prepare ASM {version} release"
+CANDIDATE_SUBJECT = "Prepare {brand} {version} release"
 LAST_PRE_MUSL_RELEASE = "v0.174.1-alpha.8"
 HISTORICAL_MUSL_SOURCES = {
     "v0.174.1-alpha.9": "886817f5ba22abf1b6861ce31b269b07557af96a",
@@ -45,13 +53,6 @@ def require_musl_source(revision):
         "ls-tree", "--name-only", revision, ".github/scripts/package-asm-linux-voice.sh"
     ):
         raise ValueError("Release source predates the musl package contract")
-
-
-def require_asm_package_source(revision):
-    if not git(
-        "ls-tree", "--name-only", revision, ".github/scripts/package-asm-release.py"
-    ):
-        raise ValueError("Release source predates the ASM package contract")
 
 
 def api(path, *arguments, allow_missing=False):
@@ -199,24 +200,24 @@ def complete_candidate(tag, revision):
     if release and not release["draft"]:
         if not tag_sha:
             raise ValueError("Published release has no matching remote tag")
-        return published_assets_complete(release)
+        return published_assets_complete(release, candidate_archive_prefix(revision))
     return False
 
 
-def published_assets_complete(release, *, require_v3=False):
+def published_assets_complete(release, prefix, *, require_v3=False):
     required = (
         {"install.sh"}
-        | target_release_assets(MACOS_ARM64)
-        | target_release_assets(LINUX_MUSL)
+        | target_release_assets(MACOS_ARM64, prefix)
+        | target_release_assets(LINUX_MUSL, prefix)
     )
-    v3 = target_release_assets(LINUX_MUSL_V3)
+    v3 = target_release_assets(LINUX_MUSL_V3, prefix)
     if require_v3 or any(asset["name"] in v3 for asset in release.get("assets", [])):
         required |= v3
     return matching_uploaded_assets(release, required)
 
 
-def target_release_assets(target):
-    return {*archive_names(target), f"SHA256SUMS-{target}"}
+def target_release_assets(target, prefix):
+    return {*archive_names(target, prefix), f"SHA256SUMS-{target}"}
 
 
 def historical_musl_assets_complete(release):
@@ -248,7 +249,8 @@ def publication_run_succeeded(run):
         run["path"] == RELEASE_WORKFLOW
         and run["status"] == "completed"
         and run["conclusion"] == "success"
-        and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
+        and (run.get("repository") or {}).get("id") == FORK_REPOSITORY_ID
+        and (run.get("head_repository") or {}).get("id") == FORK_REPOSITORY_ID
     )
 
 
@@ -303,7 +305,7 @@ def sync_job_matches(sync_job, candidate, tag, ref_pattern):
 def verify_base_release(run_id, tag, revision):
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("Release run ID must be a positive decimal integer")
-    require_asm_package_source(revision)
+    candidate_archive_prefix(revision)
     path = f"repos/{REPOSITORY}/actions/runs/{run_id}"
     run = api(path)
     if not publication_run_succeeded(run) or str(run["id"]) != run_id:
@@ -320,9 +322,8 @@ def verify_base_release(run_id, tag, revision):
             f"repos/{REPOSITORY}/git/matching-refs/heads/agent/release-"
         )
         # Older frozen refs may be removed after the next successful release.
-        subject = git("show", "-s", "--format=%s", revision)
         if any(ref["object"]["sha"] == revision for ref in candidate_refs) or (
-            subject == CANDIDATE_SUBJECT.format(version=tag.removeprefix("v"))
+            has_release_candidate_subject(revision, tag)
         ):
             raise ValueError(
                 f"{tag} requires the successful candidate run with main sync"
@@ -442,10 +443,20 @@ def next_release_version(upstream):
                 release
             ):
                 raise ValueError(f"Historical release {tag} changed; ask the owner")
-        elif not published_assets_complete(release, require_v3=True):
-            raise ValueError(
-                f"Incomplete release {tag}; finish its base and Linux v3 publication"
-            )
+        else:
+            if subprocess.run(
+                ["git", "cat-file", "-e", f"{source}^{{commit}}"],
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode:
+                git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
+                if git("rev-parse", "FETCH_HEAD^{commit}") != source:
+                    raise ValueError(f"Tag {tag} changed during lookup")
+            prefix = candidate_archive_prefix(source)
+            if not published_assets_complete(release, prefix, require_v3=True):
+                raise ValueError(
+                    f"Incomplete release {tag}; finish its base and Linux v3 publication"
+                )
         # Older complete releases need not depend on retained Actions logs forever.
         if versions[tag] != highest_active:
             continue
@@ -489,14 +500,20 @@ def next_release_version(upstream):
     return selected
 
 
+def has_release_candidate_subject(revision, tag):
+    subject = git("show", "-s", "--format=%s", revision)
+    return any(
+        subject == CANDIDATE_SUBJECT.format(version=tag.removeprefix("v"), brand=brand)
+        for brand in ("SEN", "ASM")
+    )
+
+
 def verify_completed_tag_release(tag, revision):
     git("fetch", "--no-tags", "origin", f"refs/tags/{tag}")
     if git("rev-parse", "FETCH_HEAD^{commit}") != revision:
         raise ValueError(f"Tag {tag} changed during lookup")
     require_musl_source(revision)
-    if git("show", "-s", "--format=%s", revision) == CANDIDATE_SUBJECT.format(
-        version=tag.removeprefix("v")
-    ):
+    if has_release_candidate_subject(revision, tag):
         raise ValueError(f"{tag} requires its completed candidate run with main sync")
     page = 1
     while True:
@@ -591,6 +608,7 @@ def output(revision, tag="", candidate_ref="", complete=False, publish=False):
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         for key, value in {
             "sha": revision,
+            "archive_prefix": candidate_archive_prefix(revision),
             "tag": tag,
             "candidate_ref": candidate_ref,
             "complete": str(complete).lower(),
@@ -610,13 +628,13 @@ def pin():
     base = git("rev-parse", "HEAD")
     if base != remote_ref("refs/heads/main") or git("status", "--porcelain"):
         raise ValueError("Pin from a clean checkout of current origin/main")
-    require_asm_package_source(base)
+    candidate_archive_prefix(base)
     new_version = select_release_version()
     git("checkout", "--detach", base)
     for path, contents in rewritten_files(base, new_version).items():
         Path(path).write_text(contents)
     git("add", "--", MANIFEST, LOCKFILE)
-    git("commit", "-m", CANDIDATE_SUBJECT.format(version=new_version))
+    git("commit", "-m", CANDIDATE_SUBJECT.format(version=new_version, brand="SEN"))
     revision = git("rev-parse", "HEAD")
     validate_candidate(revision)
     print(f"Pinned {revision} for v{new_version}")
@@ -649,7 +667,7 @@ def prepare():
         revision = git("rev-parse", f"{revision}^{{commit}}")
         if tag != f"v{version(revision)}":
             raise ValueError("Tag does not agree with Cargo version")
-        require_asm_package_source(revision)
+        candidate_archive_prefix(revision)
         order = semver_precedence(tag.removeprefix("v"))
         if order is None or order <= semver_precedence(
             LAST_PRE_MUSL_RELEASE.removeprefix("v")
@@ -672,7 +690,7 @@ def prepare():
                 "Candidate changed during lookup or does not match the pin"
             )
         base = validate_candidate(revision)
-        require_asm_package_source(revision)
+        candidate_archive_prefix(revision)
         if not resume_run_id and base != os.environ["GITHUB_SHA"]:
             raise ValueError("Candidate belongs to a different source commit")
     else:
@@ -689,7 +707,7 @@ def prepare():
             or validate_candidate(revision) != os.environ["GITHUB_SHA"]
         ):
             raise ValueError("Pinned candidate does not match this source commit")
-        require_asm_package_source(revision)
+        candidate_archive_prefix(revision)
         if version(revision) != select_release_version():
             raise ValueError(
                 "Pinned version no longer matches the next available release"
@@ -713,7 +731,7 @@ def sync_main():
     if git("rev-parse", "FETCH_HEAD^{commit}") != revision:
         raise ValueError("Candidate branch no longer matches published commit")
     base = validate_candidate(revision)
-    require_asm_package_source(revision)
+    candidate_archive_prefix(revision)
     if tag != f"v{version(revision)}" or not complete_candidate(tag, revision):
         raise ValueError("Candidate release is not complete")
     for _ in range(3):

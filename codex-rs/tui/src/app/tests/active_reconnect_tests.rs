@@ -528,7 +528,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             .join("\n");
         if deferred_notice {
             assert_snapshot!(notices, @r###"
-⚠ A background Codex service is running v2.0.0, older than your ASM CLI v2.1.0.
+⚠ A background Codex service is running v2.0.0, older than your SEN CLI v2.1.0.
 "###);
         } else if edit_offline {
             assert!(notices.contains("unacknowledged prompt"));
@@ -716,7 +716,7 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
         .collect::<Vec<_>>();
     assert_snapshot!(choices.join("\n"), @r"
       /compact  summarize conversation to prevent hitting the context limit
-    › /config   configure ASM preferences
+    › /config   configure SEN preferences
     ");
     app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Tab.into()))
         .await?;

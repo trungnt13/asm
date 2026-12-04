@@ -2,11 +2,11 @@
 source: cli/src/main.rs
 expression: "errors.join(\"\\n\")"
 ---
-codex --worktree login: `--worktree` supports new interactive sessions, `asm fork`, `asm exec`, and `asm exec fork`
-codex fork --worktree: `asm fork --worktree` requires an explicit session ID
-codex fork --worktree --last: `asm fork --worktree` requires an explicit session ID
-codex exec resume --worktree session: `--worktree` cannot resume an existing session; use `asm exec fork --worktree`
+codex --worktree login: `--worktree` supports new interactive sessions, `sen fork`, `sen exec`, and `sen exec fork`
+codex fork --worktree: `sen fork --worktree` requires an explicit session ID
+codex fork --worktree --last: `sen fork --worktree` requires an explicit session ID
+codex exec resume --worktree session: `--worktree` cannot resume an existing session; use `sen exec fork --worktree`
 codex exec review --worktree: `--worktree` is not supported for code review
-codex resume --worktree session: `--worktree` supports new interactive sessions, `asm fork`, `asm exec`, and `asm exec fork`
-codex archive session --worktree: `--worktree` supports new interactive sessions, `asm fork`, `asm exec`, and `asm exec fork`
-codex queue --thread session --message hi --worktree: `--worktree` supports new interactive sessions, `asm fork`, `asm exec`, and `asm exec fork`
+codex resume --worktree session: `--worktree` supports new interactive sessions, `sen fork`, `sen exec`, and `sen exec fork`
+codex archive session --worktree: `--worktree` supports new interactive sessions, `sen fork`, `sen exec`, and `sen exec fork`
+codex queue --thread session --message hi --worktree: `--worktree` supports new interactive sessions, `sen fork`, `sen exec`, and `sen exec fork`

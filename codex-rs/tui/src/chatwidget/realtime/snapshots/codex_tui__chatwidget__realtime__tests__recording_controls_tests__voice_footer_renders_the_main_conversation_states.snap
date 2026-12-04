@@ -6,7 +6,7 @@ connecting:
                                                                            Main
  voice ◌ connecting                                                 /voice stop
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts
@@ -16,7 +16,7 @@ listening:
  voice ● listening                                      f9 mute     /voice stop
    mic ▁▁▁▁▁▁  codex ▁▁▁▁▁▁
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts
@@ -26,7 +26,7 @@ speaking:
  voice ● speaking                                       f9 mute     /voice stop
    mic ▁▁▇▇▇▇  codex ▁▁████
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts
@@ -36,7 +36,7 @@ muted:
  voice ◌ muted                                          f9 unmute   /voice stop
    mic ▁▁▁▁▁▁  codex ▁▁▇▇▇▇
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts
@@ -46,7 +46,7 @@ transcript:
  voice ● speaking                                       f9 mute     /voice stop
    mic ▁▁▄▄▄▄  codex ▁▁▄▄▄▄
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts
@@ -56,7 +56,7 @@ interrupted:
  voice ● heard                                          f9 mute     /voice stop
    mic ▁▁▄▄▄▄  codex ▁▁▄▄▄▄
 
-› Ask ASM to do anything
+› Ask SEN to do anything
 
   status line stays visible
   ? for shortcuts

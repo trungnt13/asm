@@ -5,6 +5,7 @@ set -eu
 RELEASE="${CODEX_RELEASE:-latest}"
 NON_INTERACTIVE="${CODEX_NON_INTERACTIVE:-false}"
 DAEMON_ONLY="${CODEX_INSTALL_DAEMON_ONLY:-0}"
+release_api="https://api.github.com/repositories/1311776648/releases"
 
 voice_root="codex-resources/voice"
 voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreamer-1.0 $voice_root/licenses"
@@ -85,7 +86,7 @@ On Linux, the selected release must provide a musl package.
 Environment:
   CODEX_RELEASE          Version to install; overridden by --release.
   CODEX_NON_INTERACTIVE  Set to 1, true, or yes to skip prompts.
-  CODEX_HOME             Root for ASM's standalone package state.
+  CODEX_HOME             Root for SEN's standalone package state.
   CODEX_INSTALL_DIR      Directory for the codex and helper command links.
 EOF
         exit 0
@@ -107,7 +108,7 @@ download_file() {
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O "$output" "$url"
   else
-    echo "curl or wget is required to install ASM." >&2
+    echo "curl or wget is required to install SEN." >&2
     exit 1
   fi
 }
@@ -119,7 +120,7 @@ download_text() {
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O - "$url"
   else
-    echo "curl or wget is required to install ASM." >&2
+    echo "curl or wget is required to install SEN." >&2
     exit 1
   fi
 }
@@ -130,8 +131,8 @@ parse_release_metadata() {
   # so the record boundaries inserted by fold do not change the document.
   LC_ALL=C fold -b -w 4096 | LC_ALL=C awk '
     function finish_string(value) {
-      if (object_depth == 1 && key == "tag_name") {
-        print "tag_name\t" value
+      if (object_depth == 1 && (key == "tag_name" || key == "url")) {
+        print key "\t" value
       } else if (object_depth == asset_object_depth) {
         if (key == "name") {
           asset_name = value
@@ -235,11 +236,7 @@ parse_release_metadata() {
 }
 
 release_url_for_asset() {
-  printf 'https://github.com/trungnt13/asm/releases/download/v%s/%s\n' "$2" "$1"
-}
-
-release_metadata_url() {
-  printf 'https://api.github.com/repos/trungnt13/asm/releases/tags/v%s\n' "$1"
+  printf 'https://github.com/trungnt13/%s/releases/download/v%s/%s\n' "$release_repo" "$2" "$1"
 }
 
 parse_downloaded_release_metadata() {
@@ -268,11 +265,11 @@ resolve_release_from_github() {
   normalized_version="$1"
   if [ "$normalized_version" = "latest" ]; then
     requested_release="latest"
-    metadata_url="https://api.github.com/repos/trungnt13/asm/releases/latest"
+    metadata_url="$release_api/latest"
   else
     resolved_version="$normalized_version"
     requested_release="$resolved_version"
-    metadata_url="$(release_metadata_url "$resolved_version")"
+    metadata_url="$release_api/tags/v$resolved_version"
   fi
 
   if ! release_json="$(download_text "$metadata_url")"; then
@@ -281,12 +278,18 @@ resolve_release_from_github() {
   fi
 
   parse_downloaded_release_metadata "$requested_release" "GitHub"
+  release_url="$(printf '%s\n' "$release_metadata" | awk -F '\t' '$1 == "url" { print $2; exit }')"
+  case "$release_url" in
+    https://api.github.com/repos/trungnt13/sen/releases/[0-9]*) release_repo=sen ;;
+    https://api.github.com/repos/trungnt13/asm/releases/[0-9]*) release_repo=asm ;;
+    *) echo "GitHub metadata did not identify the SEN release repository." >&2; return 1 ;;
+  esac
 
   resolve_metadata_version
   if [ "$normalized_version" = "latest" ]; then
     resolved_version="$metadata_version"
   elif [ "$metadata_version" != "$normalized_version" ]; then
-    echo "GitHub metadata does not match requested ASM release $normalized_version." >&2
+    echo "GitHub metadata does not match requested SEN release $normalized_version." >&2
     return 1
   fi
 }
@@ -345,10 +348,18 @@ release_asset_digest() {
 
 select_release_assets() {
   asset_target="$vendor_target"
+  if ! archive_prefix="$(printf '%s\n' "$release_metadata" | LC_ALL=C awk -F '\t' '
+    $1 == "asset" && $2 ~ /^asm-.*\.tar\.gz$/ { asm = 1 }
+    $1 == "asset" && $2 ~ /^sen-.*\.tar\.gz$/ { sen = 1 }
+    END { if (asm && sen) exit 1; print asm ? "asm" : "sen" }
+  ')"; then
+    echo "GitHub release $resolved_version mixes ASM and SEN archives." >&2
+    return 1
+  fi
   if [ "$os" = linux ]; then
-    if ! release_asset_exists "asm-package-$vendor_target.tar.gz" uploaded ||
+    if ! release_asset_exists "$archive_prefix-package-$vendor_target.tar.gz" uploaded ||
       ! release_asset_exists "SHA256SUMS-$vendor_target" uploaded; then
-      echo "ASM release $resolved_version does not provide a ready Linux x86_64 musl package (archive and target checksum manifest required). This installer only supports musl on Linux." >&2
+      echo "SEN release $resolved_version does not provide a ready Linux x86_64 musl package (archive and target checksum manifest required). This installer only supports musl on Linux." >&2
       return 1
     fi
     if release_asset_exists "SHA256SUMS-$vendor_target-v3" uploaded && linux_x86_64_v3_supported; then
@@ -356,10 +367,10 @@ select_release_assets() {
     fi
   fi
 
-  package_asset="asm-package-$asset_target.tar.gz"
+  package_asset="$archive_prefix-package-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
-    echo "Missing ASM release archive ($package_asset) or $checksum_asset for $resolved_version." >&2
+    echo "Missing SEN release archive ($package_asset) or $checksum_asset for $resolved_version." >&2
     return 1
   fi
   download_url="$(release_url_for_asset "$package_asset" "$resolved_version")"
@@ -367,14 +378,15 @@ select_release_assets() {
 }
 
 validate_checksum_manifest() {
-  LC_ALL=C awk -v target="$2" '
+  LC_ALL=C awk -v target="$2" -v prefix="$archive_prefix" '
     BEGIN {
-      count = split("asm asm-package asm-app-server asm-app-server-package asm-code-mode-host asm-exec-server", stems)
-      for (i = 1; i <= count; i++) required[stems[i] "-" target ".tar.gz"] = 1
+      count = split("-package -app-server -app-server-package -code-mode-host -exec-server", suffixes)
+      required[prefix "-" target ".tar.gz"] = 1
+      for (i = 1; i <= count; i++) required[prefix suffixes[i] "-" target ".tar.gz"] = 1
       required["install.sh"] = 1
     }
     NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/ || !($2 in required) || seen[$2]++ { invalid = 1 }
-    END { exit invalid || NR != count + 1 }
+    END { exit invalid || NR != count + 2 }
   ' "$1"
 }
 
@@ -431,7 +443,7 @@ verify_archive_digest() {
   verify_actual_digest="$(file_sha256 "$verify_path")"
 
   if [ "$verify_actual_digest" != "$verify_expected_digest" ]; then
-    echo "Downloaded ASM asset checksum did not match expected digest." >&2
+    echo "Downloaded SEN asset checksum did not match expected digest." >&2
     echo "expected: $verify_expected_digest" >&2
     echo "actual:   $verify_actual_digest" >&2
     return 1
@@ -974,7 +986,7 @@ install_fork_release() {
       print has_voice ? "legacy" : "voice-free"
     }
   ' "$tmp_dir/archive-members" "$tmp_dir/archive-types"); then
-    echo "ASM archive must contain a complete canonical package with regular files only." >&2
+    echo "SEN archive must contain a complete canonical package with regular files only." >&2
     return 1
   fi
   mkdir -p "$RELEASES_DIR"
@@ -985,7 +997,7 @@ install_fork_release() {
     printf '%s\n' "$archive_layout" >"$stage_release/$package_layout_receipt"
   fi
   if ! package_files_are_complete "$stage_release" "$resolved_version" "$vendor_target"; then
-    echo "Invalid ASM package metadata or required executables." >&2
+    echo "Invalid SEN package metadata or required executables." >&2
     rm -rf "$stage_release"
     return 1
   fi
@@ -1034,7 +1046,7 @@ verify_visible_command() {
 parse_args "$@"
 if [ "$DAEMON_ONLY" = "1" ] || [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" = "1" ] ||
   [ "${CODEX_INSTALL_IF_LATEST:-0}" = "1" ] || [ "${CODEX_INSTALL_IF_CURRENT:-0}" = "1" ]; then
-  echo "ASM installer does not support daemon-only or automatic updater modes." >&2
+  echo "SEN installer does not support daemon-only or automatic updater modes." >&2
   exit 1
 fi
 
@@ -1049,7 +1061,7 @@ case "$(uname -s)" in
     os="linux"
     ;;
   *)
-    echo "ASM installer supports macOS Apple Silicon and Linux x86_64 only." >&2
+    echo "SEN installer supports macOS Apple Silicon and Linux x86_64 only." >&2
     exit 1
     ;;
 esac
@@ -1070,7 +1082,7 @@ case "$os:$machine" in
     platform_label="Linux (x64)"
     ;;
   *)
-    echo "Unsupported ASM release target: $(uname -s) $(uname -m)" >&2
+    echo "Unsupported SEN release target: $(uname -s) $(uname -m)" >&2
     exit 1
     ;;
 esac
@@ -1115,7 +1127,7 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   archive_path="$tmp_dir/$package_asset"
   checksum_path="$tmp_dir/$checksum_asset"
 
-  step "Downloading complete ASM package"
+  step "Downloading complete SEN package"
   checksum_digest="$(release_asset_digest "$checksum_asset")"
   download_file "$checksum_url" "$checksum_path"
   verify_archive_digest "$checksum_path" "$checksum_digest"
@@ -1125,19 +1137,19 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   fi
   installer_digest="$(package_archive_digest install.sh "$checksum_path")"
   [ "$installer_digest" = "$(release_asset_digest install.sh)" ] || {
-    echo "ASM installer metadata and platform checksum manifest disagree." >&2
+    echo "SEN installer metadata and platform checksum manifest disagree." >&2
     exit 1
   }
   expected_digest="$(package_archive_digest "$package_asset" "$checksum_path")"
   release_digest="$(release_asset_digest "$package_asset")"
   [ "$expected_digest" = "$release_digest" ] || {
-    echo "ASM release metadata and SHA256SUMS disagree." >&2
+    echo "SEN release metadata and SHA256SUMS disagree." >&2
     exit 1
   }
   download_file "$download_url" "$archive_path"
   verify_archive_digest "$archive_path" "$expected_digest"
 
-  step "Installing ASM package to $release_dir"
+  step "Installing SEN package to $release_dir"
   install_fork_release "$release_dir" "$archive_path"
 fi
 if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
@@ -1153,8 +1165,8 @@ release_install_lock
 handle_conflicting_install
 print_launch_instructions
 
-printf 'ASM CLI %s installed successfully.\n' "$resolved_version"
-step "Use this ASM installer for manual updates; the inherited in-app updater targets OpenAI."
+printf 'SEN CLI %s installed successfully.\n' "$resolved_version"
+step "Use this SEN installer for manual updates; the inherited in-app updater targets OpenAI."
 step "The package includes rg and required platform resources; use a system shell."
 if [ "$os" = linux ] && [ -d "$release_dir/$voice_root" ]; then
   step "Voice requires glibc 2.35+ and host audio support; the core CLI does not require glibc."

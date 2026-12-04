@@ -339,7 +339,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         worktree,
     } = shared;
 
-    anyhow::ensure!(!oss, "--oss is unsupported in ASM");
+    anyhow::ensure!(!oss, "--oss is unsupported in SEN");
 
     if worktree {
         if ignore_user_config {

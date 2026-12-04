@@ -12,7 +12,7 @@ expression: terminal.backend().to_string()
 
   ABCD-EFGH
 
-  Continue only if you started this login in ASM. If a website or another person
+  Continue only if you started this login in SEN. If a website or another person
 gave you this code, cancel.
 
   Press esc to cancel

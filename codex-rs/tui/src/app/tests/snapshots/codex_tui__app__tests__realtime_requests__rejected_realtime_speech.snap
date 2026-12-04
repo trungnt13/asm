@@ -4,4 +4,4 @@ assertion_line: 1083
 expression: rendered.join("\n")
 ---
 • An answer to keep.
-■ Voice conversation failed: thread/realtime/appendSpeech failed in TUI: thread/realtime/appendSpeech failed: Realtime conversations are not supported in ASM (code -32601)
+■ Voice conversation failed: thread/realtime/appendSpeech failed in TUI: thread/realtime/appendSpeech failed: Realtime conversations are not supported in SEN (code -32601)

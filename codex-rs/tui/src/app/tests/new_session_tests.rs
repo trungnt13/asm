@@ -409,7 +409,7 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             .join("\n");
         insta::allow_duplicates! {
             insta::assert_snapshot!(normalize_snapshot_paths(history).replace(CODEX_CLI_VERSION, "<VERSION>").trim(), @"
-            >_ ASM (v<VERSION>)
+            >_ SEN (v<VERSION>)
                  /tmp/project
             ");
         }
@@ -1064,7 +1064,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                 .replace(&server_config.cwd.display().to_string(), "<PROJECT>");
             insta::assert_snapshot!(rendered, @r"
                                                                                                                                                    Main
-            › Ask ASM to do anything
+            › Ask SEN to do anything
 
               ser hig·<PROJECT>
               ← for agents · ? for shortcuts

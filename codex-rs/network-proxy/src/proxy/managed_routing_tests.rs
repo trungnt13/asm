@@ -24,7 +24,7 @@ async fn dedicated_listeners_are_not_supported() -> anyhow::Result<()> {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert_eq!(
         error.to_string(),
-        "managed network proxy runtime is not supported in ASM"
+        "managed network proxy runtime is not supported in SEN"
     );
     Ok(())
 }

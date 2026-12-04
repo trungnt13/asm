@@ -12,7 +12,14 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from asm_release_archives import LINUX_MUSL, LINUX_MUSL_V3, MACOS_ARM64, archive_names
+from sen_release_archives import (
+    LINUX_MUSL,
+    LINUX_MUSL_V3,
+    MACOS_ARM64,
+    archive_names,
+    candidate_archive_prefix,
+    fork_repository,
+)
 
 RELEASE_TARGETS = (MACOS_ARM64, LINUX_MUSL)
 V3_TARGET = LINUX_MUSL_V3
@@ -74,11 +81,16 @@ def verify_tag(repository, tag, sha, *, create=False):
         raise ValueError(f"{tag} does not resolve to candidate {sha}; never moving it")
 
 
+def release_archive_prefix():
+    return candidate_archive_prefix(os.environ["RELEASE_SHA"], cwd=ROOT)
+
+
+def release_archive_names(target):
+    return archive_names(target, release_archive_prefix())
+
+
 def platform_names(target):
-    return (*archive_names(target), f"SHA256SUMS-{target}")
-
-
-V3_ASSETS = frozenset(platform_names(V3_TARGET))
+    return (*release_archive_names(target), f"SHA256SUMS-{target}")
 
 
 def asset_metadata(release, *, complete):
@@ -88,10 +100,11 @@ def asset_metadata(release, *, complete):
     assets = release.get("assets", [])
     by_name = {asset["name"]: asset for asset in assets}
     names = set(by_name)
-    if len(by_name) != len(assets) or not names <= base_assets | V3_ASSETS:
+    v3_assets = set(platform_names(V3_TARGET))
+    if len(by_name) != len(assets) or not names <= base_assets | v3_assets:
         raise ValueError("release has duplicate or unexpected assets")
-    base = names - V3_ASSETS
-    if (complete or names & V3_ASSETS) and base != base_assets:
+    base = names - v3_assets
+    if (complete or names & v3_assets) and base != base_assets:
         raise ValueError("release does not contain the complete base assets")
     for target in (*RELEASE_TARGETS, V3_TARGET):
         manifest = f"SHA256SUMS-{target}"
@@ -127,7 +140,7 @@ def write_target_manifest(directory, target, installer):
     (directory / manifest).write_text(
         "".join(
             f"{file_digest(directory / name)}  {name}\n"
-            for name in (*archive_names(target), "install.sh")
+            for name in (*release_archive_names(target), "install.sh")
         ),
         encoding="utf-8",
     )
@@ -137,7 +150,7 @@ def write_target_manifest(directory, target, installer):
 def verify_files(directory, installer, target):
     if (directory / "install.sh").read_bytes() != installer:
         raise ValueError("installer differs from the candidate commit")
-    names = (*archive_names(target), "install.sh")
+    names = (*release_archive_names(target), "install.sh")
     manifest = f"SHA256SUMS-{target}"
     checksums = {}
     for line in (directory / manifest).read_text(encoding="utf-8").splitlines():
@@ -216,7 +229,7 @@ def verify_remote(
     else:
         targets = RELEASE_TARGETS
     for target in targets:
-        with tempfile.TemporaryDirectory(prefix="asm-release-verify-") as temporary_dir:
+        with tempfile.TemporaryDirectory(prefix="sen-release-verify-") as temporary_dir:
             directory = Path(temporary_dir)
             download_verified_assets(
                 repository, assets, directory, ("install.sh", *platform_names(target))
@@ -267,15 +280,16 @@ def upload_missing(repository, tag, release, directory, names):
 def initialize(repository, tag, sha, release, installer):
     verify_tag(repository, tag, sha, create=True)
     if release is None:
+        brand = release_archive_prefix().upper()
         release = api(
             repository,
             "releases",
             payload={
                 "tag_name": tag,
                 "target_commitish": sha,
-                "name": f"ASM {tag}",
+                "name": f"{brand} {tag}",
                 "body": (
-                    "ASM is a personal fork of OpenAI Codex. Use the full CLI package for "
+                    f"{brand} is a personal fork of OpenAI Codex. Use the full CLI package for "
                     "install.sh, the app-server package for headless use, or matching "
                     "individual executable archives. Platform checksum assets mark "
                     "packages ready for installation; Latest requires both platforms. "
@@ -293,7 +307,7 @@ def initialize(repository, tag, sha, release, installer):
         )
     if release.get("tag_name") != tag or release.get("prerelease") is not False:
         raise ValueError("existing release has incompatible metadata")
-    with tempfile.TemporaryDirectory(prefix="asm-installer-") as temporary_dir:
+    with tempfile.TemporaryDirectory(prefix="sen-installer-") as temporary_dir:
         directory = Path(temporary_dir)
         (directory / "install.sh").write_bytes(installer)
         return upload_missing(repository, tag, release, directory, ("install.sh",))
@@ -310,11 +324,11 @@ def publish_target(repository, tag, sha, release, installer, target):
     if manifest not in assets:
         directory = ROOT / "dist"
         manifest = write_target_manifest(directory, target, installer)
-        names = archive_names(target)
+        names = release_archive_names(target)
         verify_files(directory, installer, target)
         release = upload_missing(repository, tag, release, directory, names)
         # Download and smoke the uploaded bytes before appending the readiness marker.
-        with tempfile.TemporaryDirectory(prefix="asm-uploaded-") as temporary_dir:
+        with tempfile.TemporaryDirectory(prefix="sen-uploaded-") as temporary_dir:
             downloaded = Path(temporary_dir)
             assets = asset_metadata(release, complete=False)
             download_verified_assets(
@@ -370,7 +384,7 @@ def publish_v3(repository, tag, sha, release, installer, archive, base_run_id):
     ):
         raise ValueError("Linux v3 supplements a completed normal release")
     assets = asset_metadata(release, complete=True)
-    names = archive_names(V3_TARGET)
+    names = release_archive_names(V3_TARGET)
     if archive.name != names[0]:
         raise ValueError(f"expected archive named {names[0]}")
     if (
@@ -404,13 +418,13 @@ def publish_v3(repository, tag, sha, release, installer, archive, base_run_id):
     manifest = f"SHA256SUMS-{V3_TARGET}"
     if manifest not in assets and release.get("immutable"):
         raise ValueError("cannot append Linux v3 assets to an immutable GitHub release")
-    for name in V3_ASSETS & assets.keys():
+    for name in set(platform_names(V3_TARGET)) & assets.keys():
         if assets[name].get("state") != "uploaded":
             raise ValueError(
                 f"asset {name} has not finished uploading; never replacing it"
             )
 
-    with tempfile.TemporaryDirectory(prefix="asm-publish-v3-") as temporary_dir:
+    with tempfile.TemporaryDirectory(prefix="sen-publish-v3-") as temporary_dir:
         directory = Path(temporary_dir)
         for name in names:
             source = archive.parent / name
@@ -507,7 +521,7 @@ def restore_target(repository, tag, sha, release, target):
     assets = asset_metadata(release, complete=False)
     if f"SHA256SUMS-{target}" in assets:
         return True, False, False
-    archives = archive_names(target)
+    archives = release_archive_names(target)
     present = set(archives) & assets.keys()
     if not present:
         return False, False, False
@@ -551,11 +565,9 @@ def main():
         parser.error("--archive and --base-run-id are only for publish-v3")
     if not os.environ.get("GH_TOKEN"):
         raise ValueError("GH_TOKEN is required")
-    repository = os.environ["GITHUB_REPOSITORY"]
+    repository = fork_repository()
     tag = os.environ["RELEASE_TAG"]
     sha = os.environ["RELEASE_SHA"]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise ValueError("invalid GITHUB_REPOSITORY")
     if not re.fullmatch(
         r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?"
         r"(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?",
@@ -568,17 +580,7 @@ def main():
         target = os.environ["TARGET"]
         if target not in RELEASE_TARGETS:
             raise ValueError("unsupported publication target")
-    if not subprocess.check_output(
-        [
-            "git",
-            "ls-tree",
-            "--name-only",
-            sha,
-            ".github/scripts/package-asm-release.py",
-        ],
-        cwd=ROOT,
-    ):
-        raise ValueError("Release source predates the ASM archive layout")
+    release_archive_prefix()
     candidate_cargo = subprocess.check_output(
         ["git", "show", f"{sha}:codex-rs/Cargo.toml"], cwd=ROOT, text=True
     )

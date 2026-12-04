@@ -175,7 +175,7 @@ pub struct RolloutTraceToml {
     pub max_bytes: Option<u64>,
 }
 
-/// Tool settings for spawned ASM agents.
+/// Tool settings for spawned SEN agents.
 /// Feature switches set to true inherit the parent. Set false to disable them.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -204,9 +204,9 @@ pub struct SubagentToolsToml {
     pub view_image: bool,
     /// Set false to hide client-supplied tools in spawned threads.
     pub dynamic_tools: bool,
-    /// Set false to disable ASM collaboration tools without blocking result delivery.
+    /// Set false to disable SEN collaboration tools without blocking result delivery.
     pub collaboration: bool,
-    /// Set false to disable ASM search, not search tools supplied by third parties.
+    /// Set false to disable SEN search, not search tools supplied by third parties.
     pub web_search: bool,
 }
 

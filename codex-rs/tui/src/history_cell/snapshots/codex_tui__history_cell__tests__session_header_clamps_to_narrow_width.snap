@@ -4,6 +4,6 @@ assertion_line: 1867
 expression: "render_lines(&lines).join(\"\\n\")"
 ---
 
-  >_ ASM (vtest)
+  >_ SEN (vtest)
      project
   permissions: YOLO mode

@@ -101,7 +101,7 @@ impl CursorRuntime {
         let api_key = std::env::var("CURSOR_API_KEY")
             .ok()
             .filter(|key| !key.trim().is_empty())
-            .context("Set CURSOR_API_KEY in the ASM process environment to use Cursor SDK")?;
+            .context("Set CURSOR_API_KEY in the SEN process environment to use Cursor SDK")?;
         let mut command = Command::new("node");
         command
             .current_dir(&options.bridge_directory)
@@ -534,9 +534,9 @@ fn response_error_message(frame: &Value) -> &'static str {
         Some("invalid_effort") => "Cursor SDK does not support the requested reasoning effort",
         Some("invalid_model") => "Cursor SDK does not support the selected model or parameters",
         Some("authentication") => "Cursor SDK authentication failed; check CURSOR_API_KEY",
-        Some("sdk_missing") => "The official @cursor/sdk package is not installed for ASM",
-        Some("sdk_version") => "The installed @cursor/sdk package is not supported by ASM",
-        Some("tool_boundary") => "Cursor SDK could not confirm the ASM tool boundary",
+        Some("sdk_missing") => "The official @cursor/sdk package is not installed for SEN",
+        Some("sdk_version") => "The installed @cursor/sdk package is not supported by SEN",
+        Some("tool_boundary") => "Cursor SDK could not confirm the SEN tool boundary",
         Some("checkpoint") => "Cursor SDK checkpoint is missing, invalid, or no longer current",
         Some("usage_limit") => "Cursor SDK usage limit reached",
         Some("network") => {

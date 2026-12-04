@@ -50,7 +50,8 @@ full commit SHA and tag that it prints. Use that checkout for v3; do not build
 from unpinned `main` or create a separate version for v3.
 
 ```bash
-GITHUB_REPOSITORY=trungnt13/asm python3 .github/scripts/prepare-fork-release.py pin
+fork_repo=$(gh api repositories/1311776648 --jq .full_name)
+GITHUB_REPOSITORY="$fork_repo" python3 .github/scripts/prepare-fork-release.py pin
 git tag "$tag" "$sha"  # Local only; use a task-owned checkout.
 ```
 
@@ -102,9 +103,10 @@ the successful release or resume run for this exact tag. Run this from the
 same tagged checkout:
 
 ```bash
-GITHUB_REPOSITORY=trungnt13/asm RELEASE_TAG="$tag" RELEASE_SHA="$(git rev-parse HEAD)" \
+fork_repo=$(gh api repositories/1311776648 --jq .full_name)
+GITHUB_REPOSITORY="$fork_repo" RELEASE_TAG="$tag" RELEASE_SHA="$(git rev-parse HEAD)" \
   python3 .github/scripts/publish-fork-release.py publish-v3 --base-run-id "$base_run_id" \
-    --archive "$output/asm-package-x86_64-unknown-linux-musl-v3.tar.gz"
+    --archive "$output/sen-package-x86_64-unknown-linux-musl-v3.tar.gz"
 ```
 
 The publisher reads the five sibling archives and verifies all six provenance

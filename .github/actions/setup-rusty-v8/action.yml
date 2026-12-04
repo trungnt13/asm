@@ -5,7 +5,7 @@ inputs:
     description: Rust target triple with Codex-built V8 release artifacts.
     required: true
   repository:
-    description: Source repository for fork-built V8 artifacts; empty keeps upstream behavior.
+    description: Source repository slug or ID for fork-built V8 artifacts; empty keeps upstream behavior.
     required: false
     default: ""
 
@@ -87,6 +87,9 @@ runs:
         manifest="rusty_v8_${profile}_${TARGET}.sha256"
         dir="${RUNNER_TEMP}/rusty_v8"
         mkdir -p "$dir"
+        if [[ "$REPOSITORY" =~ ^[0-9]+$ ]]; then
+          REPOSITORY="$(gh api "repositories/${REPOSITORY}" --jq .full_name)"
+        fi
         gh api "repos/${REPOSITORY}/releases/tags/${tag}" > "$dir/release.json"
         for name in "$archive" "$binding" "$manifest"; do
           gh release download "$tag" -R "$REPOSITORY" -p "$name" -D "$dir"

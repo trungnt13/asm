@@ -3,8 +3,8 @@ source: tui/src/keymap_setup.rs
 expression: rendered
 ---
 Keypress Inspector
-Press any key to see what ASM receives. Esc is inspected; Ctrl+C closes.
+Press any key to see what SEN receives. Esc is inspected; Ctrl+C closes.
 Still waiting? If nothing changes when you press a key, your terminal is not sending that key to
-ASM. Only received keys can be assigned as shortcuts.
+SEN. Only received keys can be assigned as shortcuts.
 
 Waiting for a keypress...

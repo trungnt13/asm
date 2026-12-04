@@ -511,7 +511,7 @@ fn manual_update_rejects_an_unowned_installation() -> Result<()> {
         .args(["app-server", "daemon", "update"])
         .output()?;
     assert!(!update.status.success());
-    insta::assert_snapshot!(String::from_utf8_lossy(&update.stderr).trim(), @"Error: ASM updates are managed externally. Use the ASM installer to update.");
+    insta::assert_snapshot!(String::from_utf8_lossy(&update.stderr).trim(), @"Error: SEN updates are managed externally. Use the SEN installer to update.");
     assert!(daemon.pid("app-server.pid").is_err());
     assert!(daemon.pid("app-server-updater.pid").is_err());
     Ok(())

@@ -31,12 +31,12 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
 
   | Archive | Contents |
   | --- | --- |
-  | `asm-package-<target>.tar.gz` | Full CLI package |
-  | `asm-app-server-package-<target>.tar.gz` | Headless app-server package |
-  | `asm-<target>.tar.gz` | `bin/codex` only |
-  | `asm-app-server-<target>.tar.gz` | `codex-app-server` only |
-  | `asm-code-mode-host-<target>.tar.gz` | `codex-code-mode-host` only |
-  | `asm-exec-server-<target>.tar.gz` | `codex-exec-server` only |
+  | `sen-package-<target>.tar.gz` | Full CLI package |
+  | `sen-app-server-package-<target>.tar.gz` | Headless app-server package |
+  | `sen-<target>.tar.gz` | `bin/codex` only |
+  | `sen-app-server-<target>.tar.gz` | `codex-app-server` only |
+  | `sen-code-mode-host-<target>.tar.gz` | `codex-code-mode-host` only |
+  | `sen-exec-server-<target>.tar.gz` | `codex-exec-server` only |
 
 - Each `SHA256SUMS-<target>` covers exactly these six archives and the pinned [`install.sh`](../../../../scripts/install/install.sh). Do not publish aggregate `SHA256SUMS`, legacy archive aliases, source trees, or logs.
 - Pin builds, packaging, installer bytes, checks, and reuse to candidate SHA. Pin orchestration to dispatch SHA; save controls before checkout. Never fetch newer controls mid-run. Tag builds use the verified exact tagged SHA. Candidate packaging may precede tagging.
@@ -64,7 +64,7 @@ Build V8 separately only when version/target/baseline lacks a verified fork rele
 
 Serialize releases. Finish without later chat actions or token-push-triggered workflows. Require publication approval before pushing any release-triggering tag, including inherited tags. Release tags must already contain correct Cargo versions.
 
-Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) for an unexpired `asm-dist-<target>` bundle from the current dispatch or original candidate run. Tag builds may reuse a successful same-repo postmerge job dispatched on `main` at the exact tagged SHA. Require all six exact archive names and recheck the full bundle before reuse. Wait for matching active runs, not other platforms. Do not duplicate builds or rebuild uploaded archives. Timeouts, API errors, and malformed bundles fail; they are not cache misses.
+Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) for an unexpired `sen-dist-<target>` bundle from the current dispatch or original candidate run. Tag builds may reuse a successful same-repo postmerge job dispatched on `main` at the exact tagged SHA. Require all six exact archive names and recheck the full bundle before reuse. Wait for matching active runs, not other platforms. Do not duplicate builds or rebuild uploaded archives. Timeouts, API errors, and malformed bundles fail; they are not cache misses.
 
 1. Create the pinned tag, draft, and common installer once. Resume uploads only when names, sizes, and digests match.
 2. Independently build/reuse/check/upload each target set. Verify GitHub archive/installer digests; smoke the downloaded set. Upload `SHA256SUMS-<target>` last as the readiness marker.
@@ -72,11 +72,11 @@ Use [artifact lookup](../../../../.github/scripts/find-postmerge-artifacts.sh) f
 4. After both standard target sets and their markers pass, mark Latest. Require both successful native checks before merging the candidate into `origin/main`. Preserve concurrent changes; stop on version conflicts. Prefer fast-forwards; necessary rewrites follow push permissions. Then append the checked Linux v3 set to the same tag.
 5. Verify ready targets; resume only missing work. For a standard target with all six archives but no marker, recover and verify the exact public bytes, even after Actions expiry. If only some archives were uploaded, require the exact target artifact to finish the set; stop if it is unavailable. Keep the v3 build output for v3 recovery. Leave previously published assets unchanged.
 
-Cut `tngo-workflow/setup.py` over only after the new Latest release has both standard target sets. Select the highest published version with a compatible ready target; macOS must not select Linux-only. The ASM installer defaults to Latest; explicit `--release` may install an earlier compatible ready target. Do not change older releases or preserve old names as aliases.
+Before the GitHub rename, prepare `tngo-workflow/setup.py` to recognize the `sen-*` assets, SEN output from `codex --version`, and future repository slug. Switch downstream installs only after the new Latest release has both standard target sets. Select the highest published version with a compatible ready target; macOS must not select Linux-only. The SEN installer defaults to Latest; explicit `--release` may install an earlier compatible ready target. Read historical ASM assets under their original names. Do not republish older releases or add ASM aliases to new releases.
 
 ## Installer
 
-- Use only `trungnt13/asm` GitHub `v*` releases for macOS ARM64/Linux x86_64 musl. Install only `asm-package-<target>.tar.gz`. Require `SHA256SUMS-<target>` with the exact seven entries; verify GitHub digests for the manifest, selected archive, and pinned installer. Never fall back to the aggregate manifest, a legacy filename, or a headless/single-executable archive.
+- Use only GitHub `v*` releases from the same fork repository before and after the GitHub rename. Install its complete `sen-package-<target>.tar.gz` (or `asm-package-<target>.tar.gz` for a historical ASM release). Require `SHA256SUMS-<target>` with the exact seven entries in that release's one namespace; verify GitHub digests for the manifest, selected archive, and pinned installer. Never fall back from invalid SEN assets or use an aggregate manifest or a headless/single-executable archive.
 - Require a declared `execServer` and its exact regular executable on both platforms. Reject incomplete packages.
 - Reject unsupported architectures. The Linux CLI installs and runs without glibc. A Linux release without musl assets is not installable. Preserve immutable assets, target-qualified package directories, and shared config/state. Do not fall back on invalid advertised checksums.
 - Preserve `--release`, `CODEX_HOME`, `CODEX_INSTALL_DIR`, locking, and safe `current` selection. Store in `packages/asm-standalone`. Preserve upstream packages/update markers, shared Codex config/state, and `codex` command.

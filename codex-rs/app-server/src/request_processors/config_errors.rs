@@ -31,7 +31,7 @@ pub(crate) fn config_load_error(err: &std::io::Error) -> JSONRPCErrorError {
                     provider_error
             {
                 rpc_error.message =
-                    format!("Model provider `{model_provider}` is no longer supported in ASM.");
+                    format!("Model provider `{model_provider}` is no longer supported in SEN.");
             }
             return rpc_error;
         }

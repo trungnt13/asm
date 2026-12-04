@@ -898,7 +898,7 @@ impl NetworkProxyHandle {
 pub fn managed_proxy_unsupported() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "managed network proxy runtime is not supported in ASM",
+        "managed network proxy runtime is not supported in SEN",
     )
 }
 

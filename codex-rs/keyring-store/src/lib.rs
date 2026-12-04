@@ -81,7 +81,7 @@ fn open_entry(service: &str, account: &str) -> Result<Entry, CredentialStoreErro
         // With no native backend, keyring falls back to a mock that discards saved secrets.
         let error = std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "OS keyring storage is unsupported on Linux in ASM; use file storage instead",
+            "OS keyring storage is unsupported on Linux in SEN; use file storage instead",
         );
         return Err(CredentialStoreError::new(KeyringError::PlatformFailure(
             Box::new(error),

@@ -115,17 +115,17 @@ use codex_models_manager::manager::RefreshStrategy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::user_input::UserInput;
 
-/// ASM CLI
+/// SEN CLI
 ///
 /// If no subcommand is specified, options will be forwarded to the interactive CLI.
 #[derive(Debug, Parser)]
 #[clap(
     author,
-    name = "asm",
+    name = "sen",
     display_name = match option_env!("ASM_BUILD_VARIANT") {
-        Some("pgo") => "asm (PGO)",
-        Some("x86-64-v3-pgo") => "asm (x86-64-v3, PGO)",
-        _ => "asm",
+        Some("pgo") => "sen (PGO)",
+        Some("x86-64-v3-pgo") => "sen (x86-64-v3, PGO)",
+        _ => "sen",
     },
     version,
     // If a sub‑command is given, ignore requirements of the default args.
@@ -164,7 +164,7 @@ enum Subcommand {
     /// Open the agent command center to browse and switch sessions.
     Agents(AgentsCommand),
 
-    /// Run ASM non-interactively.
+    /// Run SEN non-interactively.
     #[clap(visible_alias = "e")]
     Exec(ExecCli),
 
@@ -184,10 +184,10 @@ enum Subcommand {
     /// Remove stored authentication credentials.
     Logout(LogoutCommand),
 
-    /// Manage external MCP servers for ASM.
+    /// Manage external MCP servers for SEN.
     Mcp(McpCli),
 
-    /// Manage ASM plugins.
+    /// Manage SEN plugins.
     Plugin(PluginCli),
 
     /// [experimental] Run the app server or related tooling.
@@ -206,10 +206,10 @@ enum Subcommand {
     /// Update Codex to the latest version.
     Update,
 
-    /// Diagnose local ASM installation, config, auth, and runtime health.
+    /// Diagnose local SEN installation, config, auth, and runtime health.
     Doctor(DoctorCommand),
 
-    /// Run commands within an ASM-provided sandbox.
+    /// Run commands within a SEN-provided sandbox.
     Sandbox(SandboxCommand),
 
     /// Debugging tools.
@@ -274,7 +274,7 @@ enum DebugSubcommand {
     /// Audit a standalone model request as versioned JSON without running inference.
     PromptRequest(DebugPromptRequestCommand),
 
-    /// Former diagnostic rollout trace reducer (unsupported in ASM).
+    /// Former diagnostic rollout trace reducer (unsupported in SEN).
     #[clap(hide = true)]
     TraceReduce(DebugTraceReduceCommand),
 
@@ -325,7 +325,7 @@ struct DebugModelsCommand {
 
 #[derive(Debug, Parser)]
 struct ReviewCommand {
-    /// Error out when config.toml contains fields that are not recognized by this version of ASM.
+    /// Error out when config.toml contains fields that are not recognized by this version of SEN.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
@@ -413,7 +413,7 @@ struct SessionArchiveConfigOverrides {
     #[clap(flatten)]
     shared: SharedCliOptions,
 
-    /// Error out when config.toml contains fields that are not recognized by this version of ASM.
+    /// Error out when config.toml contains fields that are not recognized by this version of SEN.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
@@ -538,13 +538,13 @@ struct LoginCommand {
 
     #[arg(
         long = "with-api-key",
-        help = "Read the API key from stdin (e.g. `printenv OPENAI_API_KEY | asm login --with-api-key`)"
+        help = "Read the API key from stdin (e.g. `printenv OPENAI_API_KEY | sen login --with-api-key`)"
     )]
     with_api_key: bool,
 
     #[arg(
         long = "with-access-token",
-        help = "Read the access token from stdin (e.g. `printenv CODEX_ACCESS_TOKEN | asm login --with-access-token`)"
+        help = "Read the access token from stdin (e.g. `printenv CODEX_ACCESS_TOKEN | sen login --with-access-token`)"
     )]
     with_access_token: bool,
 
@@ -601,7 +601,7 @@ struct AppServerCommand {
     #[command(flatten)]
     code_mode_host: codex_app_server::AppServerCodeModeHostArgs,
 
-    /// Error out when config.toml contains fields that are not recognized by this version of ASM.
+    /// Error out when config.toml contains fields that are not recognized by this version of SEN.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
@@ -825,7 +825,7 @@ fn run_update_action(
             status.success(),
             "Daemon update failed with status {status}"
         );
-        println!("Relaunch ASM to reconnect.");
+        println!("Relaunch SEN to reconnect.");
         return Ok(());
     }
     println!();
@@ -1061,7 +1061,7 @@ fn main() -> anyhow::Result<()> {
         return codex_core::run_native_tool_cli();
     }
     #[cfg(target_os = "linux")]
-    codex_arg0::reexec_with_process_name("asm");
+    codex_arg0::reexec_with_process_name("sen");
     codex_build_info::initialize!();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
@@ -1090,7 +1090,7 @@ async fn dispatch_cli(
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
     let mut cli = config_override_args::try_parse_from(std::env::args_os())
         .unwrap_or_else(|error| error.exit());
-    anyhow::ensure!(!cli.interactive.oss, "--oss is unsupported in ASM");
+    anyhow::ensure!(!cli.interactive.oss, "--oss is unsupported in SEN");
     let session_cloud = match &cli.subcommand {
         Some(Subcommand::Agents(command)) => Some(&command.cloud),
         Some(Subcommand::Resume(command)) => Some(&command.config_overrides.0.cloud),
@@ -1120,9 +1120,9 @@ async fn dispatch_cli(
     #[cfg(target_os = "linux")]
     {
         let label = match &subcommand {
-            Some(Subcommand::AppServer(_)) => "asm-app-server",
-            Some(Subcommand::ExecServer(_)) => "asm-exec-server",
-            _ => "asm",
+            Some(Subcommand::AppServer(_)) => "sen-app-server",
+            Some(Subcommand::ExecServer(_)) => "sen-exec-server",
+            _ => "sen",
         };
         if let Err(error) = std::fs::write("/proc/self/comm", label) {
             eprintln!("WARNING: could not set Linux process label: {error}");
@@ -1151,7 +1151,7 @@ async fn dispatch_cli(
         && let Some(command_endpoint) = &options.remote
         && root_endpoint != command_endpoint
     {
-        anyhow::bail!("`asm {command}` received conflicting remote server endpoints");
+        anyhow::bail!("`sen {command}` received conflicting remote server endpoints");
     }
     let root_remote = agents_options
         .and_then(|options| options.remote.remote.clone())
@@ -1187,7 +1187,7 @@ async fn dispatch_cli(
             );
             if open_agents_overview {
                 if interactive.prompt.is_some() || !interactive.images.is_empty() {
-                    anyhow::bail!("`asm agents` does not accept an initial prompt or images");
+                    anyhow::bail!("`sen agents` does not accept an initial prompt or images");
                 }
                 if root_remote.is_some()
                     && (interactive.oss
@@ -1205,11 +1205,11 @@ async fn dispatch_cli(
                             }))
                 {
                     anyhow::bail!(
-                        "`asm agents` cannot apply local provider or additional-directory overrides to a remote server"
+                        "`sen agents` cannot apply local provider or additional-directory overrides to a remote server"
                     );
                 }
                 if is_workload_identity_selected() {
-                    anyhow::bail!("`asm agents` is unavailable while workload identity is active");
+                    anyhow::bail!("`sen agents` is unavailable while workload identity is active");
                 }
                 if root_remote.is_none() {
                     resolve_remote_endpoint(
@@ -1217,7 +1217,7 @@ async fn dispatch_cli(
                         root_remote_auth_token_env.clone(),
                     )?;
                     #[cfg(not(any(unix, windows)))]
-                    anyhow::bail!("`asm agents` requires `--remote` on this platform");
+                    anyhow::bail!("`sen agents` requires `--remote` on this platform");
                 }
                 interactive.agents_overview = true;
             }
@@ -1228,7 +1228,7 @@ async fn dispatch_cli(
                 arg0_paths,
             )));
         }
-        Some(Subcommand::TcpTunnel(_)) => anyhow::bail!("tcp-tunnel is unsupported in ASM"),
+        Some(Subcommand::TcpTunnel(_)) => anyhow::bail!("tcp-tunnel is unsupported in SEN"),
         Some(Subcommand::Exec(mut exec_cli)) => {
             if let Some(root_endpoint) = &root_remote
                 && let Some(exec_endpoint) = &exec_cli.remote
@@ -1766,7 +1766,7 @@ async fn dispatch_cli(
                         .await;
                     } else if login_cli.api_key.is_some() {
                         eprintln!(
-                            "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | asm login --with-api-key`."
+                            "The --api-key flag is no longer supported. Pipe the key instead, e.g. `printenv OPENAI_API_KEY | sen login --with-api-key`."
                         );
                         std::process::exit(1);
                     } else if login_cli.with_api_key {
@@ -1883,7 +1883,7 @@ async fn dispatch_cli(
             #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
                 let _ = loader_overrides;
-                anyhow::bail!("`asm sandbox` is not supported on this operating system");
+                anyhow::bail!("`sen sandbox` is not supported on this operating system");
             }
         }
         Some(Subcommand::Debug(DebugCommand { subcommand })) => match subcommand {
@@ -1934,7 +1934,7 @@ async fn dispatch_cli(
                     root_remote_auth_token_env.as_deref(),
                     "debug trace-reduce",
                 )?;
-                anyhow::bail!("diagnostic rollout trace reduction is not supported in ASM");
+                anyhow::bail!("diagnostic rollout trace reduction is not supported in SEN");
             }
             DebugSubcommand::ClearMemories => {
                 reject_remote_mode_for_subcommand(
@@ -2045,7 +2045,7 @@ fn profile_v2_for_subcommand<'a>(
             subcommand: DebugSubcommand::PromptInput(_) | DebugSubcommand::PromptRequest(_),
         }) => Ok(Some(profile_v2)),
         _ => anyhow::bail!(
-            "--profile only applies to runtime commands, `asm mcp`, and `asm migrate-nfs-db`: `asm`, `asm exec`, `asm review`, `asm resume`, `asm queue`, `asm archive`, `asm delete`, `asm unarchive`, `asm fork`, `asm mcp`, `asm migrate-nfs-db`, `asm sandbox`, `asm debug prompt-input`, and `asm debug prompt-request`."
+            "--profile only applies to runtime commands, `sen mcp`, and `sen migrate-nfs-db`: `sen`, `sen exec`, `sen review`, `sen resume`, `sen queue`, `sen archive`, `sen delete`, `sen unarchive`, `sen fork`, `sen mcp`, `sen migrate-nfs-db`, `sen sandbox`, `sen debug prompt-input`, and `sen debug prompt-request`."
         ),
     }
 }
@@ -2351,12 +2351,12 @@ fn reject_remote_mode_for_subcommand(
 ) -> anyhow::Result<()> {
     if let Some(remote) = remote {
         anyhow::bail!(
-            "`--remote {remote}` is only supported for interactive TUI commands, not `asm {subcommand}`"
+            "`--remote {remote}` is only supported for interactive TUI commands, not `sen {subcommand}`"
         );
     }
     if remote_auth_token_env.is_some() {
         anyhow::bail!(
-            "`--remote-auth-token-env` is only supported for interactive TUI commands, not `asm {subcommand}`"
+            "`--remote-auth-token-env` is only supported for interactive TUI commands, not `sen {subcommand}`"
         );
     }
     Ok(())
@@ -2386,12 +2386,12 @@ fn reject_unsupported_worktree_for_subcommand(
         None => Ok(()),
         Some(Subcommand::Fork(command)) if command.session_id.is_some() && !command.last => Ok(()),
         Some(Subcommand::Fork(_)) => {
-            anyhow::bail!("`asm fork --worktree` requires an explicit session ID")
+            anyhow::bail!("`sen fork --worktree` requires an explicit session ID")
         }
         Some(Subcommand::Exec(command)) => match &command.command {
             None | Some(ExecCommand::Fork(_)) => Ok(()),
             Some(ExecCommand::Resume(_)) => anyhow::bail!(
-                "`--worktree` cannot resume an existing session; use `asm exec fork --worktree`"
+                "`--worktree` cannot resume an existing session; use `sen exec fork --worktree`"
             ),
             Some(ExecCommand::Review(_)) => {
                 anyhow::bail!("`--worktree` is not supported for code review")
@@ -2399,7 +2399,7 @@ fn reject_unsupported_worktree_for_subcommand(
         },
         _ => {
             anyhow::bail!(
-                "`--worktree` supports new interactive sessions, `asm fork`, `asm exec`, and `asm exec fork`"
+                "`--worktree` supports new interactive sessions, `sen fork`, `sen exec`, and `sen exec fork`"
             )
         }
     }
@@ -2491,7 +2491,7 @@ fn reject_strict_config_for_unsupported_subcommand(
     subcommand: &str,
 ) -> anyhow::Result<()> {
     if strict_config {
-        anyhow::bail!("`--strict-config` is not supported for `asm {subcommand}`");
+        anyhow::bail!("`--strict-config` is not supported for `sen {subcommand}`");
     }
     Ok(())
 }
@@ -2563,7 +2563,7 @@ async fn run_interactive_tui(
     if interactive.no_daemon {
         if interactive.agents_overview {
             return Ok(AppExitInfo::fatal(
-                "--no-daemon cannot be used with asm agents. The agents overview requires a shared server. Use asm --no-daemon to work without it.",
+                "--no-daemon cannot be used with sen agents. The agents overview requires a shared server. Use sen --no-daemon to work without it.",
             ));
         }
         if remote.is_some() {
@@ -2584,7 +2584,7 @@ async fn run_interactive_tui(
             )));
         }
 
-        eprintln!("WARNING: {reason}. ASM's interactive TUI may not work in this terminal.");
+        eprintln!("WARNING: {reason}. SEN's interactive TUI may not work in this terminal.");
         if !confirm("Continue anyway? [y/N]: ")? {
             return Ok(AppExitInfo::fatal(format!(
                 "Refusing to start the interactive TUI because {reason}. Run in a supported terminal or unset TERM."
@@ -4007,7 +4007,7 @@ enabled = true
             vec![
                 "Token usage: total=2 input=0 output=2".to_string(),
                 "To continue this session, run:".to_string(),
-                "  asm resume 123e4567-e89b-12d3-a456-426614174000".to_string(),
+                "  sen resume 123e4567-e89b-12d3-a456-426614174000".to_string(),
             ]
         );
     }
@@ -4022,7 +4022,7 @@ enabled = true
                 insta::assert_snapshot!(lines.join("\n"), @"
                 Token usage: total=2 input=0 output=2
                 To continue this session, run:
-                  asm resume 123e4567-e89b-12d3-a456-426614174000
+                  sen resume 123e4567-e89b-12d3-a456-426614174000
                 ");
             }
         }
@@ -4055,8 +4055,8 @@ enabled = true
         insta::assert_snapshot!(lines.join("\n"), @"
         Token usage: total=2 input=0 output=2
         To continue this session, run:
-          asm resume 123e4567-e89b-12d3-a456-426614174000
-        Or run asm resume and select my-thread.
+          sen resume 123e4567-e89b-12d3-a456-426614174000
+        Or run sen resume and select my-thread.
         ");
     }
 
@@ -4480,7 +4480,7 @@ enabled = true
 
         assert_eq!(
             err.to_string(),
-            "`--strict-config` is not supported for `asm mcp`"
+            "`--strict-config` is not supported for `sen mcp`"
         );
 
         let cli = MultitoolCli::try_parse_from(["codex", "--strict-config", "remote-control"])
@@ -4493,7 +4493,7 @@ enabled = true
 
         assert_eq!(
             err.to_string(),
-            "`--strict-config` is not supported for `asm remote-control`"
+            "`--strict-config` is not supported for `sen remote-control`"
         );
     }
 
@@ -4509,7 +4509,7 @@ enabled = true
 
         assert_eq!(
             err.to_string(),
-            "`--strict-config` is not supported for `asm app-server proxy`"
+            "`--strict-config` is not supported for `sen app-server proxy`"
         );
     }
 

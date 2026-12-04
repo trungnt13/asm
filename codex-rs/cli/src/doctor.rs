@@ -1250,7 +1250,7 @@ fn auth_check(config: &Config, workload_identity_authenticated: bool) -> DoctorC
             "auth.credentials",
             "auth",
             CheckStatus::Fail,
-            "the active built-in provider is no longer supported by ASM",
+            "the active built-in provider is no longer supported by SEN",
         )
         .detail(format!("model provider: {}", config.model_provider_id))
         .remediation("Select a supported model provider.");

@@ -4,7 +4,7 @@ expression: "format!(\"{baseline_footer}\\n\\nCaptured System1 step:\\n{system1_
 ---
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  52 med                                                                        "
 "  ? for shortcuts                                     Plan mode (⇧tab to cycle) "
@@ -13,7 +13,7 @@ expression: "format!(\"{baseline_footer}\\n\\nCaptured System1 step:\\n{system1_
 Captured System1 step:
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  52 low·auto                                                                   "
 "  ? for shortcuts                                     Plan mode (⇧tab to cycle) "
@@ -25,7 +25,7 @@ Applied status:
 Error footer:
 "                                                                                "
 "                                                                           Main "
-"› Ask ASM to do anything                                                        "
+"› Ask SEN to do anything                                                        "
 "                                                                                "
 "  52 low·err                                                                    "
 "  ? for shortcuts                                     Plan mode (⇧tab to cycle) "

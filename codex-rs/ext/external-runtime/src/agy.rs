@@ -221,7 +221,7 @@ impl AgyRuntime {
                 ensure!(frame["jsonrpc"] == "2.0", "Invalid JSON-RPC version");
                 ensure!(frame["id"] == id, "Unexpected Antigravity response ID");
                 if frame["error"]["code"] == -32000 {
-                    bail!("Run agy on the ASM host to sign in before using Antigravity ACP");
+                    bail!("Run agy on the SEN host to sign in before using Antigravity ACP");
                 }
                 ensure!(
                     frame.get("error").is_none(),

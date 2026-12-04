@@ -286,7 +286,7 @@ async fn cyber_model_requires_available_guardian_before_escalation(
         .function_call_output_text("exec-cyber-call-denied")
         .expect("expected rejected tool output to be returned to the parent model");
     assert!(
-        output.contains("Guardian review is not supported in ASM"),
+        output.contains("Guardian review is not supported in SEN"),
         "{output}"
     );
     let file_error = test

@@ -1196,7 +1196,7 @@ pub async fn run_main(
     explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
 ) -> std::io::Result<AppExitInfo> {
     if cli.oss {
-        return Err(std::io::Error::other("--oss is unsupported in ASM"));
+        return Err(std::io::Error::other("--oss is unsupported in SEN"));
     }
     if cli.cloud.enabled || cli.cloud.environment.is_some() {
         return Err(std::io::Error::new(

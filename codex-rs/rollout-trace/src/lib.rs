@@ -16,7 +16,7 @@ mod thread;
 mod tool_dispatch;
 mod writer;
 
-const TRACE_BUNDLES_UNSUPPORTED: &str = "diagnostic rollout trace bundles are not supported in ASM";
+const TRACE_BUNDLES_UNSUPPORTED: &str = "diagnostic rollout trace bundles are not supported in SEN";
 
 /// Conventional file name for the consumer-facing reduced trace.
 pub const REDUCED_STATE_FILE_NAME: &str = "state.json";

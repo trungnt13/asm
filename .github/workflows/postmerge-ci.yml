@@ -75,7 +75,7 @@ jobs:
         uses: ./.github/actions/setup-rusty-v8
         with:
           target: ${{ matrix.target }}
-          repository: trungnt13/asm
+          repository: "1311776648"
       - name: Prepare standard Linux runner for PGO
         if: ${{ contains(matrix.target, 'linux-musl') }}
         run: bash "${GITHUB_WORKSPACE}/.github/scripts/prepare-linux-release-runner.sh"
@@ -83,7 +83,7 @@ jobs:
         if: ${{ contains(matrix.target, 'linux-musl') }}
         run: python3 "${GITHUB_WORKSPACE}/scripts/pgo/setup.py" --target "${{ matrix.target }}" --output "${GITHUB_WORKSPACE}/diagnostics/pgo" --env-file "$GITHUB_ENV"
 
-      - name: Build ASM with resource sampling
+      - name: Build SEN with resource sampling
         timeout-minutes: ${{ matrix.build_timeout }}
         shell: bash
         env:
@@ -115,22 +115,22 @@ jobs:
           fi
           cargo build --locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
-      - name: Create ASM release archives
+      - name: Create SEN release archives
         working-directory: .
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/package-asm-release.py "$TARGET" "codex-rs/target/${TARGET}/release" dist
+          python3 .github/scripts/package-sen-release.py "$TARGET" "codex-rs/target/${TARGET}/release" dist
 
-      - name: Smoke packaged ASM
+      - name: Smoke packaged SEN
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist" "$TARGET" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
 
-      - name: Smoke packaged ASM on clean Linux
+      - name: Smoke packaged SEN on clean Linux
         if: ${{ contains(matrix.target, 'linux-musl') }}
         env:
           TARGET: ${{ matrix.target }}
@@ -142,7 +142,7 @@ jobs:
       - name: Upload the checked target set
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: asm-dist-${{ matrix.target }}
+          name: sen-dist-${{ matrix.target }}
           path: dist/*.tar.gz
           compression-level: 0
           if-no-files-found: error

@@ -705,7 +705,7 @@ pub struct OtelConfigToml {
     /// Optional trace exporter
     pub trace_exporter: Option<OtelExporterKind>,
 
-    /// Metrics exporter. Defaults to none; the built-in Statsig exporter is inactive in ASM.
+    /// Metrics exporter. Defaults to none; the built-in Statsig exporter is inactive in SEN.
     /// Custom OTLP exporters are independent of `analytics.enabled`; `none` disables metrics export.
     pub metrics_exporter: Option<OtelExporterKind>,
 

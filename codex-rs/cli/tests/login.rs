@@ -214,7 +214,7 @@ fn login_status_rejects_configured_workload_identity() -> Result<()> {
                 "status",
             ]);
         command.assert().failure().stderr(contains(
-            "Workload identity authentication is unsupported in ASM",
+            "Workload identity authentication is unsupported in SEN",
         ));
     }
 

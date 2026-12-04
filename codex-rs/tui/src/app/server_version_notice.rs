@@ -63,7 +63,7 @@ impl App {
                     ServerVersionNoticeKind::Different => "≠",
                 };
             Some(format!(
-                "Service v{server} {comparison} ASM CLI v{client_version}{guidance}"
+                "Service v{server} {comparison} SEN CLI v{client_version}{guidance}"
             ))
         });
     }

@@ -5,7 +5,7 @@ use codex_protocol::shell_environment::OPENAI_SPIFFE_AUDIENCE_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_SPIFFE_ID_ENV_VAR;
 
 #[derive(Debug, thiserror::Error)]
-#[error("Workload identity authentication is unsupported in ASM")]
+#[error("Workload identity authentication is unsupported in SEN")]
 pub(super) struct WorkloadIdentitySessionError;
 
 /// Detects explicit workload identity selection so it cannot fall back to another credential.
