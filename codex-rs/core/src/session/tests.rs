@@ -11045,6 +11045,10 @@ async fn build_initial_context_adds_multi_agent_v2_subagent_usage_hint_as_develo
         .features
         .enable(Feature::TokenBudget)
         .expect("test config should allow token budget");
+    config
+        .features
+        .enable(Feature::ContextManagement)
+        .expect("test config should allow context management");
 
     let initial_context = build_initial_context(&session, &turn_context).await;
 
@@ -11427,6 +11431,7 @@ async fn build_initial_context_uses_retained_step_after_model_change() {
             Vec::new(),
             |config| {
                 config.features.enable(Feature::TokenBudget).unwrap();
+                config.features.enable(Feature::ContextManagement).unwrap();
                 config.features.enable(Feature::IncrementalTools).unwrap();
             },
         )

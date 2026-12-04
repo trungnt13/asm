@@ -6180,6 +6180,10 @@ impl Session {
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
         if turn_context.config.features.enabled(Feature::TokenBudget)
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::ContextManagement)
             && step_context
                 .settings
                 .model_info

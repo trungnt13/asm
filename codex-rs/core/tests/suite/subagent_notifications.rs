@@ -1739,10 +1739,12 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
             }
         }
         if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow feature update");
+            for feature in [Feature::ContextManagement, Feature::TokenBudget] {
+                config
+                    .features
+                    .enable(feature)
+                    .expect("test config should allow feature update");
+            }
             config.model_context_window = Some(128_000);
         }
         if matches!(selection, FullHistoryV2ModelSelection::ConfiguredDefault) {

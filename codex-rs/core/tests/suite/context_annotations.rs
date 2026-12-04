@@ -62,6 +62,7 @@ async fn first_request_item_types_roles_and_content_annotations() -> Result<()> 
             config.multi_agent_v2.multi_agent_mode_hint_text =
                 Some("Delegate independent work.".into());
             for feature in [
+                Feature::ContextManagement,
                 Feature::CurrentTimeReminder,
                 Feature::DeferredExecutor,
                 Feature::MultiAgentV2,

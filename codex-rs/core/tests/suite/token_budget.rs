@@ -228,6 +228,10 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
         })
         .build(&server)
         .await?;
@@ -257,11 +261,12 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
     Ok(())
 }
 
-#[test_case("features.token_budget.enabled = true"; "token_budget")]
-#[test_case("features.context_management.experimental_mode = true"; "experimental_mode")]
+#[test_case("features.token_budget.enabled = true", false; "token_budget")]
+#[test_case("features.context_management.experimental_mode = true", true; "experimental_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_guidance_precedes_standalone_context_window(
     activation: &'static str,
+    expect_context_window: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -310,12 +315,14 @@ async fn token_budget_guidance_precedes_standalone_context_window(
         "permissions.instructions",
         "tools.deferred_namespaces",
     ]));
-    assert!(request.has_content_kinds(&["token_budget.context_window"; 3]));
+    assert_eq!(
+        request.has_content_kinds(&["token_budget.context_window"; 3]),
+        expect_context_window
+    );
     let developer_texts = request.message_input_texts("developer");
     let context_window_index = developer_texts
         .iter()
-        .position(|text| text.starts_with(CONTEXT_WINDOW_OPEN_TAG))
-        .expect("context-window metadata should be present");
+        .position(|text| text.starts_with(CONTEXT_WINDOW_OPEN_TAG));
     let guidance_index = developer_texts
         .iter()
         .position(|text| {
@@ -324,7 +331,10 @@ async fn token_budget_guidance_precedes_standalone_context_window(
             )
         })
         .expect("context-window guidance should be present");
-    assert!(guidance_index < context_window_index);
+    assert_eq!(context_window_index.is_some(), expect_context_window);
+    if let Some(context_window_index) = context_window_index {
+        assert!(guidance_index < context_window_index);
+    }
 
     Ok(())
 }
@@ -467,7 +477,7 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
                 .iter()
                 .any(|name| name == "new_context")
         );
-        assert_eq!(token_budget_contexts(&request).len(), 1);
+        assert!(token_budget_contexts(&request).is_empty());
         let turn_metadata: Value = serde_json::from_str(
             &request
                 .header("x-codex-turn-metadata")
@@ -509,12 +519,13 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
         .await?;
 
     let request = response.single_request();
-    let token_budget_context = token_budget_contexts(&request);
-    assert_eq!(token_budget_context.len(), 1);
     assert!(
-        token_budget_context[0]
-            .starts_with(&format!("{CONTEXT_WINDOW_OPEN_TAG}\nAgent name: /root\n"))
+        tool_names(&request)
+            .iter()
+            .any(|name| name == "get_context_remaining"),
+        "model defaults should activate token budget"
     );
+    assert!(token_budget_contexts(&request).is_empty());
     let developer_texts = request.message_input_texts("developer");
     assert!(
         !developer_texts
@@ -775,7 +786,12 @@ async fn model_token_budget_defaults_do_not_enable_disabled_feature() -> Result<
         .await?;
 
     let request = response.single_request();
-    assert!(token_budget_contexts(&request).is_empty());
+    assert!(
+        !tool_names(&request)
+            .iter()
+            .any(|name| name == "get_context_remaining"),
+        "model defaults must not activate token budget when disabled"
+    );
     assert!(
         !request
             .message_input_texts("developer")
@@ -806,6 +822,10 @@ async fn token_budget_context_injects_plain_thread_hint_text(cached_subagent: bo
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
             let mut servers = config.mcp_servers.get().clone();
             servers.insert(
                 "notes".to_string(),
@@ -971,8 +991,7 @@ async fn token_budget_reminder_emits_after_crossing_compaction_threshold() -> Re
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
-    let initial_context = token_budget_contexts(&requests[0]);
-    assert_eq!(initial_context.len(), 1);
+    assert!(token_budget_contexts(&requests[0]).is_empty());
     let reminder = "Your context window is nearly exhausted (only 1000 tokens remaining) and will be compacted soon. Preserve any details needed to continue the task.";
     assert_eq!(
         requests[1]
@@ -982,7 +1001,7 @@ async fn token_budget_reminder_emits_after_crossing_compaction_threshold() -> Re
             .count(),
         1
     );
-    assert_eq!(token_budget_contexts(&requests[1]), initial_context);
+    assert!(token_budget_contexts(&requests[1]).is_empty());
 
     Ok(())
 }
@@ -1102,9 +1121,7 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
     );
 
     let remaining_context = "You have 6500 tokens left in this context window.".to_string();
-    let token_budgets = token_budget_contexts(&requests[1]);
-    assert_eq!(token_budgets.len(), 1);
-    token_budget_window_ids(&token_budgets[0], "/root");
+    assert!(token_budget_contexts(&requests[1]).is_empty());
     assert_eq!(
         requests[2].function_call_output_content_and_success(call_id),
         Some((Some(remaining_context), None))
@@ -1210,6 +1227,10 @@ async fn get_context_remaining_returns_unknown_when_threshold_is_unbounded() -> 
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
         })
         .build(&server)
         .await?;
@@ -1237,7 +1258,7 @@ async fn get_context_remaining_returns_unknown_when_threshold_is_unbounded() -> 
     Ok(())
 }
 
-#[test_case(false; "token_budget_only")]
+#[test_case(false; "without_client_developer_retention")]
 #[test_case(true; "with_client_developer_retention")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_context_uses_new_window_after_compaction(
@@ -1271,6 +1292,10 @@ async fn token_budget_context_uses_new_window_after_compaction(
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
             if retain_client_developer_messages {
                 config
                     .features
@@ -1404,7 +1429,7 @@ async fn token_budget_compaction_runs_compact_hooks() -> Result<()> {
     Ok(())
 }
 
-#[test_case(false; "token_budget_only")]
+#[test_case(false; "without_client_developer_retention")]
 #[test_case(true; "with_client_developer_retention")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_mid_turn_auto_compaction_summarizes_before_active_follow_up(
@@ -1455,6 +1480,10 @@ async fn token_budget_mid_turn_auto_compaction_summarizes_before_active_follow_u
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
             if retain_client_developer_messages {
                 config
                     .features
@@ -1574,6 +1603,10 @@ async fn token_budget_auto_compact_fallback_uses_buffer_until_new_context() -> R
                 .features
                 .enable(Feature::TokenBudget)
                 .expect("test config should allow token budget");
+            config
+                .features
+                .enable(Feature::ContextManagement)
+                .expect("test config should allow context management");
         })
         .build(&server)
         .await?;
