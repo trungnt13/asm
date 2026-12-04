@@ -23,7 +23,10 @@ pub(crate) enum ShutdownBehavior {
 
 pub(crate) fn init(
     config: Option<&ExecutorConfig>,
-) -> (impl Send + Sync, codex_exec_server::ExecServerTelemetry) {
+) -> (
+    impl Send + Sync + use<>,
+    codex_exec_server::ExecServerTelemetry,
+) {
     let fmt_layer = config
         .filter(|config| config.diagnostic_log_capture)
         .map(|_| {
