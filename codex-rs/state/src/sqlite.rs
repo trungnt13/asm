@@ -44,7 +44,7 @@ pub(crate) use auxiliary::AuxiliaryDb;
 pub(crate) use auxiliary::AuxiliaryDbKind;
 pub use busy_retry::SqlitePoolWriteExt;
 pub(crate) use busy_retry::SqliteWriteQueryExt;
-pub(crate) use busy_retry::retry_on_busy;
+pub use busy_retry::retry_on_busy;
 use connection::JournalModePolicy;
 use connection::connect_once;
 use validation::SqliteQuickCheckManager;

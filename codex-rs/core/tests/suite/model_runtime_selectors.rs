@@ -620,7 +620,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
             )
             .contains(&MULTI_AGENT_V2_NAMESPACE.to_string()),
         ),
-        (1, Some(MultiAgentVersion::V2), true)
+        (1, Some(version), true)
     );
 
     Ok(())

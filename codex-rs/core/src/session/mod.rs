@@ -972,6 +972,16 @@ impl Session {
     }
 
     async fn initialize(mut args: SessionSpawnArgs) -> CodexResult<(Arc<Self>, SessionIo)> {
+        if !args
+            .config
+            .config_layer_stack
+            .requirements()
+            .local_allowed()
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Local sessions are not allowed on this device.".to_string(),
+            ));
+        }
         let initial_provider = args.config.model_provider_id.clone();
         prepare_external_model_route(
             &mut args.config,
@@ -1398,9 +1408,7 @@ impl Session {
             None
         } else {
             config
-                .multi_agent_version_override(inherited.or(
-                    Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
-                ))
+                .multi_agent_version_override(inherited.or(model_info.multi_agent_version))
                 .or(inherited)
         };
         // Prefer configured instructions, then the saved session's, then the model default.
@@ -6014,9 +6022,7 @@ impl Session {
             return config.multi_agent_version_for_model(Some(multi_agent_version));
         }
 
-        let selected = config.multi_agent_version_for_model(
-            Config::compatible_model_multi_agent_version(model_info.multi_agent_version),
-        );
+        let selected = config.multi_agent_version_for_model(model_info.multi_agent_version);
 
         self.set_multi_agent_version_if_unset(selected)
     }

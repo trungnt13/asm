@@ -239,6 +239,11 @@ impl App {
                         .preparing(*id, self.threads.thread_event_channels.get(id))
             })
         {
+            if let Some(owner) = self.backend_registry.owner(id) {
+                self.threads
+                    .navigation_subscriptions
+                    .remove(&owner.thread(id));
+            }
             self.threads
                 .overview
                 .dispatched_requests
@@ -1121,6 +1126,14 @@ impl App {
             .threads
             .thread_event_channels
             .iter()
+            .filter(|(thread_id, channel)| {
+                self.app_server_backend_id.is_none_or(|displayed| {
+                    channel
+                        .backend_id
+                        .or_else(|| self.backend_registry.owner(**thread_id))
+                        .is_none_or(|owner| owner == displayed)
+                })
+            })
             .map(|(thread_id, channel)| (*thread_id, Arc::clone(&channel.store)))
             .collect();
 
@@ -1852,12 +1865,35 @@ impl App {
             session.reasoning_effort.clone(),
         );
         self.sync_agent_picker_thread(thread_id);
+        let parked = self
+            .app_server_backend_id
+            .or_else(|| self.backend_registry.owner(thread_id))
+            .and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)));
         let channel = self.ensure_thread_channel(thread_id);
-        {
-            let mut store = channel.store.lock().await;
-            store.set_session(session.clone(), turns.clone());
+        let mut snapshot = None;
+        if let Some(parked) = parked {
+            snapshot = parked.lock().await.resume_parked_turn(&session);
+            if snapshot.is_some() {
+                channel.store = parked;
+            }
+        }
+        if snapshot.is_none() {
+            channel
+                .store
+                .lock()
+                .await
+                .set_session(session.clone(), turns.clone());
         }
         self.activate_thread_channel(thread_id).await;
+        if let Some(snapshot) = snapshot {
+            let now = Instant::now();
+            self.recap.seed_from_turns(&turns, now);
+            self.schedule_recap_check(thread_id, now);
+            self.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
+            self.app_event_tx
+                .send(AppEvent::RestoreBackgroundTerminals(thread_id));
+            return self.finish_primary_session(thread_id).await;
+        }
         self.chat_widget
             .set_initial_user_message_submit_suppressed(/*suppressed*/ true);
         if !turns.is_empty() {
@@ -1909,6 +1945,10 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.finish_primary_session(thread_id).await
+    }
+
+    async fn finish_primary_session(&mut self, thread_id: ThreadId) -> Result<()> {
         let pending = std::mem::take(&mut self.pending_primary_events);
         for pending_event in pending {
             match pending_event {
@@ -2299,6 +2339,7 @@ impl App {
                 self.chat_widget.add_warning_message(warning);
             }
         } else {
+            self.skill_load_warnings.startup_complete = true;
             self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 // The per-file diagnostics already identify every affected skill.
                 history_cell::StartupWarningsCell::new(

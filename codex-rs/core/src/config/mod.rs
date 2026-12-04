@@ -1639,6 +1639,7 @@ impl From<&Config> for ImageGenerationSettings {
             provider: config.model_provider.clone(),
             http_client_factory: config.http_client_factory(),
             gif_enabled: config.features.image_generation_animation_enabled(),
+            per_environment_context: config.features.enabled(Feature::PerEnvironmentContext),
             deferred: config.features.defer_image_generation_enabled()
                 && !config
                     .code_mode
@@ -2003,19 +2004,6 @@ impl Config {
                     MultiAgentVersion::Disabled
                 }
             })
-    }
-
-    pub(crate) fn compatible_model_multi_agent_version(
-        preference: Option<MultiAgentVersion>,
-    ) -> Option<MultiAgentVersion> {
-        // Current stable stock Codex cannot read session metadata containing V3.
-        // Leave recorded V3 selections intact and delay catalog-driven V3 activation.
-        preference.map(|version| match version {
-            MultiAgentVersion::V3 => MultiAgentVersion::V2,
-            version @ (MultiAgentVersion::Disabled
-            | MultiAgentVersion::V1
-            | MultiAgentVersion::V2) => version,
-        })
     }
 
     pub(crate) fn multi_agent_version_for_model(

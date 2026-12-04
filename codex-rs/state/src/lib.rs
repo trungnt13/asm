@@ -48,6 +48,7 @@ pub use runtime::StateRuntime;
 pub use sqlite::DiagnosticLogCapture;
 pub use sqlite::SqliteConfig;
 pub use sqlite::SqlitePoolWriteExt;
+pub use sqlite::retry_on_busy as retry_on_sqlite_busy;
 
 pub use audit::ThreadStateAuditRow;
 pub use audit::read_thread_rollout_paths;
