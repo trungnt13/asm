@@ -318,7 +318,7 @@ pub const ALLOW_LOCAL_BINDING_ENV_KEY: &str = "CODEX_NETWORK_ALLOW_LOCAL_BINDING
 const WINDOWS_SANDBOX_PROXY_PORTS_ENV_KEY: &str = "CODEX_WINDOWS_SANDBOX_PROXY_PORTS";
 const ELECTRON_GET_USE_PROXY_ENV_KEY: &str = "ELECTRON_GET_USE_PROXY";
 const NODE_USE_ENV_PROXY_ENV_KEY: &str = "NODE_USE_ENV_PROXY";
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const GIT_SSH_COMMAND_ENV_KEY: &str = "GIT_SSH_COMMAND";
 pub const PROXY_ENV_KEYS: &[&str] = &[
     PROXY_ACTIVE_ENV_KEY,
@@ -412,11 +412,6 @@ pub const DEFAULT_NO_PROXY_VALUE: &str = concat!(
 
 #[cfg(target_os = "macos")]
 pub const CODEX_PROXY_GIT_SSH_COMMAND_MARKER: &str = "CODEX_PROXY_GIT_SSH_COMMAND=1 ";
-#[cfg(target_os = "macos")]
-const CODEX_PROXY_GIT_SSH_COMMAND_PREFIX: &str =
-    "CODEX_PROXY_GIT_SSH_COMMAND=1 ssh -o ProxyCommand='nc -X 5 -x ";
-#[cfg(target_os = "macos")]
-const CODEX_PROXY_GIT_SSH_COMMAND_SUFFIX: &str = " %h %p'";
 
 pub fn proxy_url_env_value<'a>(
     env: &'a HashMap<String, String>,
@@ -433,12 +428,6 @@ pub fn has_proxy_url_env_vars(env: &HashMap<String, String>) -> bool {
     PROXY_URL_ENV_KEYS
         .iter()
         .any(|key| proxy_url_env_value(env, key).is_some_and(|value| !value.trim().is_empty()))
-}
-
-#[cfg(target_os = "macos")]
-fn is_codex_proxy_git_ssh_command(command: &str) -> bool {
-    command.starts_with(CODEX_PROXY_GIT_SSH_COMMAND_PREFIX)
-        && command.ends_with(CODEX_PROXY_GIT_SSH_COMMAND_SUFFIX)
 }
 
 impl NetworkProxy {
