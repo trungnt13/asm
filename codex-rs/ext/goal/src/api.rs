@@ -5,6 +5,8 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::Weak;
 
+use codex_core::CodexThread;
+use codex_extension_api::ExtensionFuture;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadGoal;
@@ -13,6 +15,7 @@ use codex_protocol::protocol::ThreadGoalUpdatedEvent;
 use codex_protocol::protocol::validate_thread_goal_objective;
 use codex_rollout::RolloutItem;
 
+use crate::runtime::GoalContinuationCheck;
 use crate::runtime::GoalDaybreakSelection;
 use crate::runtime::GoalRuntimeHandle;
 use crate::runtime::PreviousGoalSnapshot;
@@ -85,14 +88,31 @@ impl GoalSetOutcome {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct GoalService {
     runtimes: Mutex<HashMap<String, Weak<GoalRuntimeHandle>>>,
+    pub(crate) continuation_check: Option<Arc<GoalContinuationCheck>>,
+}
+
+impl fmt::Debug for GoalService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoalService").finish_non_exhaustive()
+    }
 }
 
 impl GoalService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Applies host admission before automatic goal turns.
+    /// A rejection leaves the persisted goal unchanged.
+    pub fn with_continuation_check(
+        mut self,
+        check: impl Fn(&CodexThread) -> ExtensionFuture<'_, std::io::Result<()>> + Send + Sync + 'static,
+    ) -> Self {
+        self.continuation_check = Some(Arc::new(check));
+        self
     }
 
     /// Restores persisted goal state into the registered runtime for `thread_id`.

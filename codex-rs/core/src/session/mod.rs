@@ -688,6 +688,12 @@ pub(crate) fn prepare_external_model_route(
                 .as_deref()
                 .is_some_and(|target| target != saved)
         });
+    if !forks_to_other_model && let Some(model) = latest_model {
+        config
+            .config_layer_stack
+            .requirements_toml()
+            .check_native_model(model)?;
+    }
     if let Some(saved_provider) = history
         .get_session_meta()
         .and_then(|meta| meta.model_provider.as_deref())

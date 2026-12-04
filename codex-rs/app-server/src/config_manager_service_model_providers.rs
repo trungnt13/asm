@@ -102,6 +102,7 @@ impl ConfigManager {
             && !catalog_model_provider_defaults().contains_key(provider_id.as_str())
             && !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
         {
+            super::check_provider_selection(&layers, &provider_id)?;
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigValidationError,
                 format!("Model provider `{provider_id}` is not configured."),
@@ -172,6 +173,7 @@ impl ConfigManager {
                     .copied()
                     .filter(|id| configured.is_none_or(|table| !table.contains_key(*id))),
             )
+            .filter(|id| layers.requirements_toml().allows_model_provider(id))
             .collect();
         let data = ids
             .into_iter()
@@ -274,7 +276,8 @@ pub(super) fn field_is_writable(
     let Some(user) = writable_user_layer else {
         return false;
     };
-    if id.is_empty()
+    if layers.requirements_toml().allowed_model_providers.is_some()
+        || id.is_empty()
         || layers
             .requirements_toml()
             .model_providers

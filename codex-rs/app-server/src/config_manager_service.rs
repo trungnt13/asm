@@ -312,6 +312,11 @@ impl ConfigManager {
             }
             if !value.is_null() {
                 match segments.as_slice() {
+                    [segment] if segment == "model_provider" => {
+                        if let Some(id) = value.as_str() {
+                            check_provider_selection(layers, id)?;
+                        }
+                    }
                     [segment] if segment == "profile" => {
                         return Err(ConfigManagerError::write(
                             ConfigWriteErrorCode::ConfigValidationError,
@@ -856,6 +861,18 @@ fn toml_value_to_value(value: &TomlValue) -> anyhow::Result<toml_edit::Value> {
             Ok(toml_edit::Value::InlineTable(inline))
         }
     }
+}
+
+fn check_provider_selection(layers: &ConfigLayerStack, id: &str) -> Result<(), ConfigManagerError> {
+    layers
+        .requirements_toml()
+        .check_model_provider(id)
+        .map_err(|err| {
+            ConfigManagerError::write(
+                ConfigWriteErrorCode::ConfigRequirementReadonly,
+                err.to_string(),
+            )
+        })
 }
 
 fn validate_config(value: &TomlValue) -> anyhow::Result<ConfigToml> {

@@ -80,6 +80,9 @@ impl Config {
         model: &str,
     ) -> io::Result<SubagentModelRoute<'_>> {
         if crate::external_runtime::is_native_model(model) {
+            self.config_layer_stack
+                .requirements_toml()
+                .check_native_model(model)?;
             return Ok(SubagentModelRoute::NativeRuntime);
         }
         if let Some(provider_id) = self.external_models.provider_for_model(model) {
@@ -151,6 +154,11 @@ impl Config {
     }
 
     pub fn apply_external_model_provider(&mut self) -> io::Result<()> {
+        if let Some(model) = self.model.as_deref() {
+            self.config_layer_stack
+                .requirements_toml()
+                .check_native_model(model)?;
+        }
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
         }
@@ -238,6 +246,9 @@ impl Config {
                 "Selected model conflicts with the required model provider",
             ));
         }
+        self.config_layer_stack
+            .requirements_toml()
+            .check_model_provider(provider_id)?;
         let provider = self.model_providers.get(provider_id).ok_or_else(|| {
             io::Error::other(format!("Model provider `{provider_id}` is not configured"))
         })?;

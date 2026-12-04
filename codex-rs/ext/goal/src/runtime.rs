@@ -10,6 +10,7 @@ use codex_core::StartIfIdleSubmission;
 use codex_core::ThreadManager;
 use codex_core::TurnStartOptions;
 use codex_core::cyber_access_program::ContinuationCyberAccessProgram;
+use codex_extension_api::ExtensionFuture;
 use codex_protocol::ThreadId;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadGoal;
@@ -37,7 +38,11 @@ pub(crate) struct GoalRuntimeConfig {
     pub(crate) tools_available_for_thread: bool,
     pub(crate) tools_visible_for_thread: bool,
     pub(crate) root_accounting_state: Option<Arc<GoalAccountingState>>,
+    pub(crate) continuation_check: Option<Arc<GoalContinuationCheck>>,
 }
+
+pub(crate) type GoalContinuationCheck =
+    dyn Fn(&CodexThread) -> ExtensionFuture<'_, std::io::Result<()>> + Send + Sync;
 
 pub(crate) enum ActiveGoalStopReason {
     TurnError,
@@ -58,6 +63,7 @@ struct GoalRuntimeInner {
     enabled: AtomicBool,
     tools_available_for_thread: bool,
     tools_visible_for_thread: bool,
+    continuation_check: Option<Arc<GoalContinuationCheck>>,
     goal_state_lock: Semaphore,
     daybreak: Mutex<Option<(String, GoalDaybreakPreference)>>,
 }
@@ -125,6 +131,7 @@ impl GoalRuntimeHandle {
                 enabled: AtomicBool::new(config.enabled),
                 tools_available_for_thread: config.tools_available_for_thread,
                 tools_visible_for_thread: config.tools_visible_for_thread,
+                continuation_check: config.continuation_check,
                 goal_state_lock: Semaphore::new(/*permits*/ 1),
                 daybreak: Mutex::new(None),
             }),
@@ -577,32 +584,38 @@ impl GoalRuntimeHandle {
             Some(GoalDaybreakSelection::Saved(snapshot)) => Some(snapshot),
             None => None,
         };
-        match thread
-            .start_goal_turn_if_idle(
-                request.on_start(TurnStartOptions {
-                    turn_trigger: Some("goal".to_string()),
-                    ..start_options
-                }),
-                snapshot,
-            )
-            .await
+        if let Some(check) = &self.inner.continuation_check
+            && let Err(error) = check(&thread).await
         {
-            Ok(StartIfIdleSubmission::Started { turn_id, .. }) => {
-                // Turn-stop evaluation takes the same permit, so even a fast response
-                // cannot finish before this host-admitted continuation is identified.
-                self.inner.accounting_state.mark_goal_continuation(turn_id);
-            }
-            Ok(StartIfIdleSubmission::NotSubmitted { reason }) => {
-                tracing::debug!(
-                    ?reason,
-                    "skipping goal continuation because automatic idle work was rejected"
-                );
-            }
-            Err(error) => {
-                tracing::debug!(
-                    %error,
-                    "skipping goal continuation because turn input submission failed"
-                );
+            tracing::warn!(thread_id = %self.thread_id(), %error, "goal continuation blocked by admission");
+        } else {
+            match thread
+                .start_goal_turn_if_idle(
+                    request.on_start(TurnStartOptions {
+                        turn_trigger: Some("goal".to_string()),
+                        ..start_options
+                    }),
+                    snapshot,
+                )
+                .await
+            {
+                Ok(StartIfIdleSubmission::Started { turn_id, .. }) => {
+                    // Turn-stop evaluation takes the same permit, so even a fast response
+                    // cannot finish before this host-admitted continuation is identified.
+                    self.inner.accounting_state.mark_goal_continuation(turn_id);
+                }
+                Ok(StartIfIdleSubmission::NotSubmitted { reason }) => {
+                    tracing::debug!(
+                        ?reason,
+                        "skipping goal continuation because automatic idle work was rejected"
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        %error,
+                        "skipping goal continuation because turn input submission failed"
+                    );
+                }
             }
         }
 

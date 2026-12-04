@@ -1758,7 +1758,7 @@ impl ConfigBuilder {
     pub async fn build_with_override_resolution(
         self,
         resolve_overrides: impl FnOnce(
-            &ConfigToml,
+            &mut ConfigToml,
             &mut ConfigOverrides,
             &ConfigLayerStack,
             &ExternalModels,
@@ -1770,7 +1770,7 @@ impl ConfigBuilder {
     async fn build_inner(
         self,
         resolve_overrides: impl FnOnce(
-            &ConfigToml,
+            &mut ConfigToml,
             &mut ConfigOverrides,
             &ConfigLayerStack,
             &ExternalModels,
@@ -1819,10 +1819,10 @@ impl ConfigBuilder {
                 .unwrap_or(&codex_config::NoopThreadConfigLoader),
         )
         .await?;
-        let config_toml = config_toml_from_layers(&config_layer_stack).await?;
+        let mut config_toml = config_toml_from_layers(&config_layer_stack).await?;
         let external_models = external_models_from_config(&config_toml)?;
         resolve_overrides(
-            &config_toml,
+            &mut config_toml,
             &mut harness_overrides,
             &config_layer_stack,
             &external_models,
@@ -2978,6 +2978,7 @@ pub struct ConfigOverrides {
     /// and current requirements take priority.
     pub persisted_permission_profile: Option<PermissionProfile>,
     pub model_provider: Option<String>,
+    pub allow_unavailable_provider_for_startup: bool,
     pub service_tier: Option<Option<String>>,
     pub codex_self_exe: Option<PathBuf>,
     pub codex_linux_sandbox_exe: Option<PathBuf>,
@@ -3764,10 +3765,10 @@ impl Config {
         // Packaged defaults supply a URL even when no override was configured.
         let chatgpt_base_url_is_explicit =
             config_layer_stack.requirements().chatgpt_base_url.is_some()
-                || config_layer_stack
+                || cfg.chatgpt_base_url.is_some() && config_layer_stack
                     .layers_high_to_low()
                     .find(|layer| layer.config.get("chatgpt_base_url").is_some())
-                    .map_or(cfg.chatgpt_base_url.is_some(), |layer| {
+                    .is_none_or(|layer| {
                         !matches!(layer.name, ConfigLayerSource::PackagedDefaults { .. })
                     });
         // Destructure every field to ensure ConfigRequirements additions are
@@ -3782,6 +3783,7 @@ impl Config {
             log_dir: _,
             model_catalog_json: _,
             model_provider: _,
+            allowed_model_providers: _,
             model_providers: _,
             check_for_update_on_startup: _,
             allow_login_shell: _,
@@ -3826,6 +3828,7 @@ impl Config {
             persisted_permission_profile_id,
             persisted_permission_profile,
             model_provider,
+            allow_unavailable_provider_for_startup,
             service_tier: service_tier_override,
             codex_self_exe,
             codex_linux_sandbox_exe,
@@ -4449,12 +4452,46 @@ impl Config {
             }
         }
 
+        model_providers.retain(|id, _| requirements_toml.allows_model_provider(id));
         let base_model_provider_id = cfg
             .model_provider
             .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
-        let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
+        let required_provider = config_layer_stack.required_model_provider();
+        let explicit_provider = model_provider.is_some() || config_layer_stack
+            .layers_high_to_low()
+            .any(|layer| is_session_layer(&layer.name) && layer.config.get("model_provider").is_some());
+        let mut model_provider_id = required_provider.map(str::to_owned)
             .or(model_provider)
             .unwrap_or_else(|| base_model_provider_id.clone());
+        if requirements_toml.allowed_model_providers.is_some()
+            && !explicit_provider
+            && required_provider.is_none()
+            && !codex_model_provider_info::is_removed_cloud_provider_id(&model_provider_id)
+            && !requirements_toml.allows_model_provider(&model_provider_id)
+            && let Some(bound) = model.as_deref().or(cfg.model.as_deref())
+                .and_then(|model| external_models.provider_for_model(model))
+        {
+            model_provider_id = bound.to_owned();
+        }
+        let provider_admission = requirements_toml.check_model_provider(&model_provider_id);
+        let provider_unavailable = provider_admission.is_err();
+        let admission = provider_admission.and_then(|()| {
+            if let Some(model) = model.as_deref().or(cfg.model.as_deref()) {
+                requirements_toml.check_native_model(model)?;
+                if let Some(provider_id) = external_models.provider_for_model(model) {
+                    requirements_toml.check_model_provider(provider_id)?;
+                }
+            }
+            Ok(())
+        });
+        let unavailable_for_startup = match admission {
+            Ok(()) => false,
+            Err(error) if allow_unavailable_provider_for_startup => {
+                startup_warnings.push(error.to_string());
+                true
+            }
+            Err(error) => return Err(error),
+        };
         // Preserve retired selections for config reads and resume without registering a runnable
         // provider or silently selecting OpenAI when loading an old config.
         let retired_provider_name = match model_provider_id.as_str() {
@@ -4463,7 +4500,9 @@ impl Config {
             GCP_PROVIDER_ID => Some(GCP_PROVIDER_NAME),
             _ => None,
         };
-        let model_provider = if let Some(name) = retired_provider_name {
+        let model_provider = if provider_unavailable {
+            ModelProviderInfo::default()
+        } else if let Some(name) = retired_provider_name {
             ModelProviderInfo {
                 name: name.to_string(),
                 ..Default::default()
@@ -5440,7 +5479,9 @@ impl Config {
             tracing::warn!("{message}");
             config.startup_warnings.push(message.to_string());
         }
-        config.apply_external_model_provider()?;
+        if !unavailable_for_startup {
+            config.apply_external_model_provider()?;
+        }
         Ok(config)
         }
         .boxed()

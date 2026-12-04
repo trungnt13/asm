@@ -34,6 +34,16 @@ impl WorkspaceRoutingContext {
         self.session = Some(Arc::new(session));
         self
     }
+
+    pub fn managed_inference_allowlist_active(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session
+                .config_layer_stack
+                .requirements_toml()
+                .allowed_model_providers
+                .is_some()
+        })
+    }
 }
 
 /// Changes only the origin of requests to the selected ChatGPT backend.
