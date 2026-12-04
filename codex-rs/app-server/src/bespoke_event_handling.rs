@@ -3615,6 +3615,7 @@ mod tests {
                     &EventMsg::RawResponseCompleted(
                         codex_protocol::protocol::RawResponseCompletedEvent {
                             response_id: response_id.into(),
+                            guardian: None,
                             token_usage: Some(codex_protocol::protocol::TokenUsage {
                                 input_tokens,
                                 total_tokens: input_tokens,

@@ -208,6 +208,7 @@ nickname_candidates = ["Noether"]
             description: Some("Role metadata from file".to_string()),
             config_file: Some(role_config_path),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
+            fork_turns: None,
         }
     );
 
@@ -486,6 +487,7 @@ nickname_candidates = ["Atlas"]
             description: Some("Research role".to_string()),
             config_file: Some(researcher_path),
             nickname_candidates: Some(vec!["Hypatia".to_string(), "Noether".to_string()]),
+            fork_turns: None,
         }
     );
     assert_eq!(
@@ -494,6 +496,7 @@ nickname_candidates = ["Atlas"]
             description: Some("Review role".to_string()),
             config_file: Some(reviewer_path),
             nickname_candidates: Some(vec!["Atlas".to_string()]),
+            fork_turns: None,
         }
     );
 
@@ -684,6 +687,7 @@ model = "gpt-5.2"
             description: Some("Research role from file".to_string()),
             config_file: Some(standalone_agents_dir.join("researcher.toml")),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
+            fork_turns: None,
         }
     );
     assert_eq!(
@@ -692,6 +696,7 @@ model = "gpt-5.2"
             description: Some("Critic role from config".to_string()),
             config_file: Some(home_agents_dir.join("critic.toml")),
             nickname_candidates: Some(vec!["Ada".to_string()]),
+            fork_turns: None,
         }
     );
     assert_eq!(
@@ -760,6 +765,7 @@ model = "gpt-5-mini"
             description: Some("Research role from config".to_string()),
             config_file: Some(standalone_agents_dir.join("researcher.toml")),
             nickname_candidates: Some(vec!["Hypatia".to_string()]),
+            fork_turns: None,
         }
     );
 

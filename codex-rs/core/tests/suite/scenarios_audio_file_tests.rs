@@ -82,8 +82,6 @@ async fn uploaded_audio_survives_follow_up_and_resume() -> Result<()> {
     Ok(())
 }
 
-/// The model calls a registered tool directly or via Code Mode. Both persist the store's ID.
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AudioAtCompaction {
     Available,

@@ -6,6 +6,7 @@ use super::*;
 use crate::bespoke_event_handling::apply_bespoke_event_handling;
 use crate::outgoing_message::OutgoingEnvelope;
 use crate::outgoing_message::OutgoingMessage;
+use crate::thread_status::ThreadWatchManager;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use codex_app_server_protocol::ThreadQueueAddParams;
 use codex_app_server_protocol::ThreadQueueStartParams;
@@ -217,6 +218,7 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
 
     let state = processor.thread_state_manager.thread_state(thread_id).await;
     let outgoing = ThreadScopedOutgoingMessageSender::new(outgoing, vec![connection_id], thread_id);
+    let thread_watch_manager = ThreadWatchManager::new();
     let mut receive = || match rx.try_recv().expect("terminal event already processed") {
         OutgoingEnvelope::ToConnection { message, .. } => message,
         other => panic!("unexpected outgoing message {other:?}"),
@@ -237,7 +239,7 @@ async fn interrupt_reply_waits_for_the_requested_turn(queued: bool) -> anyhow::R
             Some(test.thread_store.clone()),
             outgoing.clone(),
             state.clone(),
-            processor.thread_watch_manager.clone(),
+            thread_watch_manager.clone(),
         )
         .await;
         assert!(

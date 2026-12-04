@@ -1476,6 +1476,7 @@ pub(crate) async fn logout_configured_account(
                 (
                     profile.idp.credential_name(scope),
                     profile.idp.issuer.clone(),
+                    config.mcp_oauth_credentials_store_mode,
                     config.auth_keyring_backend_kind(),
                 )
             })
@@ -1484,10 +1485,14 @@ pub(crate) async fn logout_configured_account(
     // Retain the credential lock through primary logout. Otherwise a second
     // process can commit after deletion but before the account is removed.
     let enterprise_guard =
-        if let Some((credential_name, issuer, keyring_backend)) = enterprise_grant {
-            EnterpriseOAuthCredentialGuard::acquire(&credential_name, &issuer, keyring_backend)
-                .await
-                .map(Some)
+        if let Some((credential_name, issuer, store_mode, keyring_backend)) = enterprise_grant {
+            EnterpriseOAuthCredentialGuard::acquire_for_logout(
+                &credential_name,
+                &issuer,
+                store_mode,
+                keyring_backend,
+            )
+            .await
         } else {
             Ok(None)
         };

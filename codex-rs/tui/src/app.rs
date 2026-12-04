@@ -204,6 +204,7 @@ mod agent_status_feed;
 #[cfg(any(unix, windows))]
 mod agents_overview;
 mod agents_overview_actions;
+mod agents_overview_archive;
 mod agents_overview_details;
 pub(crate) mod agents_overview_discovery;
 mod agents_overview_threads;
@@ -1460,7 +1461,16 @@ impl App {
                         .chat_widget
                         .handle_paste_burst_tick(tui.frame_requester())
                     {
-                        tui.defer_screen_size(screen_size);
+                        // Paint only. Defer modals and editor handoff until the key is committed.
+                        // Keep the Windows console idle until classification. Painting between a
+                        // pasted first letter and Enter can cause premature submission in conhost.
+                        if !cfg!(windows) && idle_draw && self.chat_widget.prepare_typing_preview()
+                        {
+                            self.render_chat_widget_frame(tui, screen_size)?;
+                            self.chat_widget.finish_typing_preview();
+                        } else {
+                            tui.defer_screen_size(screen_size);
+                        }
                         return Ok(AppRunControl::Continue);
                     }
                     // Allow widgets to process any pending timers before rendering.
