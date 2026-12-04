@@ -200,17 +200,17 @@ async fn build_prompt_input_includes_context_and_user_message() -> Result<()> {
             request_input
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| {
-                    item["role"] == "developer"
-                        && item["content"].as_array().is_some_and(|content| {
-                            content
-                                .iter()
-                                .any(|part| part["text"] == "Audit base instructions")
-                        })
+                .flat_map(|(index, item)| {
+                    item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .filter(|(_, part)| part["text"] == "Audit base instructions")
+                        .map(move |(part_index, _)| (index, part_index, &item["role"]))
                 })
-                .map(|(index, _)| index)
                 .collect::<Vec<_>>(),
-            vec![usize::from(use_responses_lite)]
+            vec![(usize::from(use_responses_lite), 0, &json!("developer"))]
         );
         let tools = if use_responses_lite {
             assert!(request.get("tools").is_none());
