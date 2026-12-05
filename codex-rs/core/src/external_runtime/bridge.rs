@@ -123,19 +123,21 @@ impl ExternalMessageBridge {
                 .route("/call", post(serve_json))
         }
         .with_state(Arc::clone(&state));
-        let descriptor = json!({"url":format!("http://{}",state.authority), "token":state.token,
-            "unboundedCalls":true,
-            "timeoutMs":u64::try_from(max_wait.saturating_mul(ADMITTED_REQUESTS).saturating_add(TOOL_TIMEOUT_MARGIN).as_millis()).unwrap_or(u64::MAX)});
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new();
-        file.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            file.mode(0o600);
+        if runtime != NativeRuntime::Agy {
+            let descriptor = json!({"url":format!("http://{}",state.authority), "token":state.token,
+                "unboundedCalls":true,
+                "timeoutMs":u64::try_from(max_wait.saturating_mul(ADMITTED_REQUESTS).saturating_add(TOOL_TIMEOUT_MARGIN).as_millis()).unwrap_or(u64::MAX)});
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new();
+            file.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                file.mode(0o600);
+            }
+            file.open(directory.path().join("descriptor.json"))?
+                .write_all(&serde_json::to_vec(&descriptor)?)?;
         }
-        file.open(directory.path().join("descriptor.json"))?
-            .write_all(&serde_json::to_vec(&descriptor)?)?;
         if runtime == NativeRuntime::ClaudeCode {
             std::fs::create_dir(directory.path().join(".claude-plugin"))?;
             std::fs::create_dir(directory.path().join("hooks"))?;
@@ -185,12 +187,13 @@ impl ExternalMessageBridge {
         self.directory.path()
     }
 
-    pub(super) fn agy_mcp_server(&self) -> Value {
-        json!({
-            "name": "asm", "type": "http", "url": format!("http://{}/mcp", self.state.authority),
-            "_meta": {"antigravity": {"forceAllToolsEager": true}},
-            "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.state.token)}]
-        })
+    pub(super) fn agy_mcp_config(&self) -> Value {
+        json!({"mcpServers": {"asm": {
+            "serverUrl": format!("http://{}/mcp", self.state.authority),
+            "headers": {"Authorization": format!("Bearer {}", self.state.token)},
+            "enabledTools": mcp::CODE_MODE_TOOLS,
+            "tools": {"exec": {"eager": true}, "wait": {"eager": true}}
+        }}})
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
@@ -242,7 +245,10 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        self.publish_tools(&step).await?;
+        // AGY discovers its tools during print startup, before binding the committed turn.
+        if self.state.runtime != NativeRuntime::Agy {
+            self.publish_tools(&step).await?;
+        }
         let mut turn = self.state.turn.lock().await;
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");

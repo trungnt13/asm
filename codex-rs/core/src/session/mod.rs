@@ -776,7 +776,7 @@ impl Session {
             !config
                 .features
                 .enabled(Feature::CodeModeOnlyStrictThirdPartyTools),
-            "Antigravity uses a best-effort tool hook and cannot enforce strict Code Mode Only"
+            "Antigravity print mode cannot enforce strict Code Mode Only"
         );
         anyhow::ensure!(
             turn.initial_settings.approval_policy() == AskForApproval::Never

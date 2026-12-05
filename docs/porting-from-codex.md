@@ -409,7 +409,15 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 - Require stream-json result then session-idle completion. Verified protocol target: 2.1.296; queued delivery/background continuation: 2.1.309. Revalidate upgrades.
 - Require bounded real Claude-main and SEN-parent/Claude-child checks with the intended installed CLI. For Desktop tools, validate in Desktop. Use the cheapest suitable live model. Do not replace installed binaries or global profiles for tests. Distinguish verified SEN capabilities, provider-only behavior, and untested lifecycle behavior.
 
-For Antigravity, use official ACP with native personal sign-in for explicit `agy/gemini-*` models. Reuse SEN's bridge for Code Mode, checkpoints, and portable handoffs. Never replay uncertain turns or use API billing. Use a private pre-tool hook to deny all tools except SEN exec and wait. This is best-effort, not a sandbox: reject strict Code Mode Only, managed execution, and restricted threads. Use native `/compact` only after the current ACP worker advertises it. If a cold resume has not advertised it yet, send a normal message first. Do not infer automatic events. Native AGY models cannot be selected or inherited by subagents; choose a supported child model.
+### Antigravity thread runtime
+
+Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Reuse the personal native login by symlinking only `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` for the lifetime of the print process. AGY owns login reads, writes, and refresh; SEN checks the login type without extracting or copying token values. Remove only the private link or a local replacement, never the source. Clear leftover private login state before a new turn after a crash. Keyring-only and enterprise logins are not supported by this path.
+
+Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Supply SEN instructions through the generated agent. SEN tools still run in the chat's actual environment.
+
+- Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
+- The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require a saved Full Access main chat without Guardian, managed execution, or strict Code Mode Only. Native AGY models cannot be selected or inherited by subagents.
+- Print accepts text only. Do not expose native manual compaction. Preserve completed print conversations at the exact SEN input boundary and never replay an uncertain turn. Older AGY threads remain readable but need a new chat for inference. Provide portable handoffs without loading an old native conversation.
 
 ### Cursor Agent thread runtime
 

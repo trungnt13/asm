@@ -46,8 +46,8 @@ use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::CursorEffortRejected;
-use codex_external_runtime::CursorRunFailed;
 use codex_external_runtime::ExternalTurnFailure;
+use codex_external_runtime::NativeRunFailed;
 use codex_history::RolloutItem;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ResponseItem;
@@ -76,10 +76,10 @@ pub(crate) fn is_native_model(model: &str) -> bool {
 #[tracing::instrument(skip_all)]
 pub(crate) async fn abort(session: &Session) {
     let preserve = match RuntimeLease::take(&session.external_runtime) {
-        Ok(lease) => lease
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.foreground_idle),
+        Ok(lease) => lease.runtime.as_ref().is_some_and(|runtime| {
+            // An AGY runtime can own a staged print process even before input is committed.
+            runtime.foreground_idle && !matches!(&runtime.runtime, RuntimeProcess::Agy(_))
+        }),
         Err(error) => {
             tracing::warn!(%error, "Native abort could not inspect runtime");
             false
@@ -186,7 +186,7 @@ async fn run_turn_start(
     }
     let result = match continuation {
         Some(continuation) => continuation::run(&session, &turn, continuation, &cancellation).await,
-        None => run_conversation(&session, &turn, Some(&mut input), &cancellation).await,
+        None => run_conversation(&session, &turn, &mut input, &cancellation).await,
     };
     let failure = result
         .as_ref()
@@ -284,32 +284,12 @@ fn bound_auto_compact_window(
 }
 
 #[tracing::instrument(skip_all)]
-pub(crate) async fn compact_agy(
-    session: &Arc<Session>,
-    turn: &Arc<TurnContext>,
-    cancellation: &CancellationToken,
-) -> SessionTaskResult {
-    if let Err(error) = run_conversation(session, turn, /*prompt*/ None, cancellation).await {
-        abort(session).await;
-        return Err(if cancellation.is_cancelled() {
-            CodexErr::TurnAborted
-        } else {
-            CodexErr::InvalidRequest(format!("Antigravity compaction: {error:#}"))
-        });
-    }
-    Ok(None)
-}
-
-#[tracing::instrument(skip_all)]
 async fn run_conversation(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
-    prompt: Option<&mut Vec<TurnInput>>,
+    input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
-    let compact = prompt.is_none();
-    let mut empty = Vec::new();
-    let input = prompt.unwrap_or(&mut empty);
     let settings = &turn.initial_settings;
     let (native_runtime, _) = NativeRuntime::for_model(&settings.model_info.slug)
         .context("not a native runtime model")?;
@@ -390,7 +370,7 @@ async fn run_conversation(
         if cancellation.is_cancelled() {
             bail!("turn interrupted");
         }
-        let needs_pending_input = !compact && input.is_empty();
+        let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
             let mut items = context::submitted_additional_context(session, turn, &context);
             items.append(input);
@@ -419,7 +399,7 @@ async fn run_conversation(
             && matches!(runtime.linkage, Linkage::Saved)
             && match &mut runtime.runtime {
                 RuntimeProcess::Cursor(process) => process.has_exited()?,
-                RuntimeProcess::Agy(process) => process.has_exited()?,
+                RuntimeProcess::Agy(_) => false,
                 RuntimeProcess::Claude(_) => false,
             }
         {
@@ -479,6 +459,11 @@ async fn run_conversation(
                 .open(directory.join(format!("{}.lock", session.thread_id())))?;
             lock.try_lock()
                 .context("native session is already owned by another SEN process")?;
+            if agy {
+                codex_external_runtime::AgyRuntime::clear_stale_login(
+                    &checkpoint_path.with_extension("agy-workspace"),
+                )?;
+            }
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
             let (mut checkpoint, session_start, linkage) = match (
@@ -505,7 +490,6 @@ async fn run_conversation(
                     (checkpoint, resume, Linkage::Saved)
                 }
                 (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                    anyhow::ensure!(!compact, "there is no saved native conversation to compact");
                     let inherited = portable::inherited_prefix(original_history.annotated_items())?;
                     let local = original_history.raw_items().skip(inherited.len());
                     let previous_input = local.clone().filter(|item| {
@@ -555,7 +539,7 @@ async fn run_conversation(
                     };
                     (
                         Checkpoint {
-                            format_version: 3,
+                            format_version: Checkpoint::format_version_for(native_runtime),
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
                             auto_compact_window,
@@ -567,6 +551,7 @@ async fn run_conversation(
                             input_prefix: input_prefix(&messages[..input_count])?,
                             fork_point: None,
                             cursor_checkpoint: None,
+                            agy_usage: agy.then(Default::default),
                         },
                         SessionStart::New { id },
                         linkage,
@@ -600,8 +585,7 @@ async fn run_conversation(
                     "Saved history extends beyond the native checkpoint; refusing to replay input. Start a new chat; saved history remains readable."
                 );
             }
-            if !compact
-                && input.is_empty()
+            if input.is_empty()
                 && messages[checkpoint.input_count..]
                     .iter()
                     .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
@@ -623,9 +607,6 @@ async fn run_conversation(
                 native_runtime,
             )
             .await?;
-            if agy {
-                bridge.publish_tools(&prepared.step).await?;
-            }
             if native_runtime == NativeRuntime::ClaudeCode {
                 // Claude attests its tool inventory during startup, before prompt admission.
                 bridge
@@ -643,7 +624,9 @@ async fn run_conversation(
                 NativeRuntime::CursorAgent => {
                     "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable."
                 }
-                NativeRuntime::Agy => "Antigravity’s SEN tool hook is best-effort, not a sandbox.",
+                NativeRuntime::Agy => {
+                    "Antigravity runs in a private print profile. Its built-in task and resource tools are not controlled by SEN approvals."
+                }
             };
             session
                 .send_event(
@@ -681,8 +664,6 @@ async fn run_conversation(
                     .await;
             }
             if let RuntimeProcess::Cursor(process) = &runtime {
-                checkpoint.session_id = process.session_id().to_owned();
-            } else if let RuntimeProcess::Agy(process) = &runtime {
                 checkpoint.session_id = process.session_id().to_owned();
             }
             if let RuntimeProcess::Claude(process) = &mut runtime {
@@ -734,47 +715,6 @@ async fn run_conversation(
             .runtime
             .as_mut()
             .context("native session was not initialized")?;
-        if compact {
-            let messages = input_messages(session.clone_history().await.raw_items())?;
-            runtime.checkpoint.validate_live(
-                &settings.model_info.slug,
-                /*auto_compact_window*/ None,
-                &cwd,
-                /*messaging*/ !agy,
-                &messages,
-            )?;
-            anyhow::ensure!(
-                runtime.checkpoint.input_count == messages.len()
-                    && runtime.checkpoint.effort == effort,
-                "saved native settings or inputs changed; refusing to compact"
-            );
-            let RuntimeProcess::Agy(process) = &mut runtime.runtime else {
-                bail!("Antigravity compaction requires its native runtime");
-            };
-            let advertised = process
-                .can_compact()
-                .inspect_err(|_| runtime.foreground_idle = false)?;
-            anyhow::ensure!(
-                advertised,
-                "AGY has not advertised /compact; send a normal message first"
-            );
-            let item = codex_protocol::items::TurnItem::ContextCompaction(
-                codex_protocol::items::ContextCompactionItem::new(),
-            );
-            session.emit_turn_item_started(turn, &item).await;
-            runtime.checkpoint.in_flight = true;
-            runtime
-                .linkage
-                .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-            runtime.foreground_idle = false;
-            process.compact(cancellation.clone()).await?;
-            session.emit_turn_item_completed(turn, item).await;
-            session.flush_rollout().await?;
-            return save_reconciled_checkpoint(
-                runtime, /*generation*/ None, /*successful*/ true,
-            )
-            .map(|()| None);
-        }
         let prepared_step = Arc::clone(&prepared_context.step);
         let refresh_project_instructions = runtime.checkpoint.in_flight
             && matches!(&runtime.runtime, RuntimeProcess::Cursor(process) if process.resumed_without_checkpoint());
@@ -785,6 +725,7 @@ async fn run_conversation(
             let decision_effort = &mut decision_effort;
             let decision_eligible = &mut decision_eligible;
             let cwd = &cwd;
+            let step = prepared_step.as_ref();
             let model = &settings.model_info.slug;
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
                 let generated = input_messages(context_items.iter().chain(injections));
@@ -803,6 +744,7 @@ async fn run_conversation(
                         &messages,
                     )?;
                     messages.extend(generated);
+                    let mut send_agy_prompt = false;
                     validate_pending_prompt(
                         session,
                         &messages[runtime.checkpoint.input_count..],
@@ -813,7 +755,10 @@ async fn run_conversation(
                                 codex_external_runtime::validate_claude_prompt(prompt)
                             }
                             RuntimeProcess::Cursor(process) => process.validate_prompt(prompt),
-                            RuntimeProcess::Agy(process) => process.validate_prompt(prompt),
+                            RuntimeProcess::Agy(_) => {
+                                send_agy_prompt = !matches!(prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty());
+                                codex_external_runtime::AgyRuntime::validate_prompt(prompt)
+                            }
                         },
                     )
                     .map_err(input_rejection)?;
@@ -903,6 +848,17 @@ async fn run_conversation(
                         runtime.checkpoint.effort = requested;
                         linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
                     }
+                    if send_agy_prompt && let RuntimeProcess::Agy(process) = &mut runtime.runtime {
+                        runtime
+                            .bridge
+                            .publish_tools(step)
+                            .await
+                            .map_err(input_rejection)?;
+                        process
+                            .prepare_turn(cancellation.clone())
+                            .await
+                            .map_err(input_rejection)?;
+                    }
                     Ok::<(), anyhow::Error>(())
                 }
             };
@@ -939,7 +895,7 @@ async fn run_conversation(
             prompt = prompt_content(&pending_messages)?;
         }
         drop(pending_messages);
-        if !agy && (needs_binding || native_runtime == NativeRuntime::CursorAgent) {
+        if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
             runtime
                 .bridge
                 .set_turn(
@@ -971,12 +927,6 @@ async fn run_conversation(
         runtime
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-        if agy {
-            runtime
-                .bridge
-                .set_turn(Arc::clone(session), prepared_step, cancellation.clone())
-                .await?;
-        }
         runtime.initial_context = None;
         if native_runtime != NativeRuntime::ClaudeCode {
             let mut baseline = session
@@ -1074,23 +1024,23 @@ async fn run_conversation(
                 if let Err(cleanup_error) = cleanup {
                     tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                 }
-                if let Some(failure) = error.downcast_ref::<CursorRunFailed>() {
-                    let result = failure.result();
-                    if let Err(usage_error) = completion::record_cursor_usage(
+                if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
+                    if let Err(usage_error) = completion::record_native_spending_usage(
                         session,
                         turn,
-                        result["uuid"].as_str(),
-                        cursor::reported_usage(result),
+                        runtime,
+                        failure.result(),
+                        /*warn_if_missing*/ false,
                     )
                     .await
                     {
-                        tracing::warn!(%usage_error, "Cursor failed-run accounting also failed");
+                        tracing::warn!(%usage_error, "Native failed-run accounting also failed");
                     }
                     session
                         .send_token_count_event(turn, /*output_tokens_per_second*/ None)
                         .await;
                     if let Err(flush_error) = session.flush_rollout().await {
-                        tracing::warn!(%flush_error, "Cursor failed-run rollout flush also failed");
+                        tracing::warn!(%flush_error, "Native failed-run rollout flush also failed");
                     }
                 }
                 return Err(error);
