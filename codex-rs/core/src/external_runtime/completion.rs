@@ -2,7 +2,7 @@ use super::ConfirmedInterrupt;
 use super::ExternalSession;
 use super::Linkage;
 use super::RuntimeProcess;
-use super::cursor::reported_usage;
+use super::cursor;
 use super::events;
 use crate::session::TokenUsageContext;
 use crate::session::session::Session;
@@ -29,7 +29,6 @@ pub(super) async fn complete_response(
     let failure = outcome.failure;
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);
-    let settings = &turn.initial_settings;
     let cursor = native_runtime == NativeRuntime::CursorAgent;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
@@ -47,26 +46,8 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        session
-            .record_observed_response_completed(
-                turn,
-                /*sampling_settings*/ None,
-                &response_id,
-                usage.as_ref(),
-                /*usage_metadata*/ None,
-            )
-            .await;
-        if let Err(error) = session
-            .record_token_usage_info(
-                turn,
-                settings,
-                crate::client_common::SamplingUsage {
-                    provider: usage,
-                    charge: Default::default(),
-                },
-                TokenUsageContext::SpendingOnly,
-            )
-            .await
+        if let Err(error) =
+            record_spending_usage(session, turn, Some(&response_id), usage.as_ref()).await
         {
             budget_error.get_or_insert(error);
         }
@@ -74,35 +55,16 @@ pub(super) async fn complete_response(
     if !has_result && cumulative_usage {
         runtime.usage_baseline = None;
     }
-    if cursor {
-        let usage = reported_usage(&result);
-        if has_result && usage.is_none() && !interrupted {
-            session
-                .send_event(
-                    turn,
-                    EventMsg::Warning(WarningEvent {
-                        message: "Cursor SDK did not report token usage for this response."
-                            .to_owned(),
-                    }),
-                )
-                .await;
-        }
-        budget_error = record_native_spending_usage(session, turn, result["uuid"].as_str(), usage)
-            .await
-            .err();
-    } else if native_runtime == NativeRuntime::Agy && has_result {
-        let response_id = uuid::Uuid::new_v4().to_string();
-        let usage = agy_usage_delta(&mut runtime.checkpoint.agy_usage, &result);
-        if usage.is_none() {
-            session
-                .send_event(turn, EventMsg::Warning(WarningEvent {
-                    message: "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.".to_owned(),
-                }))
-                .await;
-        }
-        budget_error = record_native_spending_usage(session, turn, Some(&response_id), usage)
-            .await
-            .err();
+    if cursor || (native_runtime == NativeRuntime::Agy && has_result) {
+        budget_error = record_native_spending_usage(
+            session,
+            turn,
+            runtime,
+            &result,
+            /*warn_if_missing*/ has_result && !interrupted,
+        )
+        .await
+        .err();
     } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
@@ -157,50 +119,32 @@ pub(super) async fn complete_response(
     Ok(())
 }
 
-pub(super) fn agy_usage_delta(
-    baseline: &mut Option<TokenUsage>,
-    result: &Value,
-) -> Option<TokenUsage> {
-    let current = agy_reported_usage(result);
-    let previous = std::mem::replace(baseline, current)?;
-    let current = baseline.as_ref()?;
-    let diff = |current: i64, old: i64| current.checked_sub(old).filter(|delta| *delta >= 0);
-    let uncached = diff(current.non_cached_input(), previous.non_cached_input())?;
-    let cached = diff(current.cached_input_tokens, previous.cached_input_tokens)?;
-    let input = uncached.checked_add(cached)?;
-    let output = diff(current.output_tokens, previous.output_tokens)?;
-    let reasoning = diff(
-        current.reasoning_output_tokens,
-        previous.reasoning_output_tokens,
-    )
-    .filter(|value| *value <= output)?;
-    Some(TokenUsage {
-        input_tokens: input,
-        cached_input_tokens: cached,
-        cache_write_input_tokens: 0,
-        output_tokens: output,
-        reasoning_output_tokens: reasoning,
-        total_tokens: input.checked_add(output)?,
-        codex_rollout_budget_units: None,
-    })
-}
-
-fn agy_reported_usage(result: &Value) -> Option<TokenUsage> {
-    let usage = &result["usage"];
-    let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
-    let cached_input_tokens = count("cache_read_tokens")?;
-    let input_tokens = count("input_tokens")?.checked_add(cached_input_tokens)?;
-    let output_tokens = count("output_tokens")?;
-    let reasoning_output_tokens =
-        count("thinking_tokens").filter(|count| *count <= output_tokens)?;
+fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {
+    let current = (|| {
+        let count = |key: &str| result["usage"][key].as_i64().filter(|count| *count >= 0);
+        let output = count("output_tokens")?;
+        let thinking = count("thinking_tokens").filter(|thinking| *thinking <= output)?;
+        Some([
+            count("input_tokens")?,
+            count("cache_read_tokens")?,
+            output,
+            thinking,
+        ])
+    })();
+    let [old_input, old_cached, old_output, old_thinking] = std::mem::replace(baseline, current)?;
+    let [input, cached, output, thinking] = current?;
+    let delta = |current: i64, old| current.checked_sub(old).filter(|count| *count >= 0);
+    let cached_input_tokens = delta(cached, old_cached)?;
+    let input_tokens = delta(input, old_input)?.checked_add(cached_input_tokens)?;
+    let output_tokens = delta(output, old_output)?;
     Some(TokenUsage {
         input_tokens,
         cached_input_tokens,
-        cache_write_input_tokens: 0,
         output_tokens,
-        reasoning_output_tokens,
+        reasoning_output_tokens: delta(thinking, old_thinking)
+            .filter(|delta| *delta <= output_tokens)?,
         total_tokens: input_tokens.checked_add(output_tokens)?,
-        codex_rollout_budget_units: None,
+        ..Default::default()
     })
 }
 
@@ -208,31 +152,34 @@ fn agy_reported_usage(result: &Value) -> Option<TokenUsage> {
 pub(super) async fn record_native_spending_usage(
     session: &Session,
     turn: &TurnContext,
-    response_id: Option<&str>,
-    usage: Option<TokenUsage>,
+    runtime: &mut ExternalSession,
+    result: &Value,
+    warn_if_missing: bool,
 ) -> CodexResult<()> {
-    if let Some(response_id) = response_id {
+    let (response_id, usage, missing) = match &runtime.runtime {
+        RuntimeProcess::Agy(_) => (
+            Some(uuid::Uuid::new_v4().to_string().into()),
+            agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
+            "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
+        ),
+        RuntimeProcess::Cursor(_) => (
+            result["uuid"].as_str().map(std::borrow::Cow::Borrowed),
+            cursor::reported_usage(result),
+            "Cursor SDK did not report token usage for this response.",
+        ),
+        RuntimeProcess::Claude(_) => return Ok(()),
+    };
+    if warn_if_missing && usage.is_none() {
         session
-            .record_observed_response_completed(
+            .send_event(
                 turn,
-                /*sampling_settings*/ None,
-                response_id,
-                usage.as_ref(),
-                /*usage_metadata*/ None,
+                EventMsg::Warning(WarningEvent {
+                    message: missing.to_owned(),
+                }),
             )
             .await;
     }
-    let result = session
-        .record_token_usage_info(
-            turn,
-            &turn.initial_settings,
-            crate::client_common::SamplingUsage {
-                provider: usage.clone(),
-                charge: Default::default(),
-            },
-            TokenUsageContext::SpendingOnly,
-        )
-        .await;
+    let result = record_spending_usage(session, turn, response_id.as_deref(), usage.as_ref()).await;
     // Keep spending counters for the status line, but never treat them as context fill.
     if usage.is_some() || session.token_usage_info().await.is_some() {
         session
@@ -243,6 +190,36 @@ pub(super) async fn record_native_spending_usage(
             .await;
     }
     result
+}
+
+async fn record_spending_usage(
+    session: &Session,
+    turn: &TurnContext,
+    response_id: Option<&str>,
+    usage: Option<&TokenUsage>,
+) -> CodexResult<()> {
+    if let Some(response_id) = response_id {
+        session
+            .record_observed_response_completed(
+                turn,
+                /*sampling_settings*/ None,
+                response_id,
+                usage,
+                /*usage_metadata*/ None,
+            )
+            .await;
+    }
+    session
+        .record_token_usage_info(
+            turn,
+            &turn.initial_settings,
+            crate::client_common::SamplingUsage {
+                provider: usage.cloned(),
+                charge: Default::default(),
+            },
+            TokenUsageContext::SpendingOnly,
+        )
+        .await
 }
 
 pub(super) fn save_reconciled_checkpoint(
@@ -267,12 +244,7 @@ pub(super) fn save_reconciled_checkpoint(
             if let RuntimeProcess::Agy(process) = &runtime.runtime
                 && successful
             {
-                let session_id = process.session_id();
-                anyhow::ensure!(
-                    !session_id.is_empty(),
-                    "Antigravity print omitted its session ID"
-                );
-                checkpoint.session_id = session_id.to_owned();
+                checkpoint.session_id = process.session_id().to_owned();
             }
             checkpoint.in_flight = !successful;
             checkpoint.fork_point = None;

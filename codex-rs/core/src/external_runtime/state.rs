@@ -33,13 +33,13 @@ pub(super) struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cursor_checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) agy_usage: Option<TokenUsage>,
+    pub(super) agy_usage: Option<[i64; 4]>,
 }
 
 impl Checkpoint {
     pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {
         match runtime {
-            NativeRuntime::Agy => 6,
+            NativeRuntime::Agy => 7,
             NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => 3,
         }
     }

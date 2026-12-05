@@ -45,10 +45,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
-use codex_external_runtime::AgyRunFailed;
 use codex_external_runtime::CursorEffortRejected;
-use codex_external_runtime::CursorRunFailed;
 use codex_external_runtime::ExternalTurnFailure;
+use codex_external_runtime::NativeRunFailed;
 use codex_history::RolloutItem;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ResponseItem;
@@ -400,7 +399,7 @@ async fn run_conversation(
             && matches!(runtime.linkage, Linkage::Saved)
             && match &mut runtime.runtime {
                 RuntimeProcess::Cursor(process) => process.has_exited()?,
-                RuntimeProcess::Agy(process) => process.has_exited()?,
+                RuntimeProcess::Agy(_) => false,
                 RuntimeProcess::Claude(_) => false,
             }
         {
@@ -1025,25 +1024,15 @@ async fn run_conversation(
                 if let Err(cleanup_error) = cleanup {
                     tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                 }
-                let agy_response_id;
-                let failed_usage = if let Some(failure) = error.downcast_ref::<CursorRunFailed>() {
-                    let result = failure.result();
-                    Some((result["uuid"].as_str(), cursor::reported_usage(result)))
-                } else if let Some(failure) = error.downcast_ref::<AgyRunFailed>() {
-                    agy_response_id = uuid::Uuid::new_v4().to_string();
-                    Some((
-                        Some(agy_response_id.as_str()),
-                        completion::agy_usage_delta(
-                            &mut runtime.checkpoint.agy_usage,
-                            failure.result(),
-                        ),
-                    ))
-                } else {
-                    None
-                };
-                if let Some((id, usage)) = failed_usage {
-                    if let Err(usage_error) =
-                        completion::record_native_spending_usage(session, turn, id, usage).await
+                if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
+                    if let Err(usage_error) = completion::record_native_spending_usage(
+                        session,
+                        turn,
+                        runtime,
+                        failure.result(),
+                        /*warn_if_missing*/ false,
+                    )
+                    .await
                     {
                         tracing::warn!(%usage_error, "Native failed-run accounting also failed");
                     }

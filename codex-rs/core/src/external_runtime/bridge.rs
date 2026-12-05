@@ -245,7 +245,10 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        self.publish_tools(&step).await?;
+        // AGY discovers its tools during print startup, before binding the committed turn.
+        if self.state.runtime != NativeRuntime::Agy {
+            self.publish_tools(&step).await?;
+        }
         let mut turn = self.state.turn.lock().await;
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
