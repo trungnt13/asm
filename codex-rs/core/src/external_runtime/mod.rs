@@ -547,6 +547,7 @@ async fn run_conversation(
                             input_prefix: input_prefix(&messages[..input_count])?,
                             fork_point: None,
                             cursor_checkpoint: None,
+                            agy_usage: agy.then(Default::default),
                         },
                         SessionStart::New { id },
                         linkage,
@@ -1027,7 +1028,10 @@ async fn run_conversation(
                     agy_response_id = uuid::Uuid::new_v4().to_string();
                     Some((
                         Some(agy_response_id.as_str()),
-                        completion::agy_reported_usage(failure.result()),
+                        completion::agy_usage_delta(
+                            &mut runtime.checkpoint.agy_usage,
+                            failure.result(),
+                        ),
                     ))
                 } else {
                     None

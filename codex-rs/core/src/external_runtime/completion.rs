@@ -92,14 +92,17 @@ pub(super) async fn complete_response(
             .err();
     } else if native_runtime == NativeRuntime::Agy && has_result {
         let response_id = uuid::Uuid::new_v4().to_string();
-        budget_error = record_native_spending_usage(
-            session,
-            turn,
-            Some(&response_id),
-            agy_reported_usage(&result),
-        )
-        .await
-        .err();
+        let usage = agy_usage_delta(&mut runtime.checkpoint.agy_usage, &result);
+        if usage.is_none() {
+            session
+                .send_event(turn, EventMsg::Warning(WarningEvent {
+                    message: "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.".to_owned(),
+                }))
+                .await;
+        }
+        budget_error = record_native_spending_usage(session, turn, Some(&response_id), usage)
+            .await
+            .err();
     } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
@@ -154,7 +157,35 @@ pub(super) async fn complete_response(
     Ok(())
 }
 
-pub(super) fn agy_reported_usage(result: &Value) -> Option<TokenUsage> {
+pub(super) fn agy_usage_delta(
+    baseline: &mut Option<TokenUsage>,
+    result: &Value,
+) -> Option<TokenUsage> {
+    let current = agy_reported_usage(result);
+    let previous = std::mem::replace(baseline, current)?;
+    let current = baseline.as_ref()?;
+    let diff = |current: i64, old: i64| current.checked_sub(old).filter(|delta| *delta >= 0);
+    let uncached = diff(current.non_cached_input(), previous.non_cached_input())?;
+    let cached = diff(current.cached_input_tokens, previous.cached_input_tokens)?;
+    let input = uncached.checked_add(cached)?;
+    let output = diff(current.output_tokens, previous.output_tokens)?;
+    let reasoning = diff(
+        current.reasoning_output_tokens,
+        previous.reasoning_output_tokens,
+    )
+    .filter(|value| *value <= output)?;
+    Some(TokenUsage {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        cache_write_input_tokens: 0,
+        output_tokens: output,
+        reasoning_output_tokens: reasoning,
+        total_tokens: input.checked_add(output)?,
+        codex_rollout_budget_units: None,
+    })
+}
+
+fn agy_reported_usage(result: &Value) -> Option<TokenUsage> {
     let usage = &result["usage"];
     let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
     let cached_input_tokens = count("cache_read_tokens")?;

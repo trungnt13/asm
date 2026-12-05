@@ -32,6 +32,8 @@ pub(super) struct Checkpoint {
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cursor_checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agy_usage: Option<TokenUsage>,
 }
 
 impl Checkpoint {

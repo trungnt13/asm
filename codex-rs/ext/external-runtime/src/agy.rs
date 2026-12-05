@@ -402,9 +402,10 @@ async fn read_turn(
                     .wait_for_exit()
                     .await
                     .context("Antigravity print process did not exit after its result")?;
+                // num_turns counts the conversation; this process sent only one user frame.
                 ensure!(
-                    result["status"] == "SUCCESS" && result["num_turns"] == 1,
-                    "Antigravity did not complete one print turn"
+                    result["status"] == "SUCCESS",
+                    "Antigravity did not complete the print turn"
                 );
                 ensure!(
                     status.success(),
