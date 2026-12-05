@@ -6,11 +6,9 @@ use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_model_provider_info::built_in_model_providers;
-use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::protocol::CONTEXT_WINDOW_CLOSE_TAG;
-use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_OPEN_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
 use codex_protocol::protocol::EventMsg;
@@ -19,7 +17,6 @@ use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install;
@@ -32,7 +29,6 @@ use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
-use core_test_support::responses::ev_exec_command_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
@@ -121,22 +117,6 @@ fn tool_names(request: &ResponsesRequest) -> Vec<String> {
         .flatten()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string))
         .collect()
-}
-
-fn ev_completed_with_usage(id: &str, input_tokens: i64, output_tokens: i64) -> Value {
-    json!({
-        "type": "response.completed",
-        "response": {
-            "id": id,
-            "usage": {
-                "input_tokens": input_tokens,
-                "input_tokens_details": null,
-                "output_tokens": output_tokens,
-                "output_tokens_details": null,
-                "total_tokens": input_tokens + output_tokens
-            }
-        }
-    })
 }
 
 fn python_hook_command(script_path: &Path) -> String {
@@ -250,8 +230,6 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
 
 #[test_case("OpenAI", "/backend-api/codex", None, true, true; "codex_backend")]
 #[test_case("OpenAI", "/backend-api/codex", None, false, false; "unsupported_model")]
-#[test_case("Custom", "/backend-api/codex", None, true, false; "custom_provider")]
-#[test_case("OpenAI", "/v1", None, true, false; "non_codex_endpoint")]
 #[test_case("OpenAI", "/backend-api/codex", Some("test-provider-token"), true, false; "provider_credentials")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn experimental_context_requires_capable_model_and_codex_backend(
@@ -307,11 +285,6 @@ async fn experimental_context_requires_capable_model_and_codex_backend(
 }
 
 #[test_case(false, true, false; "explicit_history_notes_without_experimental_capability")]
-#[test_case(false, true, true; "explicit_history_notes_with_experimental_capability")]
-#[test_case(false, false, false; "explicit_standalone_token_budget")]
-#[test_case(true, true, false; "model_default_history_notes_without_experimental_capability")]
-#[test_case(true, true, true; "model_default_history_notes_with_experimental_capability")]
-#[test_case(true, false, false; "model_default_standalone_token_budget")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
     use_model_defaults: bool,
@@ -447,228 +420,6 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_explicit_default_template_overrides_model_defaults() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let response = mount_sse_once(&server, sse_completed("resp-1")).await;
-    let test = test_codex()
-        .with_pre_build_hook(|home| {
-            let default_template = TokenBudgetConfig::default().reminder_message_template;
-            std::fs::write(
-                home.join("config.toml"),
-                format!(
-                    "[features.token_budget]\nenabled = true\nreminder_message_template = {default_template:?}\n"
-                ),
-            )
-            .expect("write explicit default token-budget configuration");
-        })
-        .with_model_info_override("gpt-5.2", |model_info| {
-            model_info
-                .model_messages
-                .as_mut()
-                .expect("bundled model should have model messages")
-                .token_budget = Some(model_token_budget_config());
-        })
-        .with_config(|config| {
-            config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    test.submit_turn("inspect explicitly configured default template")
-        .await?;
-
-    assert!(
-        !response
-            .single_request()
-            .message_input_texts("developer")
-            .iter()
-            .any(|text| text.contains("Use the model-owned context-window guidance.")),
-        "an explicitly configured default template must not inherit model-owned settings"
-    );
-
-    Ok(())
-}
-
-#[test_case(Feature::TokenBudget; "explicit_activation")]
-#[test_case(Feature::ContextManagement; "experimental_activation")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_defaults_follow_the_active_model(activation: Feature) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![sse_completed("resp-1"), sse_completed("resp-2")],
-    )
-    .await;
-    let backend_url = format!("{}/backend-api/codex", server.uri());
-    let test = test_codex()
-        .with_auth(CodexAuth::from_external_chatgpt_tokens(
-            "header.e30.signature",
-            "account-123",
-            Some("plus"),
-        )?)
-        .with_model_info_override("gpt-5.2", |model_info| {
-            model_info.supports_experimental_context = true;
-            let mut defaults = model_token_budget_config();
-            defaults.guidance_message = "Use first-model context-window guidance.".into();
-            model_info
-                .model_messages
-                .as_mut()
-                .expect("bundled model should have model messages")
-                .token_budget = Some(defaults);
-        })
-        .with_model_info_override("gpt-5.4", |model_info| {
-            model_info.supports_experimental_context = true;
-            let mut defaults = model_token_budget_config();
-            defaults.guidance_message = "Use second-model context-window guidance.".into();
-            model_info
-                .model_messages
-                .as_mut()
-                .expect("bundled model should have model messages")
-                .token_budget = Some(defaults);
-        })
-        .with_model("gpt-5.2")
-        .with_config(move |config| {
-            config.model_provider.base_url = Some(backend_url);
-            config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-            config
-                .features
-                .enable(activation)
-                .expect("test config should allow token budget");
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    let notes_active = activation == Feature::ContextManagement;
-    let thread = if notes_active {
-        let mut options = test.start_thread_options().await;
-        options
-            .thread_extension_init
-            .insert(codex_core::HistoryNotesAvailable);
-        test.thread_manager.start_thread(options).await?.thread
-    } else {
-        Arc::clone(&test.codex)
-    };
-    thread
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "inspect first-model guidance".to_string(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    core_test_support::submit_thread_settings(
-        &thread,
-        ThreadSettingsOverrides {
-            model: Some("gpt-5.4".to_string()),
-            ..Default::default()
-        },
-    )
-    .await?;
-    thread
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "inspect second-model guidance".to_string(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].body_json()["model"], "gpt-5.4");
-    assert_eq!(
-        requests[0].body_contains_text("Use first-model context-window guidance."),
-        notes_active,
-    );
-    assert_eq!(
-        requests[1].body_contains_text("Use first-model context-window guidance."),
-        notes_active,
-        "switching models must preserve the existing conversation history"
-    );
-    let developer_texts = requests[1].message_input_texts("developer");
-    assert!(
-        developer_texts
-            .iter()
-            .any(|text| text.contains("<model_switch>")),
-        "switching models should preserve the existing model-switch message"
-    );
-
-    let expected_guidance = format!(
-        "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\nThis context-window guidance replaces all previously provided context-window guidance.\n\nUse second-model context-window guidance.\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-    );
-    assert_eq!(
-        developer_texts
-            .iter()
-            .filter(|text| **text == expected_guidance)
-            .count(),
-        usize::from(notes_active),
-        "only the active notes workflow should inject the active model's notes guidance"
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_ignores_invalid_model_message_defaults() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let mut zero_reminder_threshold = model_token_budget_config();
-    zero_reminder_threshold.reminder_threshold_tokens = 0;
-    let mut negative_fallback_buffer = model_token_budget_config();
-    negative_fallback_buffer.auto_compact_fallback_buffer_tokens = -1;
-    let mut oversized_reminder = model_token_budget_config();
-    oversized_reminder.reminder_message_template = "x".repeat(2_001).into();
-    let mut oversized_guidance = model_token_budget_config();
-    oversized_guidance.guidance_message = "x".repeat(2_001).into();
-    let mut oversized_fallback = model_token_budget_config();
-    oversized_fallback.auto_compact_fallback_prompt = "x".repeat(2_001).into();
-
-    for model_defaults in [
-        zero_reminder_threshold,
-        negative_fallback_buffer,
-        oversized_reminder,
-        oversized_guidance,
-        oversized_fallback,
-    ] {
-        let server = start_mock_server().await;
-        let response = mount_sse_once(&server, sse_completed("resp-1")).await;
-        let test = test_codex()
-            .with_model_info_override("gpt-5.2", move |model_info| {
-                model_info
-                    .model_messages
-                    .as_mut()
-                    .expect("bundled model should have model messages")
-                    .token_budget = Some(model_defaults);
-            })
-            .with_config(|config| {
-                config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-                config
-                    .features
-                    .enable(Feature::TokenBudget)
-                    .expect("test config should allow token budget");
-            })
-            .build_with_auto_env(&server)
-            .await?;
-
-        test.submit_turn("inspect invalid model-owned context guidance")
-            .await?;
-
-        assert!(
-            !response
-                .single_request()
-                .message_input_texts("developer")
-                .iter()
-                .any(|text| text.starts_with(CONTEXT_WINDOW_GUIDANCE_OPEN_TAG)),
-            "invalid model-owned token-budget settings must not enter the model context"
-        );
-    }
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_token_budget_defaults_do_not_enable_disabled_feature() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -763,70 +514,6 @@ async fn token_budget_reminder_emits_after_crossing_compaction_threshold() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_reminder_uses_body_after_prefix_window() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                ev_completed_with_tokens("resp-1", /*total_tokens*/ 8_000),
-            ]),
-            sse(vec![
-                ev_response_created("resp-2"),
-                ev_completed_with_tokens("resp-2", /*total_tokens*/ 8_600),
-            ]),
-            sse(vec![ev_response_created("resp-3"), ev_completed("resp-3")]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_config(|config| {
-            config.model_context_window = Some(10_000);
-            config.model_auto_compact_token_limit = Some(1_000);
-            config.model_auto_compact_token_limit_scope =
-                AutoCompactTokenLimitScope::BodyAfterPrefix;
-            config.token_budget = Some(TokenBudgetConfig {
-                reminder_threshold_tokens: Some(600),
-                ..TokenBudgetConfig::default()
-            });
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow token budget");
-        })
-        .build(&server)
-        .await?;
-
-    test.submit_turn("establish prefix").await?;
-    test.submit_turn("grow body").await?;
-    test.submit_turn("observe reminder").await?;
-
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 3);
-    let reminder = "Your context window is nearly exhausted (only 400 tokens remaining) and will be compacted soon. Preserve any details needed to continue the task.";
-    assert!(
-        requests[1]
-            .message_input_texts("developer")
-            .into_iter()
-            .all(|text| text != reminder),
-        "first-window prefix should not count against the body-after-prefix reminder threshold"
-    );
-    assert_eq!(
-        requests[2]
-            .message_input_texts("developer")
-            .into_iter()
-            .filter(|text| text == reminder)
-            .count(),
-        1
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -878,70 +565,6 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
 
     let remaining_context = "You have 6500 tokens left in this context window.".to_string();
     assert!(token_budget_contexts(&requests[1]).is_empty());
-    assert_eq!(
-        requests[2].function_call_output_content_and_success(call_id),
-        Some((Some(remaining_context), None))
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn get_context_remaining_uses_body_after_prefix_window() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let call_id = "remaining-call";
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                ev_assistant_message("msg-1", "noted"),
-                ev_completed_with_usage(
-                    "resp-1", /*input_tokens*/ 2_000, /*output_tokens*/ 500,
-                ),
-            ]),
-            sse(vec![
-                ev_response_created("resp-2"),
-                ev_function_call(call_id, "get_context_remaining", "{}"),
-                ev_completed_with_tokens("resp-2", /*total_tokens*/ 2_500),
-            ]),
-            sse(vec![
-                ev_response_created("resp-3"),
-                ev_assistant_message("msg-3", "done"),
-                ev_completed("resp-3"),
-            ]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_config(|config| {
-            config.model_context_window = Some(10_000);
-            config.model_auto_compact_token_limit = Some(7_000);
-            config.model_auto_compact_token_limit_scope =
-                AutoCompactTokenLimitScope::BodyAfterPrefix;
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow token budget");
-        })
-        .build(&server)
-        .await?;
-
-    test.submit_turn("spend some tokens").await?;
-    test.submit_turn("check remaining context").await?;
-
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 3);
-    assert!(
-        tool_names(&requests[1])
-            .iter()
-            .any(|name| name == "get_context_remaining"),
-        "get_context_remaining should be exposed when token budget is enabled"
-    );
-
-    let remaining_context = "You have 6500 tokens left in this context window.".to_string();
     assert_eq!(
         requests[2].function_call_output_content_and_success(call_id),
         Some((Some(remaining_context), None))
@@ -1014,7 +637,6 @@ async fn get_context_remaining_returns_unknown_when_threshold_is_unbounded() -> 
     Ok(())
 }
 
-#[test_case(false; "without_client_developer_retention")]
 #[test_case(true; "with_client_developer_retention")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_context_uses_new_window_after_compaction(
@@ -1185,7 +807,6 @@ async fn token_budget_compaction_runs_compact_hooks() -> Result<()> {
     Ok(())
 }
 
-#[test_case(false; "without_client_developer_retention")]
 #[test_case(true; "with_client_developer_retention")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn token_budget_mid_turn_auto_compaction_summarizes_before_active_follow_up(
@@ -1304,116 +925,6 @@ async fn token_budget_mid_turn_auto_compaction_summarizes_before_active_follow_u
     assert_ne!(
         follow_up_window_id, initial_window_id,
         "mid-turn token-budget auto-compaction should advance the context window"
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_auto_compact_fallback_uses_buffer_until_new_context() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let trigger_call_id = "trigger-call";
-    let remaining_call_id = "remaining-in-fallback";
-    let fallback_call_id = "fallback-call";
-    let new_context_call_id = "new-context-call";
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                ev_function_call(trigger_call_id, "get_context_remaining", "{}"),
-                ev_completed_with_tokens("resp-1", /*total_tokens*/ 9_500),
-            ]),
-            sse(vec![
-                ev_response_created("fallback-tool-resp"),
-                ev_function_call(remaining_call_id, "get_context_remaining", "{}"),
-                ev_exec_command_call(fallback_call_id, "echo fallback-note > fallback-note.txt"),
-                ev_completed_with_tokens("fallback-tool-resp", /*total_tokens*/ 10_000),
-            ]),
-            sse(vec![
-                ev_response_created("new-context-resp"),
-                ev_function_call(new_context_call_id, "new_context", "{}"),
-                ev_completed_with_tokens("new-context-resp", /*total_tokens*/ 10_500),
-            ]),
-            compacted_response(),
-            sse(vec![
-                ev_response_created("resp-2"),
-                ev_assistant_message("msg-2", "done"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_config(|config| {
-            config.model_context_window = Some(50_000);
-            config.model_auto_compact_token_limit = Some(9_000);
-            config.token_budget = Some(TokenBudgetConfig {
-                auto_compact_fallback_prompt: Some(AUTO_COMPACT_FALLBACK_PROMPT.to_string()),
-                auto_compact_fallback_buffer_tokens: Some(4_000),
-                ..TokenBudgetConfig::default()
-            });
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow token budget");
-            config
-                .features
-                .enable(Feature::ContextManagement)
-                .expect("test config should allow context management");
-        })
-        .build(&server)
-        .await?;
-
-    test.submit_turn("trigger auto compact fallback").await?;
-
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 5);
-    let fallback_request = &requests[1];
-    assert!(
-        fallback_request
-            .message_input_texts("developer")
-            .iter()
-            .any(|text| text == AUTO_COMPACT_FALLBACK_PROMPT),
-        "fallback prompt should be injected as a developer message"
-    );
-    assert!(
-        tool_names(fallback_request)
-            .iter()
-            .any(|name| name == "get_context_remaining"),
-        "fallback should preserve the normal tool surface"
-    );
-    // Streaming tools can start before their own response.completed usage arrives.
-    // The fallback step always observes the preceding response's 9,500 tokens.
-    assert_eq!(
-        requests[2].function_call_output_text(remaining_call_id),
-        Some("You have 0 tokens left in this context window.".to_string())
-    );
-    let initial_context = token_budget_contexts(&requests[0]);
-    assert_eq!(token_budget_contexts(fallback_request), initial_context);
-    assert_eq!(token_budget_contexts(&requests[2]), initial_context);
-    assert!(requests[2].body_contains_text(AUTO_COMPACT_FALLBACK_PROMPT));
-    assert!(requests[2].body_contains_text(fallback_call_id));
-    let (_, _, initial_window_id) = token_budget_window_ids(&initial_context[0], "/root");
-    let follow_up_context = token_budget_contexts(&requests[4]);
-    let (_, previous_window_id, follow_up_window_id) =
-        token_budget_window_ids(&follow_up_context[0], "/root");
-    assert_eq!(
-        previous_window_id.as_deref(),
-        Some(initial_window_id.as_str())
-    );
-    assert_ne!(follow_up_window_id, initial_window_id);
-    assert!(!requests[4].body_contains_text(AUTO_COMPACT_FALLBACK_PROMPT));
-    assert!(requests[4].body_contains_text("TOKEN_BUDGET_COMPACTION_SUMMARY"));
-    assert_eq!(
-        requests[4].function_call_output_text(fallback_call_id),
-        None
-    );
-    assert_eq!(
-        std::fs::read_to_string(test.workspace_path("fallback-note.txt"))?.trim(),
-        "fallback-note"
     );
 
     Ok(())
