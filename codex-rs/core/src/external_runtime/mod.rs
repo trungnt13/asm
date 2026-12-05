@@ -460,6 +460,11 @@ async fn run_conversation(
                 .open(directory.join(format!("{}.lock", session.thread_id())))?;
             lock.try_lock()
                 .context("native session is already owned by another SEN process")?;
+            if agy {
+                codex_external_runtime::AgyRuntime::clear_stale_login(
+                    &checkpoint_path.with_extension("agy-workspace"),
+                )?;
+            }
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
             let (mut checkpoint, session_start, linkage) = match (

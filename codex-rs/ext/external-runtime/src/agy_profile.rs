@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-pub(super) fn personal_auth(profile: &Path) -> Result<()> {
+pub(super) fn project_native_login(profile: &Path) -> Result<PrivateFile> {
     let admin = match std::env::consts::OS {
         "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
         "linux" => "/etc/antigravity/admin_settings.json",
@@ -20,30 +20,33 @@ pub(super) fn personal_auth(profile: &Path) -> Result<()> {
         !Path::new(admin).try_exists()?,
         "Antigravity enterprise settings are present"
     );
-    let gemini = profile.join(".gemini");
-    let cli = gemini.join("antigravity-cli");
-    let token = cli.join("antigravity-oauth-token");
-    let sign_in = || {
-        format!(
-            "Sign in to the private SEN AGY profile: run agy with HOME set to {}",
-            profile.display()
-        )
-    };
-    check_directory(profile, /*permission_mask*/ 0o077)?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .context("Antigravity requires the native login HOME on the SEN host")?;
+    let native_gemini = home.join(".gemini");
+    let native_cli = native_gemini.join("antigravity-cli");
+    let token_name = "antigravity-oauth-token";
+    let sign_in = "Open native agy on the SEN host and sign in to your personal Google account.";
     ensure!(
-        check_optional_profile_directory(&gemini)? && check_optional_profile_directory(&cli)?,
-        "{}",
-        sign_in()
+        check_optional_profile_directory(&native_gemini)?
+            && check_optional_profile_directory(&native_cli)?,
+        "{sign_in}"
     );
-    let auth = read_profile_json(&token, /*permission_mask*/ 0o077)?;
+    let auth = read_profile_json(&native_cli.join(token_name), /*permission_mask*/ 0o077)?;
     ensure!(
         auth["auth_method"] == "consumer"
             && auth["token"]["access_token"]
                 .as_str()
                 .is_some_and(|token| !token.is_empty()),
-        "Antigravity requires a personal login. {}",
-        sign_in()
+        "Antigravity requires a file-backed personal login. {sign_in}"
     );
+
+    check_directory(profile, /*permission_mask*/ 0o077)?;
+    let gemini = profile.join(".gemini");
+    let cli = gemini.join("antigravity-cli");
+    profile_directory(&gemini)?;
+    profile_directory(&cli)?;
     let settings = read_profile_json(&cli.join("settings.json"), /*permission_mask*/ 0o022)?;
     ensure!(
         settings
@@ -83,7 +86,32 @@ pub(super) fn personal_auth(profile: &Path) -> Result<()> {
         !config.join("hooks.json").try_exists()? && !cli.join("hooks.json").try_exists()?,
         "Antigravity global hooks are configured in the SEN profile"
     );
-    Ok(())
+    // Give the child only the current access token, never the main profile or its refresh token.
+    let mut credentials = serde_json::json!({"auth_method": "consumer", "token": {}});
+    if let Some(email) = auth.get("id_token_email") {
+        credentials["id_token_email"] = email.clone();
+    }
+    for key in ["access_token", "expiry", "token_type", "expires_in"] {
+        if let Some(value) = auth["token"].get(key) {
+            credentials["token"][key] = value.clone();
+        }
+    }
+    // Write only to the recovery path; AGY has not started yet and the thread owns the path.
+    let path = cli.join(token_name);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(/*mode*/ 0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .context("creating the temporary Antigravity login")?;
+    let login = PrivateFile(path);
+    file.write_all(&serde_json::to_vec(&credentials)?)
+        .context("writing the temporary Antigravity login")?;
+    Ok(login)
 }
 
 fn read_profile_json(path: &Path, permission_mask: u32) -> Result<Value> {
@@ -151,7 +179,7 @@ pub(super) fn check_directory(path: &Path, permission_mask: u32) -> Result<()> {
     check_owner(&metadata, permission_mask)
 }
 
-fn check_optional_profile_directory(path: &Path) -> Result<bool> {
+pub(super) fn check_optional_profile_directory(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure!(
@@ -195,13 +223,22 @@ impl PrivateFile {
         file.persist(&path).map_err(|error| error.error)?;
         Ok(Self(path))
     }
+
+    pub(super) fn remove_at(path: &Path) -> std::io::Result<()> {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(super) fn remove(&self) -> std::io::Result<()> {
+        Self::remove_at(&self.0)
+    }
 }
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_file(&self.0)
-            && error.kind() != ErrorKind::NotFound
-        {
+        if let Err(error) = self.remove() {
             tracing::warn!(%error, "could not remove private Antigravity configuration");
         }
     }

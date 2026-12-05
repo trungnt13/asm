@@ -409,15 +409,9 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 
 ### Antigravity thread runtime
 
-Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Use a private, separately signed-in personal profile at `${CODEX_HOME:-$HOME/.codex}/agy-profile`. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Start AGY in a neutral thread-owned workspace and supply SEN instructions through its generated agent. SEN tools still run in the chat's actual environment.
+Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Reuse the personal native AGY login on the SEN host; do not make users sign in to a second profile. Before each turn, read the current file-backed consumer access token from `$HOME/.gemini/antigravity-cli`. Give the print process only that token and its required metadata in an owner-only file for startup. Remove it before submitting user input, and clear any file left by a startup crash before a new turn on that thread. Never copy or refresh the native refresh token. If the access token expired, open native `agy` to renew it and retry. Keyring-only and enterprise logins are not supported by this path.
 
-For first-time sign-in, create the owner-only profile and start AGY from an empty directory on the SEN host. Use personal Google sign-in and exit without sending a prompt. If the profile already exists, verify it is an owner-only directory, not a symlink, before reusing it.
-
-```bash
-profile="${CODEX_HOME:-$HOME/.codex}/agy-profile"
-mkdir -m 700 -- "$profile" && workspace=$(mktemp -d) &&
-  (cd "$workspace" && HOME="$profile" XDG_CONFIG_HOME="$profile/.config" XDG_CACHE_HOME="$profile/.cache" XDG_DATA_HOME="$profile/.local/share" XDG_STATE_HOME="$profile/.local/state" agy)
-```
+Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Supply SEN instructions through the generated agent. SEN tools still run in the chat's actual environment.
 
 - Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
 - The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require a saved Full Access main chat without Guardian, managed execution, or strict Code Mode Only. Native AGY models cannot be selected or inherited by subagents.

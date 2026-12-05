@@ -13,9 +13,10 @@ use anyhow::bail;
 use anyhow::ensure;
 use profile::PrivateFile;
 use profile::check_directory;
-use profile::personal_auth;
+use profile::check_optional_profile_directory;
 use profile::private_directory;
 use profile::profile_directory;
+use profile::project_native_login;
 use serde_json::Value;
 use serde_json::json;
 use std::path::Path;
@@ -29,7 +30,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub struct AgyOptions {
-    pub profile: PathBuf,
     pub workspace: PathBuf,
     pub model: String,
     pub effort: Option<String>,
@@ -82,6 +82,21 @@ impl std::fmt::Debug for AgyRunFailed {
 impl std::error::Error for AgyRunFailed {}
 
 impl AgyRuntime {
+    pub fn clear_stale_login(workspace: &Path) -> Result<()> {
+        let mut path = workspace.to_path_buf();
+        if !check_optional_profile_directory(&path)? {
+            return Ok(());
+        }
+        for directory in [".sen-home", ".gemini", "antigravity-cli"] {
+            path.push(directory);
+            if !check_optional_profile_directory(&path)? {
+                return Ok(());
+            }
+        }
+        PrivateFile::remove_at(&path.join("antigravity-oauth-token"))
+            .context("removing a stale Antigravity access token")
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
         ensure!(
@@ -104,19 +119,19 @@ impl AgyRuntime {
             None => String::new(),
         };
         ensure!(
-            options.profile.is_absolute() && options.workspace.is_absolute(),
-            "Antigravity requires absolute profile and workspace paths"
+            options.workspace.is_absolute(),
+            "Antigravity requires an absolute workspace path"
         );
-        let profile = options.profile;
-        private_directory(&profile)?;
-        let config = profile.join(".gemini/config");
-        personal_auth(&profile)?;
-        let agents = config.join("agents");
-        profile_directory(&config)?;
-        profile_directory(&agents)?;
-
         private_directory(&options.workspace)?;
         let workspace = options.workspace.canonicalize()?;
+        let profile = workspace.join(".sen-home");
+        private_directory(&profile)?;
+        let gemini = profile.join(".gemini");
+        let config = gemini.join("config");
+        let agents = config.join("agents");
+        profile_directory(&gemini)?;
+        profile_directory(&config)?;
+        profile_directory(&agents)?;
         private_directory(&workspace.join(".git"))?;
         // AGY discovers MCP at the Git root. Stop discovery at SEN's empty workspace.
         ensure!(
@@ -188,7 +203,7 @@ impl AgyRuntime {
             self.prepared.is_none(),
             "Antigravity already prepared a print turn"
         );
-        personal_auth(&self.profile)?;
+
         check_directory(&self.workspace, /*permission_mask*/ 0o077)?;
         check_directory(
             &self.workspace.join(".agents"),
@@ -239,6 +254,8 @@ impl AgyRuntime {
             &serde_json::to_vec(&self.mcp_server)?,
         )
         .context("writing the private Antigravity MCP configuration")?;
+        let login = project_native_login(&self.profile)?;
+        command.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
         let mut process =
             ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
                 .context("starting Antigravity print mode (requires agy on PATH)")?;
@@ -254,6 +271,11 @@ impl AgyRuntime {
                 return Err(error);
             }
         };
+        // The authenticated process no longer needs the staged file.
+        if let Err(error) = login.remove() {
+            process.kill().await;
+            return Err(error).context("removing the temporary Antigravity access token");
+        }
         self.prepared = Some(PreparedTurn {
             process,
             _mcp_config: mcp_config,
@@ -317,7 +339,7 @@ impl AgyRuntime {
             && start["result"]["error"] == "authentication failed or timed out"
         {
             bail!(
-                "Antigravity authentication failed; sign in to the private SEN AGY profile again"
+                "Antigravity could not use your saved access token; open native agy to renew the login, then retry"
             );
         }
         ensure!(
