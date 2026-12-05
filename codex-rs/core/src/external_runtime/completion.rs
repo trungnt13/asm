@@ -87,9 +87,19 @@ pub(super) async fn complete_response(
                 )
                 .await;
         }
-        budget_error = record_cursor_usage(session, turn, result["uuid"].as_str(), usage)
+        budget_error = record_native_spending_usage(session, turn, result["uuid"].as_str(), usage)
             .await
             .err();
+    } else if native_runtime == NativeRuntime::Agy && has_result {
+        let response_id = uuid::Uuid::new_v4().to_string();
+        budget_error = record_native_spending_usage(
+            session,
+            turn,
+            Some(&response_id),
+            agy_reported_usage(&result),
+        )
+        .await
+        .err();
     } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
@@ -144,8 +154,27 @@ pub(super) async fn complete_response(
     Ok(())
 }
 
+pub(super) fn agy_reported_usage(result: &Value) -> Option<TokenUsage> {
+    let usage = &result["usage"];
+    let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
+    let cached_input_tokens = count("cache_read_tokens")?;
+    let input_tokens = count("input_tokens")?.checked_add(cached_input_tokens)?;
+    let output_tokens = count("output_tokens")?;
+    let reasoning_output_tokens =
+        count("thinking_tokens").filter(|count| *count <= output_tokens)?;
+    Some(TokenUsage {
+        input_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens: 0,
+        output_tokens,
+        reasoning_output_tokens,
+        total_tokens: input_tokens.checked_add(output_tokens)?,
+        codex_rollout_budget_units: None,
+    })
+}
+
 #[tracing::instrument(skip_all)]
-pub(super) async fn record_cursor_usage(
+pub(super) async fn record_native_spending_usage(
     session: &Session,
     turn: &TurnContext,
     response_id: Option<&str>,
@@ -204,6 +233,16 @@ pub(super) fn save_reconciled_checkpoint(
             },
         ),
         RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
+            if let RuntimeProcess::Agy(process) = &runtime.runtime
+                && successful
+            {
+                let session_id = process.session_id();
+                anyhow::ensure!(
+                    !session_id.is_empty(),
+                    "Antigravity print omitted its session ID"
+                );
+                checkpoint.session_id = session_id.to_owned();
+            }
             checkpoint.in_flight = !successful;
             checkpoint.fork_point = None;
             linkage.save(checkpoint, path)

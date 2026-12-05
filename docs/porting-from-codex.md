@@ -407,7 +407,21 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 - Require stream-json result then session-idle completion. Verified protocol target: 2.1.296; queued delivery/background continuation: 2.1.309. Revalidate upgrades.
 - Require bounded real Claude-main and SEN-parent/Claude-child checks with the intended installed CLI. For Desktop tools, validate in Desktop. Use the cheapest suitable live model. Do not replace installed binaries or global profiles for tests. Distinguish verified SEN capabilities, provider-only behavior, and untested lifecycle behavior.
 
-For Antigravity, use official ACP with native personal sign-in for explicit `agy/gemini-*` models. Reuse SEN's bridge for Code Mode, checkpoints, and portable handoffs. Never replay uncertain turns or use API billing. Use a private pre-tool hook to deny all tools except SEN exec and wait. This is best-effort, not a sandbox: reject strict Code Mode Only, managed execution, and restricted threads. Use native `/compact` only after the current ACP worker advertises it. If a cold resume has not advertised it yet, send a normal message first. Do not infer automatic events. Native AGY models cannot be selected or inherited by subagents; choose a supported child model.
+### Antigravity thread runtime
+
+Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Use a private, separately signed-in personal profile at `${CODEX_HOME:-$HOME/.codex}/agy-profile`. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Start AGY in a neutral thread-owned workspace and supply SEN instructions through its generated agent. SEN tools still run in the chat's actual environment.
+
+For first-time sign-in, create the owner-only profile and start AGY from an empty directory on the SEN host. Use personal Google sign-in and exit without sending a prompt. If the profile already exists, verify it is an owner-only directory, not a symlink, before reusing it.
+
+```bash
+profile="${CODEX_HOME:-$HOME/.codex}/agy-profile"
+mkdir -m 700 -- "$profile" && workspace=$(mktemp -d) &&
+  (cd "$workspace" && HOME="$profile" XDG_CONFIG_HOME="$profile/.config" XDG_CACHE_HOME="$profile/.cache" XDG_DATA_HOME="$profile/.local/share" XDG_STATE_HOME="$profile/.local/state" agy)
+```
+
+- Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
+- The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require a saved Full Access main chat without Guardian, managed execution, or strict Code Mode Only. Native AGY models cannot be selected or inherited by subagents.
+- Print accepts text only. Do not expose native manual compaction. Preserve completed print conversations at the exact SEN input boundary and never replay an uncertain turn. Older AGY threads remain readable but need a new chat for inference. Provide portable handoffs without loading an old native conversation.
 
 ### Cursor Agent thread runtime
 

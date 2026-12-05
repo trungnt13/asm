@@ -35,9 +35,19 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {
+        match runtime {
+            NativeRuntime::Agy => 5,
+            NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => 3,
+        }
+    }
+
     pub(super) fn validate_version(&self) -> anyhow::Result<()> {
+        let runtime = NativeRuntime::for_model(&self.model)
+            .map(|(runtime, _)| runtime)
+            .ok_or_else(|| anyhow::anyhow!("unknown native session model"))?;
         anyhow::ensure!(
-            self.format_version == 3,
+            self.format_version == Self::format_version_for(runtime),
             "incompatible native session linkage; start a new chat"
         );
         Ok(())
@@ -243,14 +253,19 @@ impl ExternalSession {
                 SessionStart::Resume { id } => Some(id),
                 SessionStart::Fork { .. } => anyhow::bail!("AGY requires a portable handoff"),
             };
+            let path = saved_checkpoint_path.context("Antigravity requires a saved SEN chat")?;
+            let home = path
+                .parent()
+                .and_then(Path::parent)
+                .context("Antigravity requires a saved SEN chat")?;
             let options = codex_external_runtime::AgyOptions {
-                cwd: checkpoint.cwd.clone(),
-                hook_root: bridge.directory().join("agy-policy"),
+                profile: home.join("agy-profile"),
+                workspace: path.with_extension("agy-workspace"),
                 model: model.to_owned(),
                 effort: checkpoint.effort.clone(),
                 conversation_id,
                 system_instructions,
-                mcp_server: bridge.agy_mcp_server(),
+                mcp_server: bridge.agy_mcp_config(),
             };
             return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
         }

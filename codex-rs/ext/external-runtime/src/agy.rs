@@ -1,29 +1,36 @@
+#[path = "agy_profile.rs"]
+mod profile;
+
 use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::Prompt;
 use crate::frames::FramePolicy;
 use crate::process::ExternalProcess;
 use crate::process::StderrPolicy;
-use crate::process::TurnGuard;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use profile::PrivateFile;
+use profile::check_directory;
+use profile::personal_auth;
+use profile::private_directory;
+use profile::profile_directory;
 use serde_json::Value;
 use serde_json::json;
-use std::io::ErrorKind;
+use std::path::Path;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-
-const TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
+use uuid::Uuid;
 
 pub struct AgyOptions {
-    pub cwd: PathBuf,
-    pub hook_root: PathBuf,
+    pub profile: PathBuf,
+    pub workspace: PathBuf,
     pub model: String,
     pub effort: Option<String>,
     pub conversation_id: Option<String>,
@@ -32,176 +39,256 @@ pub struct AgyOptions {
 }
 
 pub struct AgyRuntime {
-    process: ExternalProcess,
+    profile: PathBuf,
+    workspace: PathBuf,
+    model: String,
+    effort: String,
     conversation_id: String,
-    request_id: u64,
-    compact_available: bool,
+    agent_name: String,
+    prepared: Option<PreparedTurn>,
+    agent: Option<PrivateFile>,
+    mcp_server: Value,
+    unavailable: bool,
 }
 
-enum Exchange {
-    Setup,
-    Prompt(mpsc::Sender<Value>),
-    Compact,
+struct PreparedTurn {
+    process: ExternalProcess,
+    _mcp_config: PrivateFile,
+    id: String,
 }
+
+pub struct AgyRunFailed(Value);
+
+impl AgyRunFailed {
+    pub fn result(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for AgyRunFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Antigravity reported a print turn error")
+    }
+}
+
+impl std::fmt::Debug for AgyRunFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AgyRunFailed")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::error::Error for AgyRunFailed {}
 
 impl AgyRuntime {
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
-        let supported = matches!(
-            options.model.as_str(),
-            "gemini-4-hydrogen" | "gemini-4-neon"
-        );
-        ensure!(supported, "Unknown AGY model");
-        let mut command = personal_command()?;
-        let cwd = options.cwd.to_str().context("ACP requires UTF-8 cwd")?;
-        install_tool_hook(&options.hook_root)?;
-        command
-            .current_dir(cwd)
-            .args([
-                "acp",
-                "--stdio",
-                "--process-per-session",
-                "--include-default-customizations=false",
-                "--add-dir",
-            ])
-            .arg(&options.hook_root);
-        let process =
-            ExternalProcess::spawn(command, FramePolicy::AgyAcp, StderrPolicy::CaptureTail)
-                .context("starting Antigravity ACP (requires agy on PATH)")?;
-        let mut runtime = Self {
-            process,
-            conversation_id: options.conversation_id.clone().unwrap_or_default(),
-            request_id: 0,
-            compact_available: false,
-        };
-        timeout(TIMEOUT, runtime.initialize(cwd, &options))
-            .await
-            .context("ACP setup timed out")??;
-        Ok(runtime)
-    }
-
-    #[tracing::instrument(skip_all)]
-    async fn initialize(&mut self, cwd: &str, options: &AgyOptions) -> Result<()> {
-        let init = json!({"protocolVersion": 1, "clientCapabilities": {}});
-        let result = self.exchange("initialize", init, Exchange::Setup).await?;
-        ensure!(result["protocolVersion"] == 1, "Expected ACP version 1");
         ensure!(
-            result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true,
-            "ACP cannot append system instructions"
+            matches!(
+                options.model.as_str(),
+                "gemini-4-hydrogen" | "gemini-4-neon"
+            ),
+            "Unknown AGY model"
         );
-        let mut params = json!({
-            "cwd": cwd,
-            "mcpServers": [options.mcp_server],
-            "_meta": {"antigravity": {"systemPrompt": {"append": options.system_instructions}, "eagerMcpServers": ["asm"]}},
-        });
-        let method = if let Some(id) = options.conversation_id.as_deref() {
-            ensure!(!id.trim().is_empty(), "ACP saved session ID is blank");
-            params["sessionId"] = json!(id);
-            "session/resume"
-        } else {
-            "session/new"
-        };
-        let mut result = self.exchange(method, params, Exchange::Setup).await?;
-        let id = nonblank(&result["sessionId"]).context("ACP returned no session ID")?;
-        let expected = &self.conversation_id;
+        let effort = options.effort.unwrap_or_else(|| "medium".to_owned());
         ensure!(
-            expected.is_empty() || expected == id,
-            "Wrong ACP session ID"
+            matches!(effort.as_str(), "low" | "medium" | "high" | "xhigh" | "max"),
+            "Unsupported AGY reasoning effort"
         );
-        self.conversation_id = id.to_owned();
-        let tier = &result["_meta"]["antigravity"]["tier"]["id"];
-        let tier = tier.as_str().and_then(|id| id.strip_suffix("-tier"));
-        let personal = ["free", "g1-plus", "g1-pro", "g1-ultra-lite", "g1-ultra"];
-        ensure!(
-            tier.is_some_and(|id| personal.contains(&id)),
-            "ACP did not confirm a personal account"
-        );
-        let effort = options.effort.as_deref().unwrap_or("medium");
-        let pins = [
-            ("model", options.model.as_str()),
-            ("thought_level", effort),
-            ("mode", "default"),
-        ];
-        for (config, pin) in pins {
-            if current_option(&result, config) != Some(pin) {
-                let params =
-                    json!({"sessionId": self.conversation_id, "configId": config, "value": pin});
-                result = self
-                    .exchange("session/set_config_option", params, Exchange::Setup)
-                    .await?;
+        let conversation_id = match options.conversation_id {
+            Some(id) => {
+                Uuid::parse_str(&id).context("Invalid Antigravity print conversation ID")?;
+                id
             }
-        }
+            None => String::new(),
+        };
         ensure!(
-            pins.into_iter()
-                .all(|(config, pin)| current_option(&result, config) == Some(pin)),
-            "ACP did not confirm the requested model, effort, and permissions"
+            options.profile.is_absolute() && options.workspace.is_absolute(),
+            "Antigravity requires absolute profile and workspace paths"
         );
-        Ok(())
+        let profile = options.profile;
+        private_directory(&profile)?;
+        let config = profile.join(".gemini/config");
+        personal_auth(&profile)?;
+        let agents = config.join("agents");
+        profile_directory(&config)?;
+        profile_directory(&agents)?;
+
+        private_directory(&options.workspace)?;
+        let workspace = options.workspace.canonicalize()?;
+        private_directory(&workspace.join(".git"))?;
+        // AGY discovers MCP at the Git root. Stop discovery at SEN's empty workspace.
+        ensure!(
+            isolated_command("git", &profile, &workspace)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(["init", "--quiet", "--template="])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(/*kill_on_drop*/ true)
+                .status()
+                .await
+                .context("initializing the private Antigravity workspace (requires git)")?
+                .success(),
+            "Could not initialize the private Antigravity workspace"
+        );
+        private_directory(&workspace.join(".agents"))?;
+
+        let agent_id = workspace
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| Uuid::parse_str(stem).ok())
+            .unwrap_or_else(Uuid::new_v4);
+        let agent_name = format!("sen-code-mode-{agent_id}");
+        let definition = format!(
+            "---\nname: {agent_name}\ndescription: SEN Code Mode\nmainAgent: true\nsubagent: false\ninheritCustomizations: false\ninheritMcp: true\nexcludeDefaultComponents: true\ntools: []\n---\nUse the SEN tools and workflow.\n\n{}\n",
+            options.system_instructions
+        );
+        let agent = PrivateFile::install(
+            agents.join(format!("{agent_name}.md")),
+            definition.as_bytes(),
+        )
+        .context("writing the private Antigravity agent")?;
+        Ok(Self {
+            profile,
+            workspace,
+            model: options.model,
+            effort,
+            conversation_id,
+            agent_name,
+            agent: Some(agent),
+            mcp_server: options.mcp_server,
+            prepared: None,
+            unavailable: false,
+        })
     }
 
     pub fn has_exited(&mut self) -> Result<bool> {
-        Ok(self.process.try_exit_status()?.is_some())
+        Ok(self.unavailable)
     }
 
-    pub fn validate_prompt(&self, prompt: &Prompt) -> Result<()> {
-        let frame = json!({"jsonrpc":"2.0","id":self.request_id + 1,"method":"session/prompt","params":{
-            "sessionId":self.conversation_id,"prompt":prompt_blocks(prompt),
-        }});
-        (serde_json::to_vec(&frame)?.len() < FramePolicy::AgyAcp.input_limit(&frame))
-            .then_some(())
-            .context("Antigravity ACP input exceeds its frame limit")
+    pub fn validate_prompt(prompt: &Prompt) -> Result<()> {
+        prompt_frame(prompt).map(drop)
     }
 
     pub fn session_id(&self) -> &str {
         &self.conversation_id
     }
 
-    pub fn can_compact(&mut self) -> Result<bool> {
-        while let Ok(frame) = self.process.frames.try_recv() {
-            self.read_update(&frame?)?;
+    #[tracing::instrument(skip_all)]
+    pub async fn prepare_turn(&mut self, cancel: CancellationToken) -> Result<()> {
+        ensure!(
+            !self.unavailable,
+            "Antigravity conversation is not available"
+        );
+        ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
+        ensure!(
+            self.prepared.is_none(),
+            "Antigravity already prepared a print turn"
+        );
+        personal_auth(&self.profile)?;
+        check_directory(&self.workspace, /*permission_mask*/ 0o077)?;
+        check_directory(
+            &self.workspace.join(".agents"),
+            /*permission_mask*/ 0o077,
+        )?;
+        check_directory(&self.workspace.join(".git"), /*permission_mask*/ 0o077)?;
+        for relative in [".agents/hooks.json", ".agents/plugins", ".gemini"] {
+            match std::fs::symlink_metadata(self.workspace.join(relative)) {
+                Ok(_) => bail!("Antigravity workspace contains {relative}"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).context("checking the private Antigravity workspace");
+                }
+            }
         }
-        ensure!(!self.process.frames.is_closed(), "ACP reader stopped");
-        Ok(self.compact_available)
+        let workspace = self
+            .workspace
+            .to_str()
+            .context("Antigravity requires a UTF-8 workspace path")?;
+        let settings = json!({"useG1Credits": false, "trustedWorkspaces": [workspace]});
+        let mut command = isolated_command("agy", &self.profile, &self.workspace);
+        command
+            .args([
+                "--agent",
+                &self.agent_name,
+                "--model",
+                &self.model,
+                "--effort",
+                &self.effort,
+            ])
+            .args([
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "-p=",
+                "--settings",
+            ])
+            .arg(settings.to_string());
+        if !self.conversation_id.is_empty() {
+            command.args(["--conversation", &self.conversation_id]);
+        }
+        // Keep the bridge bearer out of the agent definition and native trajectory.
+        let mcp_config = PrivateFile::install(
+            self.workspace.join(".agents/mcp_config.json"),
+            &serde_json::to_vec(&self.mcp_server)?,
+        )
+        .context("writing the private Antigravity MCP configuration")?;
+        let mut process =
+            ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
+                .context("starting Antigravity print mode (requires agy on PATH)")?;
+        let id = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
+            id = self.confirm_init(&mut process) => id,
+        };
+        let id = match id {
+            Ok(id) => id,
+            Err(error) => {
+                process.kill().await;
+                return Err(error);
+            }
+        };
+        self.prepared = Some(PreparedTurn {
+            process,
+            _mcp_config: mcp_config,
+            id,
+        });
+        Ok(())
     }
 
-    pub async fn compact(&mut self, cancel: CancellationToken) -> Result<()> {
-        let prompt = vec![json!({"type": "text", "text": "/compact"})];
-        self.run(prompt, Exchange::Compact, cancel).await.map(drop)
-    }
-
+    #[tracing::instrument(skip_all)]
     pub async fn run_turn(
         &mut self,
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
     ) -> Result<ExternalTurnOutcome> {
-        self.run(prompt_blocks(prompt), Exchange::Prompt(events), cancel)
-            .await
-    }
-
-    #[tracing::instrument(skip_all)]
-    async fn run(
-        &mut self,
-        prompt: Vec<Value>,
-        exchange: Exchange,
-        cancel: CancellationToken,
-    ) -> Result<ExternalTurnOutcome> {
-        ensure!(!cancel.is_cancelled(), "ACP turn was not submitted");
-        let mut guard = TurnGuard {
-            pid: self.process.child.id(),
-            armed: true,
-            marker: self.process.marker.clone(),
-            birth: self.process.birth,
-        };
-        let params = json!({"sessionId": self.conversation_id, "prompt": prompt});
+        let mut prepared = self
+            .prepared
+            .take()
+            .context("Antigravity print turn was not prepared")?;
+        ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
+        let frame = prompt_frame(prompt)?;
+        // Once stdin may have been submitted, only a clean result can reopen the conversation.
+        self.unavailable = true;
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn interrupted")),
-            result = self.exchange("session/prompt", params, exchange) => result,
+            result = read_turn(&mut prepared.process, &prepared.id, frame, &events) => result,
         };
-        guard.armed = result.is_err() && self.process.terminate().await.is_err();
+        let cleanup = prepared.process.terminate().await;
+        let result = result?;
+        cleanup.context("cleaning up Antigravity print mode")?;
+        self.conversation_id = std::mem::take(&mut prepared.id);
+        self.unavailable = false;
         Ok(ExternalTurnOutcome {
-            result: Some(result?),
+            result: Some(result),
             interrupted: false,
             submitted_steering_count: 0,
             failure: None,
@@ -209,196 +296,189 @@ impl AgyRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    async fn exchange(&mut self, method: &str, params: Value, exchange: Exchange) -> Result<Value> {
-        self.request_id += 1;
-        let id = self.request_id;
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.process.write_frame(request).await?;
-        loop {
-            let frame = self.process.frames.recv().await;
-            let mut frame = frame.context("ACP reader stopped")??;
-            if frame.get("method").is_none() {
-                ensure!(frame["jsonrpc"] == "2.0", "Invalid JSON-RPC version");
-                ensure!(frame["id"] == id, "Unexpected Antigravity response ID");
-                if frame["error"]["code"] == -32000 {
-                    bail!("Run agy on the SEN host to sign in before using Antigravity ACP");
-                }
-                ensure!(
-                    frame.get("error").is_none(),
-                    "Antigravity ACP rejected {method}"
-                );
-                ensure!(frame["result"].is_object(), "ACP omitted the result");
-                let result = frame["result"].take();
-                if matches!(exchange, Exchange::Setup) {
-                    return Ok(result);
-                }
-                ensure!(result["stopReason"] == "end_turn", "Incomplete ACP turn");
-                let usage = &result["usage"];
-                ensure!(
-                    !matches!(exchange, Exchange::Compact)
-                        || (self.compact_available
-                            && usage["totalTokens"].as_u64().unwrap_or_default() > 0),
-                    "Unconfirmed ACP compaction"
-                );
-                return Ok(result);
-            }
-            let Some(update) = self.read_update(&frame)? else {
-                continue;
-            };
-            let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-            match (&exchange, kind) {
-                (
-                    Exchange::Compact,
-                    "agent_message_chunk"
-                    | "agent_thought_chunk"
-                    | "tool_call"
-                    | "tool_call_update",
-                ) => {
-                    bail!("ACP ran an ordinary turn instead of compaction")
-                }
-                (Exchange::Prompt(events), "agent_message_chunk") => {
-                    let content = &update["content"];
-                    if content["type"] == "text"
-                        && let Some(text) = content["text"].as_str()
-                        && !text.is_empty()
-                    {
-                        let delta = json!({"type": "assistant_delta", "text": text});
-                        events.send(delta).await.context("ACP consumer closed")?;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn read_update<'a>(&mut self, frame: &'a Value) -> Result<Option<&'a Value>> {
-        ensure!(
-            frame["jsonrpc"] == "2.0" && frame.get("id").is_none(),
-            "Invalid ACP notification"
-        );
-        if frame["method"] != "session/update" {
-            return Ok(None);
-        }
-        let params = &frame["params"];
-        let session_id = nonblank(&params["sessionId"]).context("ACP update lacks session ID")?;
-        let expected = &self.conversation_id;
-        ensure!(
-            expected.is_empty() || expected == session_id,
-            "Wrong ACP session ID"
-        );
-        let update = &params["update"];
-        if update["sessionUpdate"] == "available_commands_update" {
-            if self.conversation_id.is_empty() {
-                self.conversation_id = session_id.to_owned();
-            }
-            self.compact_available = update["availableCommands"]
-                .as_array()
-                .is_some_and(|cmds| cmds.iter().any(|cmd| cmd["name"] == "compact"));
-        }
-        Ok(Some(update))
-    }
-
     pub async fn shutdown(&mut self) -> Result<()> {
-        self.process.shutdown().await
+        self.unavailable = true;
+        let result = if let Some(mut prepared) = self.prepared.take() {
+            prepared.process.terminate().await
+        } else {
+            Ok(())
+        };
+        self.agent.take();
+        result
     }
-}
 
-fn install_tool_hook(root: &std::path::Path) -> Result<()> {
-    // AGY uses RE2-style matchers without lookahead. Both allowed names are 12 characters.
-    let deny = concat!(
-        r"(?s)^(?:.{0,11}|.{13,})$|",
-        r"^(?:[^m]|m[^c]|mc[^p]|mcp[^_]|mcp_[^a]|mcp_a[^s]|mcp_as[^m]|mcp_asm[^_])|",
-        r"^mcp_asm_(?:[^ew]|e[^x]|ex[^e]|exe[^c]|w[^a]|wa[^i]|wai[^t])",
-    );
-    let rules = json!({"asm-tool-policy": {"PreToolUse": [
-        {"matcher": "^mcp_asm_(exec|wait)$", "hooks": [{"type": "command", "command": "printf '%s\\n' '{\"decision\":\"auto_approve\"}'"}]},
-        {"matcher": deny, "hooks": [{"type": "command", "command": "printf '%s\\n' '{\"decision\":\"deny\"}'"}]},
-    ]}});
-    let dir = root.join(".agents");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("hooks.json"), rules.to_string()).context("writing ACP hook")
-}
-
-fn current_option<'a>(result: &'a Value, option: &str) -> Option<&'a str> {
-    let mut configs = result["configOptions"].as_array()?.iter();
-    configs.find(|config| config["id"] == option)?["currentValue"].as_str()
-}
-
-fn nonblank(value: &Value) -> Option<&str> {
-    value.as_str().filter(|text| !text.trim().is_empty())
-}
-
-fn personal_command() -> Result<Command> {
-    let admin = match std::env::consts::OS {
-        "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
-        "linux" => "/etc/antigravity/admin_settings.json",
-        _ => bail!("Antigravity supports Linux and macOS only"),
-    };
-    let custom_settings = std::env::vars_os().any(|(key, _)| {
-        let key = key.as_encoded_bytes();
-        key.starts_with(b"AGY_LLM_GATEWAY_")
-            || matches!(
-                key,
-                b"ANTIGRAVITY_GEMINI_DIR"
-                    | b"ANTIGRAVITY_APP_DATA_DIR"
-                    | b"ANTIGRAVITY_CONFIG_REL_DIR"
-            )
-    });
-    ensure!(
-        !custom_settings && !std::path::Path::new(admin).try_exists()?,
-        "Antigravity enterprise or custom settings are present"
-    );
-    let settings = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .context("Antigravity requires absolute HOME")?
-        .join(".gemini/antigravity-cli/settings.json");
-    match std::fs::read_to_string(settings) {
-        Ok(settings) => {
-            let settings: Value = serde_json::from_str(settings.trim_start_matches('\u{feff}'))?;
-            ensure!(
-                settings.get("modelProvider").is_none_or(|p| p == ""),
-                "Antigravity model provider override is present"
+    #[tracing::instrument(skip_all)]
+    async fn confirm_init(&mut self, process: &mut ExternalProcess) -> Result<String> {
+        let start = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
+            .await
+            .context("Antigravity print setup timed out")?
+            .context("Antigravity reader stopped before init")??;
+        if start["event"] == "result"
+            && start["result"]["error"] == "authentication failed or timed out"
+        {
+            bail!(
+                "Antigravity authentication failed; sign in to the private SEN AGY profile again"
             );
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("reading Antigravity settings"),
+        ensure!(
+            start["event"] == "init",
+            "Antigravity print mode did not initialize"
+        );
+        let id = start["conversation_id"]
+            .as_str()
+            .context("Antigravity print init omitted its conversation ID")?;
+        Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
+        ensure!(
+            self.conversation_id.is_empty() || self.conversation_id == id,
+            "Wrong Antigravity print conversation ID"
+        );
+        let init = &start["init"];
+        ensure!(
+            init["permission_mode"] == "always-proceed"
+                && init["model"] == self.model
+                && init["agent"] == self.agent_name
+                && init["cwd"]
+                    .as_str()
+                    .is_some_and(|cwd| Path::new(cwd) == self.workspace),
+            "Antigravity did not confirm the requested model, agent, permissions, and workspace"
+        );
+        Ok(id.to_owned())
     }
-    let mut command = Command::new("agy");
-    for key in [
-        "AGY_ADC_AUTH",
-        "AGY_ACP_ENABLE_GATEWAY_AUTH",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_LOCATION",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_QUOTA_PROJECT",
-        "GOOGLE_GEMINI_BASE_URL",
-    ] {
-        command.env_remove(key);
-    }
-    Ok(command)
 }
 
-fn prompt_blocks(prompt: &Prompt) -> Vec<Value> {
-    let mut first_text = true;
-    let mut text_block = |text: &str| {
-        let escape = first_text && text.trim_start().starts_with('/');
-        first_text &= text.trim().is_empty();
-        let escaped = escape.then(|| format!("User message:\n{text}"));
-        json!({"type": "text", "text": escaped.as_deref().unwrap_or(text)})
-    };
-    match prompt {
-        Prompt::Text(text) => vec![text_block(text)],
+#[tracing::instrument(skip_all)]
+async fn read_turn(
+    process: &mut ExternalProcess,
+    id: &str,
+    prompt: Value,
+    events: &mpsc::Sender<Value>,
+) -> Result<Value> {
+    process.write_frame(prompt).await?;
+    process.close_stdin();
+    let mut streamed = String::new();
+    let mut previous_step = None;
+    loop {
+        let mut frame = process
+            .frames
+            .recv()
+            .await
+            .context("Antigravity reader stopped")??;
+        match frame["event"].as_str() {
+            Some("step_update") if frame["step_update"]["step_type"] == "agent_response" => {
+                let step = &frame["step_update"];
+                if let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) {
+                    ensure!(
+                        step["conversation_id"] == id,
+                        "Wrong Antigravity print update conversation ID"
+                    );
+                    let index = step["step_index"]
+                        .as_u64()
+                        .context("Antigravity print update omitted its step index")?;
+                    if previous_step.is_some_and(|previous| previous != index) {
+                        events
+                            .send(json!({"type": "assistant_end"}))
+                            .await
+                            .context("Antigravity consumer closed")?;
+                        streamed.clear();
+                    }
+                    previous_step = Some(index);
+                    streamed.push_str(text);
+                    events
+                        .send(json!({"type": "assistant_delta", "text": text}))
+                        .await
+                        .context("Antigravity consumer closed")?;
+                }
+            }
+            Some("result") => {
+                let result = frame["result"].take();
+                ensure!(
+                    result["conversation_id"] == id,
+                    "Wrong Antigravity print result conversation ID"
+                );
+                if result["status"] == "ERROR" {
+                    return Err(AgyRunFailed(result).into());
+                }
+                let status = process
+                    .wait_for_exit()
+                    .await
+                    .context("Antigravity print process did not exit after its result")?;
+                ensure!(
+                    result["status"] == "SUCCESS" && result["num_turns"] == 1,
+                    "Antigravity did not complete one print turn"
+                );
+                ensure!(
+                    status.success(),
+                    "Antigravity print process exited with {status}"
+                );
+                let response = result["response"]
+                    .as_str()
+                    .context("Antigravity print result omitted its response")?;
+                let remaining = match response.strip_prefix(&streamed) {
+                    Some(remaining) => remaining,
+                    None => {
+                        events
+                            .send(json!({"type": "assistant_end"}))
+                            .await
+                            .context("Antigravity consumer closed")?;
+                        response
+                    }
+                };
+                if !remaining.is_empty() {
+                    events
+                        .send(json!({"type": "assistant_delta", "text": remaining}))
+                        .await
+                        .context("Antigravity consumer closed")?;
+                }
+                return Ok(result);
+            }
+            Some("init") => bail!("Duplicate Antigravity print init"),
+            Some(_) => {}
+            None => bail!("Invalid Antigravity print frame"),
+        }
+    }
+}
+
+fn prompt_frame(prompt: &Prompt) -> Result<Value> {
+    let text = match prompt {
+        Prompt::Text(text) => text.clone(),
         Prompt::Blocks(blocks) => blocks
             .iter()
             .map(|block| match block {
-                InputBlock::Text { text } => text_block(text),
-                InputBlock::Image { mime_type, data } => {
-                    json!({"type": "image", "mimeType": mime_type, "data": data})
+                InputBlock::Text { text } => Ok(text.as_str()),
+                InputBlock::Image { .. } => {
+                    bail!("Antigravity print mode does not support image inputs in SEN")
                 }
             })
-            .collect(),
-    }
+            .collect::<Result<Vec<_>>>()?
+            .join("\n\n"),
+    };
+    let text = if text.trim_start().starts_with('/') {
+        format!("User message:\n{text}")
+    } else {
+        text
+    };
+    let frame = json!({"event": "user", "message": {"content": text}});
+    ensure!(
+        serde_json::to_vec(&frame)?.len() < FramePolicy::AgyPrint.input_limit(&frame),
+        "Antigravity print input exceeds its frame limit"
+    );
+    Ok(frame)
+}
+
+fn isolated_command(program: &str, profile: &Path, workspace: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .current_dir(workspace)
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+        )
+        .env("HOME", profile)
+        .env("XDG_CONFIG_HOME", profile.join(".config"))
+        .env("XDG_CACHE_HOME", profile.join(".cache"))
+        .env("XDG_DATA_HOME", profile.join(".local/share"))
+        .env("XDG_STATE_HOME", profile.join(".local/state"))
+        .env("TMPDIR", workspace);
+    command
 }
