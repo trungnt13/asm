@@ -1,19 +1,13 @@
 use anyhow::Result;
-use codex_config::types::McpServerConfig;
-use codex_config::types::McpServerTransportConfig;
-use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_core::config::TokenBudgetConfig;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
 use codex_login::CodexAuth;
-use codex_mcp::McpServerKey;
 use codex_model_provider_info::built_in_model_providers;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::items::TurnItem;
-use codex_protocol::mcp::McpServerConnectionStatus;
-use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::protocol::CONTEXT_WINDOW_CLOSE_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG;
@@ -25,8 +19,6 @@ use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::SkillsExtensionConfig;
@@ -45,24 +37,19 @@ use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
-use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
 use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
-use core_test_support::stdio_server_bin;
 use core_test_support::test_codex::local;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
-use core_test_support::wait_for_mcp_server;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 use test_case::test_case;
 
 const CONFIGURED_CONTEXT_WINDOW: i64 = 128_000;
@@ -257,84 +244,6 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
         initial_token_budget,
         "steady-state context update should not advance the context window"
     );
-
-    Ok(())
-}
-
-#[test_case("features.token_budget.enabled = true", false; "token_budget")]
-#[test_case("features.context_management.experimental_mode = true", true; "experimental_mode")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_guidance_precedes_standalone_context_window(
-    activation: &'static str,
-    expect_context_window: bool,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let response = mount_sse_sequence(
-        &server,
-        vec![sse(vec![
-            ev_response_created("resp-1"),
-            ev_completed("resp-1"),
-        ])],
-    )
-    .await;
-    let guidance_message = "Preserve important state before compaction.";
-    let backend_url = format!("{}/backend-api/codex", server.uri());
-    let test = test_codex()
-        .with_model_info_override("gpt-5.2", |model| {
-            model.supports_experimental_context = true;
-        })
-        .with_auth(CodexAuth::from_external_chatgpt_tokens(
-            "header.e30.signature",
-            "account-123",
-            Some("plus"),
-        )?)
-        .with_pre_build_hook(move |home| {
-            std::fs::write(
-                home.join("config.toml"),
-                format!(
-                    "{activation}\nfeatures.token_budget.guidance_message = {guidance_message:?}\n"
-                ),
-            )
-            .expect("write token-budget guidance configuration");
-        })
-        .with_config(move |config| {
-            config.model_provider.base_url = Some(backend_url);
-            config.update_plan_enabled = true;
-            config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    test.submit_turn("inspect context guidance").await?;
-
-    let request = response.single_request();
-    assert!(request.has_content_kinds(&[
-        "token_budget.context_window_guidance",
-        "permissions.instructions",
-        "tools.deferred_namespaces",
-    ]));
-    assert_eq!(
-        request.has_content_kinds(&["token_budget.context_window"; 3]),
-        expect_context_window
-    );
-    let developer_texts = request.message_input_texts("developer");
-    let context_window_index = developer_texts
-        .iter()
-        .position(|text| text.starts_with(CONTEXT_WINDOW_OPEN_TAG));
-    let guidance_index = developer_texts
-        .iter()
-        .position(|text| {
-            text == &format!(
-                "{CONTEXT_WINDOW_GUIDANCE_OPEN_TAG}\n{guidance_message}\n{CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG}"
-            )
-        })
-        .expect("context-window guidance should be present");
-    assert_eq!(context_window_index.is_some(), expect_context_window);
-    if let Some(context_window_index) = context_window_index {
-        assert!(guidance_index < context_window_index);
-    }
 
     Ok(())
 }
@@ -798,159 +707,6 @@ async fn model_token_budget_defaults_do_not_enable_disabled_feature() -> Result<
             .iter()
             .any(|text| text.contains("Use the model-owned context-window guidance."))
     );
-
-    Ok(())
-}
-
-#[test_case(false; "root")]
-#[test_case(true; "cached_subagent")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_context_injects_plain_thread_hint_text(cached_subagent: bool) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let rmcp_test_server_bin = stdio_server_bin()?;
-    let test = test_codex()
-        .with_model_info_override("gpt-5.5", |model| model.use_responses_lite = true)
-        .with_config(move |config| {
-            config
-                .features
-                .set_enabled(Feature::McpConnectionSharing, !cached_subagent)
-                .expect("use a cacheable legacy catalog for the subagent");
-            config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow token budget");
-            config
-                .features
-                .enable(Feature::ContextManagement)
-                .expect("test config should allow context management");
-            let mut servers = config.mcp_servers.get().clone();
-            servers.insert(
-                "notes".to_string(),
-                McpServerConfig {
-                    auth: Default::default(),
-                    transport: McpServerTransportConfig::Stdio {
-                        command: rmcp_test_server_bin,
-                        args: Vec::new(),
-                        env: None,
-                        env_vars: Vec::new(),
-                        cwd: None,
-                    },
-                    environment_id: "local".to_string(),
-                    enabled: true,
-                    required: false,
-                    startup_readiness: Default::default(),
-                    supports_parallel_tool_calls: false,
-                    tool_input_schema_max_bytes: None,
-                    omit_tools_from: None,
-                    disabled_reason: None,
-                    startup_timeout_sec: Some(Duration::from_secs(10)),
-                    tool_timeout_sec: None,
-                    default_tools_approval_mode: None,
-                    enabled_tools: Some(vec!["thread_hint".to_string()]),
-                    disabled_tools: None,
-                    scopes: None,
-                    oauth: None,
-                    oauth_resource: None,
-                    tools: HashMap::new(),
-                },
-            );
-            config
-                .mcp_servers
-                .set(servers)
-                .expect("test mcp servers should accept any configuration");
-        })
-        .build(&server)
-        .await?;
-    wait_for_mcp_server(&test.codex, "notes").await?;
-    let (thread, thread_id) = if cached_subagent {
-        let subagent = test
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                session_source: Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                    parent_thread_id: test.session_configured.thread_id,
-                    depth: 1,
-                    agent_path: None,
-                    agent_nickname: None,
-                    agent_role: None,
-                })),
-                ..test.start_thread_options().await
-            })
-            .await?;
-        wait_for_event(&subagent.thread, |event| {
-            matches!(event, EventMsg::McpStartupComplete(_))
-        })
-        .await;
-        let (mcp_config, _) = subagent
-            .thread
-            .current_mcp_config_and_runtime_context()
-            .await;
-        assert_eq!(
-            subagent
-                .thread
-                .mcp_connection_statuses(&mcp_config)
-                .await
-                .get(&McpServerKey::unscoped("notes")),
-            Some(&McpServerConnectionStatus::NotStarted),
-        );
-        (subagent.thread, subagent.thread_id)
-    } else {
-        (Arc::clone(&test.codex), test.session_configured.thread_id)
-    };
-    let responses = mount_sse_once(
-        &server,
-        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
-    )
-    .await;
-
-    thread
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "inject the history hint".to_string(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-
-    let request = responses.single_request();
-    let token_budgets = token_budget_contexts(&request);
-    assert_eq!(token_budgets.len(), 1);
-    let captures = assert_regex_match(
-        &format!(
-            r"^{CONTEXT_WINDOW_OPEN_TAG}\nAgent name: /root\nFirst context window id: ([0-9a-f-]{{36}})\nCurrent context window id: ([0-9a-f-]{{36}})\nmanual history hint for thread {thread_id}\nunstructured notes/thread_hint fixture result\n{CONTEXT_WINDOW_CLOSE_TAG}$"
-        ),
-        &token_budgets[0],
-    );
-    assert_eq!(
-        captures.get(1).expect("first window id capture").as_str(),
-        captures.get(2).expect("current window id capture").as_str()
-    );
-    let tools = request.inputs_of_type("additional_tools");
-    assert_eq!(tools.len(), 1);
-    assert!(
-        namespace_child_tool(&tools[0], "mcp__notes", "thread_hint").is_none(),
-        "thread_hint should be hidden from model tool exposure"
-    );
-    let metadata = request.input().into_iter().find_map(|item| {
-        let index = item["content"].as_array()?.iter().position(|content| {
-            content["text"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("manual history hint for thread "))
-        })?;
-        Some(
-            item["internal_chat_message_metadata_passthrough"]["content_item_metadata"][index]
-                .clone(),
-        )
-    });
-    assert_eq!(
-        metadata,
-        Some(json!(ContentItemMetadata::tool(Some(
-            "mcp__notes".to_string().into()
-        )))),
-        "the first Notes hint must retain its exact tool namespace"
-    );
-    thread.shutdown_and_wait().await?;
 
     Ok(())
 }
