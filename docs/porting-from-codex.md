@@ -98,6 +98,8 @@ Use PRs against `main` for implementation, documentation, and syncs. The lead ow
 
 After an authorized merge, the PR owner must complete cleanup before reporting integration done. Merge approval covers safe removal of disposable PR-only artifacts. It does not grant unrelated cleanup or override retention and deployment rules. Cleanup is not automatic.
 
+Verify [Desktop SSH teardown](../.agents/skills/sen-desktop-ssh-test/references/setup.md#teardown-gate) when each test ends, not during post-merge cleanup.
+
 1. Verify the PR merged and the changes are in local `main`. Before changes, inspect status, worktrees, leases, and processes. A closed but unmerged PR is not eligible. After squash or rebase, verify changes rather than assuming ancestry.
 2. Inventory task artifacts, including delegated work: build outputs and caches, test binaries, private test homes, scratch files, temporary servers, branches, and worktrees. Check paths, ownership, consumers, and dependencies. Names and age do not prove disposal is safe. Do not sweep `.agents`, `/tmp`, shared targets, or other tasks by glob.
 3. Keep a private record of commands, checks, source and binary identity, and required rollouts and logs before removing duplicates. Keep failed logs through triage, requested evidence, and binaries needed for handoff, rollback, release, or a running backend. Record what remains, why, and who or what permits cleanup. Never commit credentials or personal history.
