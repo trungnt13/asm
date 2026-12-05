@@ -2,9 +2,11 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use std::fs;
+use std::io::BufReader;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
@@ -38,10 +40,10 @@ pub(super) fn clear_stale_login(workspace: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    remove_file(&cli.join(TOKEN_NAME)).context("removing a stale Antigravity access token")
+    remove_file(&cli.join(TOKEN_NAME)).context("removing stale Antigravity login state")
 }
 
-pub(super) fn project_native_login(home: &Path) -> Result<PrivateFile> {
+pub(super) fn link_native_login(home: &Path) -> Result<PrivateFile> {
     let admin = match std::env::consts::OS {
         "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
         "linux" => "/etc/antigravity/admin_settings.json",
@@ -70,30 +72,21 @@ pub(super) fn project_native_login(home: &Path) -> Result<PrivateFile> {
         native.push(part);
         ensure!(directory_exists(&native, /*mask*/ 0o022)?, "{sign_in}");
     }
-    let auth = read_json(&native.join(TOKEN_NAME), /*mask*/ 0o077)?;
-    let token = &auth["token"];
+    let target = native.join(TOKEN_NAME);
+    #[derive(Deserialize)]
+    struct LoginKind {
+        auth_method: String,
+    }
+    let file = open_owned_file(&target, /*mask*/ 0o077)?.context(sign_in)?;
+    let login: LoginKind = serde_json::from_reader(BufReader::new(file))
+        .context("invalid native Antigravity login")?;
     ensure!(
-        auth["auth_method"] == "consumer"
-            && token["access_token"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty()),
+        login.auth_method == "consumer",
         "Antigravity requires a file-backed personal login. {sign_in}"
     );
-    // Only project scalar startup fields; never pass through the native token object.
-    let mut login =
-        json!({"auth_method": "consumer", "token": {"access_token": token["access_token"]}});
-    if let Some(email) = auth["id_token_email"].as_str() {
-        login["id_token_email"] = json!(email);
-    }
-    for key in ["expiry", "token_type", "expires_in"] {
-        let value = &token[key];
-        if value.is_string() || value.is_number() {
-            login["token"][key] = value.clone();
-        }
-    }
     let gemini = home.join(CLI_DIRS[0]);
     let cli = gemini.join(CLI_DIRS[1]);
-    let settings = read_json(&cli.join("settings.json"), /*mask*/ 0o022)?;
+    let settings = read_config(&cli.join("settings.json"))?;
     ensure!(
         settings
             .get("modelProvider")
@@ -107,7 +100,7 @@ pub(super) fn project_native_login(home: &Path) -> Result<PrivateFile> {
     let legacy = gemini.join("antigravity");
     for dir in [&gemini, &cli, &config, &legacy] {
         if directory_exists(dir, /*mask*/ 0o022)? {
-            let mcp = read_json(&dir.join("mcp_config.json"), /*mask*/ 0o022)?;
+            let mcp = read_config(&dir.join("mcp_config.json"))?;
             ensure!(
                 mcp.is_null() || mcp == json!({}) || mcp == json!({"mcpServers": {}}),
                 "Antigravity global MCP is configured in the SEN profile"
@@ -117,24 +110,37 @@ pub(super) fn project_native_login(home: &Path) -> Result<PrivateFile> {
             }
         }
     }
-    // Publish only at the fixed recovery path, before the child starts.
-    PrivateFile::create(cli.join(TOKEN_NAME), &serde_json::to_vec(&login)?)
-        .context("staging the Antigravity access token")
+    #[cfg(unix)]
+    {
+        let link = cli.join(TOKEN_NAME);
+        std::os::unix::fs::symlink(target, &link)
+            .context("linking the native Antigravity login")?;
+        Ok(PrivateFile(link))
+    }
+    #[cfg(not(unix))]
+    bail!("Antigravity supports Linux and macOS only")
 }
 
-fn read_json(path: &Path, mask: u32) -> Result<Value> {
+fn open_owned_file(path: &Path, mask: u32) -> Result<Option<fs::File>> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut file = match options.open(path) {
+    let file = match options.open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Value::Null),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("opening the Antigravity profile"),
     };
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "Invalid Antigravity configuration file");
     check_owner(&metadata, mask)?;
+    Ok(Some(file))
+}
+
+fn read_config(path: &Path) -> Result<Value> {
+    let Some(mut file) = open_owned_file(path, /*mask*/ 0o022)? else {
+        return Ok(Value::Null);
+    };
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     let content = content.trim_start_matches('\u{feff}').trim();
@@ -223,15 +229,11 @@ impl PrivateFile {
         file.write_all(content)?;
         Ok(owned)
     }
-
-    pub(super) fn remove(&self) -> std::io::Result<()> {
-        remove_file(&self.0)
-    }
 }
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        if let Err(error) = self.remove() {
+        if let Err(error) = remove_file(&self.0) {
             tracing::warn!(%error, "could not remove private Antigravity configuration");
         }
     }

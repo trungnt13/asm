@@ -17,7 +17,7 @@ use profile::LOGIN_DIRS;
 use profile::PrivateFile;
 use profile::create_directory;
 use profile::directory_exists;
-use profile::project_native_login;
+use profile::link_native_login;
 use profile::require_absent;
 use serde_json::Value;
 use serde_json::json;
@@ -61,6 +61,7 @@ pub struct AgyRuntime {
 struct PreparedTurn {
     process: ExternalProcess,
     _mcp_config: PrivateFile,
+    _login: PrivateFile,
     id: String,
 }
 
@@ -200,7 +201,7 @@ impl AgyRuntime {
             &serde_json::to_vec(&self.mcp_server)?,
         )
         .context("writing the private Antigravity MCP configuration")?;
-        let login = project_native_login(&self.workspace.join(HOME_DIR))?;
+        let login = link_native_login(&self.workspace.join(HOME_DIR))?;
         let mut process =
             ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
                 .context("starting Antigravity print mode (requires agy on PATH)")?;
@@ -209,13 +210,7 @@ impl AgyRuntime {
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
             id = self.confirm_init(&mut process) => id,
         };
-        // Only the authenticated child may outlive the staged token; no prompt was sent yet.
-        let id = match started.and_then(|id| {
-            login
-                .remove()
-                .context("removing the temporary Antigravity access token")?;
-            Ok(id)
-        }) {
+        let id = match started {
             Ok(id) => id,
             Err(error) => {
                 process.kill().await;
@@ -225,6 +220,7 @@ impl AgyRuntime {
         self.prepared = Some(PreparedTurn {
             process,
             _mcp_config: mcp_config,
+            _login: login,
             id,
         });
         Ok(())
@@ -280,7 +276,7 @@ impl AgyRuntime {
             && frame["result"]["error"] == "authentication failed or timed out"
         {
             bail!(
-                "Antigravity could not use your saved access token; open native agy to renew the login, then retry"
+                "Antigravity could not use your native login; check it in native agy on the SEN host, then retry"
             );
         }
         ensure!(

@@ -409,7 +409,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 
 ### Antigravity thread runtime
 
-Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Reuse the personal native AGY login on the SEN host; do not make users sign in to a second profile. Before each turn, read the current file-backed consumer access token from `$HOME/.gemini/antigravity-cli`. Give the print process only that token and its required metadata in an owner-only file for startup. Remove it before submitting user input, and clear any file left by a startup crash before a new turn on that thread. Never copy or refresh the native refresh token. If the access token expired, open native `agy` to renew it and retry. Keyring-only and enterprise logins are not supported by this path.
+Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Reuse the personal native login by symlinking only `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` for the lifetime of the print process. AGY owns login reads, writes, and refresh; SEN checks the login type without extracting or copying token values. Remove only the private link or a local replacement, never the source. Clear leftover private login state before a new turn after a crash. Keyring-only and enterprise logins are not supported by this path.
 
 Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Supply SEN instructions through the generated agent. SEN tools still run in the chat's actual environment.
 
