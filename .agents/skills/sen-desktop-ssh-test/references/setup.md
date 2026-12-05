@@ -19,7 +19,7 @@ If a reusable test account exists, such as a host-prefixed `*-sen-test` account,
 **Prepare the account.** Get approval before account changes or credential reuse. Create a new account only when no reusable test account exists on the host. Replace `sen-test` in the commands below with the confirmed account name. For an existing setup, skip account creation. Inspect its effective SSH access and confirm it is dormant before reuse. Back up its configuration before changes. The `install` commands below overwrite destination files. Do not rerun them blindly.
 
 ```bash
-sudo useradd --create-home --user-group --shell /bin/bash sen-test
+sudo useradd --create-home --user-group --shell /usr/sbin/nologin --expiredate 1970-01-02 sen-test
 sudo chmod 700 /home/sen-test
 sudo install -d -o sen-test -g sen-test -m 700 \
   /home/sen-test/.ssh \
@@ -28,16 +28,9 @@ sudo install -d -o sen-test -g sen-test -m 700 \
   /home/sen-test/projects/worktree-check
 ```
 
-Keep the password locked. Do not add sudo or other privileged groups. Use the existing SSH service. Do not change its configuration.
+Verify the new account cannot log in, including through public-key or certificate authorization. Keep the password locked. Do not add sudo or other privileged groups. Use the existing SSH service. Do not change its configuration.
 
 **Arm and verify fallback cleanup.** Before enabling test SSH access or staging credentials, schedule bounded cleanup on the test host. It must run even if Desktop, the test SSH session, or the chat disappears. Use separate authorized administrative access to manage it. Confirm the scheduled deadline, the specific host and test UID, and that the job can run the host steps in the [teardown gate](#teardown-gate): withdraw SSH access, stop test processes and end sessions, and clean up staged credentials. Make it safe to run more than once for this run, without affecting a later run or the normal account. If you cannot arm and verify the fallback, do not enable access or stage credentials.
-
-**Authorize SSH access.** After verifying the fallback, enable the approved test login only for this run. Record any account expiration or login-shell changes so teardown can restore the disabled state. Install only approved public-key entries. Preserve key restrictions. Do not copy private SSH keys or overwrite existing authorizations blindly. Identify the exact test-only grants to remove. If all entries in the normal account's file are approved and the test account has no existing entries to preserve, run:
-
-```bash
-sudo install -o sen-test -g sen-test -m 600 \
-  "$HOME/.ssh/authorized_keys" /home/sen-test/.ssh/authorized_keys
-```
 
 **Install the candidate.** Build and retain the verified binary pair under the repository fork guide. Do not use files from a shared build cache directly. Before an update, finish teardown of any previous run and verify the test backend has stopped. Retain the previous pair and evidence for rollback. Do not overwrite binaries used by a running test.
 
@@ -64,8 +57,6 @@ export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 export CODEX_HOME="$HOME/.codex"
 umask 077
 ```
-
-Verify both a login shell and an SSH command. Desktop must find the candidate when it starts the remote backend.
 
 **Prepare authentication and config.** Follow the [live-test OAuth rules](../../sen-live-check/SKILL.md). For approved reuse, stage only a valid OAuth access token and required account metadata under the isolated account's `CODEX_HOME`, owned by that account with mode `600`. Do not copy the whole `auth.json`, any refresh token, or personal state. If the access token is unavailable or the test backend cannot use it without refresh, sign in separately as the test account.
 
@@ -102,6 +93,13 @@ tool_namespace = "agents"
 
 **Prepare the fixture.** Use a small Git repository under the test account. Commit its baseline files. If skills are relevant, add `.agents/skills/cwd-sentinel/SKILL.md`. Give it a unique marker. Ignore `.agents/` in the fixture. This checks whether ignored local skills remain available after worktree creation.
 
+**Authorize SSH access.** After staging the candidate and verifying the fallback, enable the approved test login only for this run. Record any account expiration or login-shell changes so teardown can restore the disabled state. Install only approved public-key entries. Preserve key restrictions. Do not copy private SSH keys or overwrite existing authorizations blindly. Identify the exact test-only grants to remove. If all entries in the normal account's file are approved and the test account has no existing entries to preserve, run:
+
+```bash
+sudo install -o sen-test -g sen-test -m 600 \
+  "$HOME/.ssh/authorized_keys" /home/sen-test/.ssh/authorized_keys
+```
+
 **Add the Desktop alias.** Perform this step on the machine that runs Desktop, not on the test host. Resolve the existing connection with `ssh -G dev-host`. If the alias exists, inspect and reuse it. Otherwise, add a separate `Host sen-test` entry to that machine's SSH config. Use these rules:
 
 - Keep the resolved hostname, port, identity, jump host, and required host-key settings.
@@ -117,7 +115,7 @@ Check the alias from the Desktop machine:
 ssh sen-test 'printf "user=%s\nhome=%s\nconfig=%s\n" "$USER" "$HOME" "$CODEX_HOME"; command -v codex; codex --version'
 ```
 
-Expect the test user, test home, and candidate command path. In Desktop, open **Settings → Connections → SSH**. Enable `sen-test`. Select `/home/sen-test/projects/worktree-check`. Desktop starts the backend through this SSH connection. Do not enable relay remote control for this procedure.
+Verify the login shell and SSH command resolve the test user, test home, and candidate path. In Desktop, open **Settings → Connections → SSH**. Enable `sen-test`. Select `/home/sen-test/projects/worktree-check`. Desktop starts the backend through this SSH connection. Do not enable relay remote control for this procedure.
 
 **Verify the scenario.** Confirm the actual backend executable, both hashes, and `CODEX_HOME`. If Desktop installs or selects another binary, stop. Restore candidate selection before testing. An SSH shell check does not prove which binary Desktop uses.
 
@@ -138,7 +136,15 @@ Start teardown immediately on success, failure (including partial setup), timeou
 
 1. Disconnect and disable or remove only the test connection in **Desktop → Settings → Connections → SSH**. Remove the run-only SSH alias from the Desktop machine's SSH config. Do not delay host cleanup if Desktop is unavailable; record what still needs client-side verification.
 2. From independent administrative access on the host, withdraw the test-only SSH grants, restore any disabled account settings, and verify that the test account no longer accepts new SSH logins. A locked password or removed client alias does not block public-key login. Check the effective authorization paths; if probing, require denial by the confirmed host, not a network timeout. Do not edit the normal account or the shared SSH service.
-3. Stop the isolated app-server and terminate remaining test processes and SSH sessions. The candidate's `codex app-server daemon stop` may stop its managed daemon; do not treat that as proof. Verify no processes remain under the test UID, no SSH sessions for the test account remain (including any `sshd` children owned by root), and no test listeners or forwards remain. Use account-wide termination only after confirming the UID is exclusively assigned to this test. If scope is uncertain, stop only verified test processes and report the blocker.
+3. Stop the isolated app-server and terminate remaining test processes and SSH sessions. Run any managed-daemon stop as the test user with the exact staged `CODEX_HOME`; the executable path alone does not select the test daemon. A managed stop is not proof of teardown. Verify no processes remain under the test UID, no SSH sessions for the test account remain (including any `sshd` children owned by root), and no test listeners or forwards remain. Use account-wide termination only after confirming the UID is exclusively assigned to this test. If scope is uncertain, stop only verified test processes and report the blocker.
+
+   For the example account and test home:
+
+   ```bash
+   sudo -u sen-test -H env CODEX_HOME=/home/sen-test/.codex \
+     /home/sen-test/.local/bin/codex app-server daemon stop
+   ```
+
 4. Remove any staged borrowed OAuth token and restore the previous test auth, if any. Verify the borrowed credentials no longer remain in test state or running processes. Never log the credentials, log out the source account, or revoke its tokens. Verify the normal backend is unchanged against the baseline without restarting it.
 5. Retain private evidence, including failed homes needed for triage. Leave an explicitly authorized reusable account only if it is dormant: no SSH access, sessions, listeners, test processes, or staged credentials. Otherwise, remove the temporary account only with the agreed authorization, after reviewing ownership and preserving required evidence. Verify the account is gone after authorized removal. Keep it dormant and report removal as blocked if approval is missing. Do not delete an account or its home automatically.
 
