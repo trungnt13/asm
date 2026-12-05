@@ -280,7 +280,12 @@ impl Session {
                 .model_info
                 .resolved_context_window()
                 .is_some();
-        if token_budget_enabled {
+        if token_budget_enabled
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::ContextManagement)
+        {
             let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
             world_state.add_section(TokenBudgetContext::new(
                 turn_context
